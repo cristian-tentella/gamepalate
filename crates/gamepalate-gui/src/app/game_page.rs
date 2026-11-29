@@ -492,6 +492,7 @@ impl GamePage {
                         .header(game.id, width, height)
                         .map(Message::Showcase)
                 }),
+                below: Vec::new(),
                 side: [
                     showcase.facts(game.id, &showcase.specific_tags()),
                     showcase.description(game.id),

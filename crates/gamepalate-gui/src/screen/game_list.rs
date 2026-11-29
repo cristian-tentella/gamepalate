@@ -287,8 +287,8 @@ pub struct Page<'a, M> {
     pub bet_every: Option<usize>,
 }
 
-/// The page of the selected game in `size`: name, reviews and price, the gallery, the facts, the
-/// description and the links.
+/// The page of the selected game in `size`: name, reviews and price, the gallery with the
+/// description under it, the facts and the links.
 pub fn page<'a, M: Clone + 'a>(
     showcase: &'a Showcase,
     game: Page<'a, M>,
@@ -328,9 +328,13 @@ pub fn page<'a, M: Clone + 'a>(
             header: Box::new(move |width, height| {
                 game::with_bet(showcase.header(id, width, height).map(on_showcase), bet)
             }),
+            below: showcase
+                .description(id)
+                .into_iter()
+                .map(|part| part.map(on_showcase))
+                .collect(),
             side: [
                 showcase.facts(id, &showcase.specific_tags()),
-                showcase.description(id),
                 showcase.more(id, true),
             ]
             .into_iter()

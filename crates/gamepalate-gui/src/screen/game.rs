@@ -562,14 +562,16 @@ pub struct Body<'a, Message> {
     pub figures: Element<'a, Message>,
     /// The screenshots, at the width and height given.
     pub gallery: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
+    /// What goes under the screenshots, as wide as them: the description.
+    pub below: Vec<Element<'a, Message>>,
     /// The header image, at the width and height given.
     pub header: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
     /// What goes under the header image: the description, the facts.
     pub side: Vec<Element<'a, Message>>,
 }
 
-/// One game in `size`: the heading and the figures on top, then the screenshots with a column
-/// beside them, or above it when the room is narrow. The screenshots shrink until they fit the
+/// One game in `size`: the heading and the figures on top, then the screenshots with what goes
+/// under them and a column beside them, or above it when the room is narrow. The screenshots shrink until they fit the
 /// height.
 pub fn body<'a, Message: 'a>(
     parts: Body<'a, Message>,
@@ -582,7 +584,10 @@ pub fn body<'a, Message: 'a>(
         .extend(parts.side)
         .spacing(SIDE_SPACING)
         .width(side_width);
-    let gallery = (parts.gallery)(shot_width, shot_width * 9.0 / 16.0);
+    let gallery = column![(parts.gallery)(shot_width, shot_width * 9.0 / 16.0)]
+        .extend(parts.below)
+        .spacing(BODY_SPACING)
+        .width(shot_width);
     let top = row![container(parts.heading).width(Fill), parts.figures].spacing(BODY_GAP);
 
     let content: Element<'a, Message> = if beside {
