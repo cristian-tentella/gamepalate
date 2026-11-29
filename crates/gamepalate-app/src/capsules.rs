@@ -4,7 +4,7 @@ use futures::lock::Mutex;
 use gamepalate_core::{ids::AppId, region::Region};
 use gamepalate_steam::{
     details::get_capsule_urls,
-    images::{ImageError, capsule_url},
+    images::{ImageError, capsule_url, header_url},
     transport::{Fetch, Get, SteamError, Transport},
 };
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType};
@@ -15,6 +15,8 @@ use crate::images::{ImageCache, ImageKind, LoadImageError};
 const LANGUAGE: &str = "english";
 pub const CAPSULE_WIDTH: u32 = 150;
 pub const CAPSULE_HEIGHT: u32 = 225;
+pub const BANNER_WIDTH: u32 = 148;
+pub const BANNER_HEIGHT: u32 = 70;
 const CAPSULE_QUALITY: u8 = 90;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -99,8 +101,25 @@ pub(crate) async fn classic_capsule<F: Fetch>(
     Ok(decode(&shrunk(images, &capsule_url(id)).await?)?)
 }
 
+/// The wide header image of the store, reduced for a row of a list.
+pub(crate) async fn banner<F: Fetch>(
+    id: AppId,
+    images: &ImageCache<F>,
+) -> Result<Capsule, LoadImageError> {
+    let bytes = images
+        .prepared(&header_url(id), ImageKind::Capsule, |bytes| {
+            shrink(bytes, BANNER_WIDTH, BANNER_HEIGHT)
+        })
+        .await?;
+    Ok(decode(&bytes)?)
+}
+
 async fn shrunk<F: Fetch>(images: &ImageCache<F>, url: &str) -> Result<Vec<u8>, LoadImageError> {
-    images.prepared(url, ImageKind::Capsule, shrink).await
+    images
+        .prepared(url, ImageKind::Capsule, |bytes| {
+            shrink(bytes, CAPSULE_WIDTH, CAPSULE_HEIGHT)
+        })
+        .await
 }
 
 fn is_not_found(error: &LoadImageError) -> bool {
@@ -113,10 +132,9 @@ fn is_not_found(error: &LoadImageError) -> bool {
     )
 }
 
-fn shrink(bytes: Vec<u8>) -> Result<Vec<u8>, LoadImageError> {
+fn shrink(bytes: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, LoadImageError> {
     let image = image::load_from_memory(&bytes)?.to_rgb8();
-    let small =
-        image::imageops::resize(&image, CAPSULE_WIDTH, CAPSULE_HEIGHT, FilterType::Lanczos3);
+    let small = image::imageops::resize(&image, width, height, FilterType::Lanczos3);
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, CAPSULE_QUALITY).encode_image(&small)?;
     Ok(jpeg)
@@ -343,6 +361,30 @@ mod tests {
             &classic_capsule(AppId(2), &setup.images).await.unwrap_err()
         ));
         assert_eq!(setup.steam_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_banner_is_the_header_reduced_for_a_row() {
+        let setup = setup(
+            vec![
+                (asset("steam/apps/1/header.jpg"), png(460, 215)),
+                (asset("steam/apps/1/library_600x900.jpg"), png(600, 900)),
+            ],
+            Vec::new(),
+        );
+
+        let banner = banner(AppId(1), &setup.images).await.unwrap();
+        setup.capsule(1).await.unwrap();
+
+        assert_eq!((banner.width, banner.height), (148, 70));
+        assert_eq!(banner.rgba.len(), 148 * 70 * 4);
+        assert_eq!(setup.steam_calls(), 0);
+        assert_eq!(
+            fs::read_dir(setup.dir.path().join("images").join("capsules"))
+                .unwrap()
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]

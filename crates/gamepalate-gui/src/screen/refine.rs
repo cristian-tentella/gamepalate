@@ -818,7 +818,7 @@ impl Refine {
             .map(Message::Showcase)
     }
 
-    /// The capsules of the rows near the window.
+    /// The header images of the rows near the window.
     fn load_capsules(&mut self) -> Task<Message> {
         let near: Vec<AppId> = self.list.lines()[self.list.near()].to_vec();
         self.capsules.keep_only(&near);
@@ -827,7 +827,7 @@ impl Refine {
         Task::batch(started.into_iter().map(|id| {
             let gamepalate = Arc::clone(&self.gamepalate);
             Task::perform(
-                async move { gamepalate.capsule(id).await.ok().map(handle) },
+                async move { gamepalate.banner(id).await.ok().map(handle) },
                 move |handle| Message::CapsuleLoaded(id, handle),
             )
         }))

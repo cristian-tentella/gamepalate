@@ -8,7 +8,7 @@ use gamepalate_steam::{
 
 use super::Gamepalate;
 use crate::{
-    capsules::{Capsule, capsule},
+    capsules::{Capsule, banner, capsule},
     details::GameDetails,
     images::{DecodedImage, ImageKind, LoadImageError},
     log::failed,
@@ -29,6 +29,10 @@ impl Gamepalate {
 
     pub async fn capsule(&self, id: AppId) -> Result<Capsule, LoadImageError> {
         capsule(id, &self.images, &self.capsules).await
+    }
+
+    pub async fn banner(&self, id: AppId) -> Result<Capsule, LoadImageError> {
+        banner(id, &self.images).await
     }
 
     pub async fn details(&self, id: AppId) -> Result<Option<GameDetails>, SteamError> {
