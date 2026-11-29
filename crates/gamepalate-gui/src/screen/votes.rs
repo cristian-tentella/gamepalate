@@ -213,7 +213,7 @@ impl Votes {
 
     pub fn showing(gamepalate: &Arc<Gamepalate>, id: AppId) -> (Votes, Task<Message>) {
         let (mut votes, task) = Votes::new(gamepalate);
-        let Some(filter) = votes.games.get(&id).map(|game| Filter::of(&game.vote)) else {
+        let Some(filter) = votes.games.get(&id).map(segment_of) else {
             return (votes, task);
         };
         votes.filter = filter;
@@ -729,14 +729,17 @@ impl Votes {
         });
         let later =
             (sign == Some(Sign::Later)).then(|| note("Later ·".to_string()).style(style::muted));
+        let owned = game
+            .owned
+            .then(|| note("Owned ·".to_string()).style(style::muted));
         let save = shows_saved(self.filter, &game.vote).then(|| {
             text(font::BOOKMARK)
                 .font(font::ICONS)
                 .size(font::icon(SIGN_SIZE))
                 .style(style::muted)
         });
-        let before = (later.is_some() || save.is_some())
-            .then(|| row![].push(later).push(save).spacing(4).into());
+        let before = (later.is_some() || owned.is_some() || save.is_some())
+            .then(|| row![].push(later).push(owned).push(save).spacing(4).into());
         let name = game_list::row_name(before, &game.name);
         let positive = game
             .reviews
@@ -1180,8 +1183,22 @@ fn count(games: &BTreeMap<AppId, VotedGame>, filter: Filter, shown: Shown) -> us
         .count()
 }
 
+/// A game you bought after voting it leaves Saved and Would try, which are the games to buy, and
+/// stays in All.
 fn in_segment(filter: Filter, shown: Shown, game: &VotedGame) -> bool {
-    filter.keeps(&game.vote) && shown.keeps(game)
+    filter.keeps(&game.vote) && !(game.owned && to_buy(filter)) && shown.keeps(game)
+}
+
+fn to_buy(filter: Filter) -> bool {
+    matches!(filter, Filter::Saved | Filter::WouldTry)
+}
+
+/// The segment a game opens in: that of its vote, or All for a game to buy that you own.
+fn segment_of(game: &VotedGame) -> Filter {
+    match Filter::of(&game.vote) {
+        filter if game.owned && to_buy(filter) => Filter::All,
+        filter => filter,
+    }
 }
 
 /// The lines of the list. With `lists`, Saved shows a section for each list, in their order,
@@ -1608,12 +1625,10 @@ mod tests {
 
     fn with_saved() -> BTreeMap<AppId, VotedGame> {
         let mut games = games();
-        let mut owned = saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false));
-        owned.owned = true;
         games.extend(by_id(vec![
             saved(voted(7, "Tunic", VoteKind::WouldTry, "2026-10-25", true)),
             saved(voted(8, "Celeste", VoteKind::WouldTry, "2026-10-30", false)),
-            owned,
+            saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false)),
         ]));
         games.get_mut(&AppId(2)).unwrap().vote.saved = true;
         games
@@ -2091,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn the_owned_games_stay_in_every_chip() {
+    fn the_owned_games_leave_the_games_to_buy_and_stay_in_all() {
         let games = with_owned();
 
         assert_eq!(
@@ -2102,11 +2117,35 @@ mod tests {
                 Shown::default(),
                 ""
             ),
-            ids(&[2, 1, 4])
+            ids(&[2])
         );
-        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 3);
+        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 1);
         assert_eq!(count(&games, Filter::NotForMe, Shown::default()), 1);
         assert_eq!(count(&games, Filter::All, Shown::default()), 5);
+    }
+
+    #[test]
+    fn a_saved_game_bought_leaves_saved() {
+        let mut games = with_saved();
+        games.get_mut(&AppId(6)).unwrap().owned = true;
+
+        assert_eq!(
+            rows(&games, Filter::Saved, Order::Newest, Shown::default(), ""),
+            ids(&[8, 7, 2])
+        );
+        assert_eq!(count(&games, Filter::Saved, Shown::default()), 3);
+        assert!(rows(&games, Filter::All, Order::Newest, Shown::default(), "").contains(&AppId(6)));
+    }
+
+    #[test]
+    fn an_owned_game_to_buy_opens_in_all() {
+        let mut game = saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false));
+        assert_eq!(segment_of(&game), Filter::Saved);
+        game.owned = true;
+        assert_eq!(segment_of(&game), Filter::All);
+        let mut down = voted(7, "Inside", VoteKind::NotForMe, "2026-10-05", false);
+        down.owned = true;
+        assert_eq!(segment_of(&down), Filter::NotForMe);
     }
 
     #[test]
