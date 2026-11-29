@@ -12,10 +12,9 @@ use gamepalate_app::{
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
     keyboard::{self, Key, key::Named},
-    never,
     widget::{
-        Id, button, column, container, image, pick_list, responsive, rich_text, row,
-        scrollable::Viewport, sensor, space, span, text, text::Wrapping, tooltip,
+        Id, button, column, container, image, pick_list, responsive, row, scrollable::Viewport,
+        sensor, space, text, text::Wrapping, tooltip,
     },
 };
 
@@ -146,7 +145,7 @@ impl Refine {
             toasts: Toasts::default(),
             played: None,
             hidden: None,
-            showcase: Showcase::new(gamepalate),
+            showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
         };
         let errors: Vec<String> = refine.reload();
         refine.list.set_lines(refine.shown_rows());
@@ -568,45 +567,23 @@ impl Refine {
         }
     }
 
+    /// No line of the vote here: the games are already voted, and the mode says which way.
     fn details<'a>(&'a self, game: &'a RefineGame, size: Size, scale: f32) -> Element<'a, Message> {
-        let today = jiff::Zoned::now().date();
-        let vote = game.vote.as_ref();
-        let mut spans = Vec::new();
-        if let Some(vote) = vote {
-            spans.extend([
-                span("Voted "),
-                span(format::pick(Pick::of(vote))).font(font::SEMIBOLD),
-                span(format!(" · {}", format::voted_day(&vote.date, today))),
-            ]);
-        }
-        if game.wished {
-            let wished = if vote.is_some() {
-                " · In your wishlist"
-            } else {
-                "In your wishlist"
-            };
-            spans.push(span(wished));
-        }
-        let under_name = (!spans.is_empty()).then(|| {
-            rich_text(spans)
-                .size(font::BAR_SIZE)
-                .style(style::muted)
-                .on_link_click(never)
-                .into()
-        });
-
         game_list::page(
             &self.showcase,
             game_list::Page {
                 id: game.id,
                 name: &game.name,
-                under_name,
+                under_name: None,
                 reviews: game.reviews.as_ref(),
-                price: game.price.as_ref(),
+                price: shows_price(self.mode).then_some(game.price.as_ref()),
                 currency: self.gamepalate.currency(),
-                bet_every: vote
+                bet_every: game
+                    .vote
+                    .as_ref()
                     .is_some_and(|vote| vote.bet)
                     .then(|| self.gamepalate.bet_every()),
+                links: links_of(self.mode),
             },
             size,
             scale,
@@ -1103,6 +1080,20 @@ fn escape_message(event: Event, _: event::Status, _: iced::window::Id) -> Option
     .then_some(Message::CloseFilters)
 }
 
+/// The price only for the games to buy: the others are owned.
+fn shows_price(mode: RefineMode) -> bool {
+    mode == RefineMode::Buy
+}
+
+/// The links under the thumbnails: in Buy, Steam is Open in Steam already; in Play, Eneba sells
+/// a game owned.
+fn links_of(mode: RefineMode) -> &'static [Link] {
+    match mode {
+        RefineMode::Play => &[Link::Steam, Link::Hltb],
+        RefineMode::Buy => &[Link::Eneba, Link::Hltb],
+    }
+}
+
 fn key_message(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
         return None;
@@ -1125,9 +1116,6 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
     }
 
     match key {
-        Key::Character(character) if character.eq_ignore_ascii_case("f") => {
-            Some(Message::ToggleFilters)
-        }
         Key::Character(character) => game::pick_key(&character)
             .map(|pick| match pick {
                 Pick::Played => Message::Played,
@@ -1328,6 +1316,18 @@ mod tests {
     }
 
     #[test]
+    fn buy_shows_the_price_and_play_does_not() {
+        assert!(shows_price(RefineMode::Buy));
+        assert!(!shows_price(RefineMode::Play));
+    }
+
+    #[test]
+    fn buy_leaves_steam_to_open_in_steam_and_play_leaves_out_eneba() {
+        assert_eq!(links_of(RefineMode::Buy), [Link::Eneba, Link::Hltb]);
+        assert_eq!(links_of(RefineMode::Play), [Link::Steam, Link::Hltb]);
+    }
+
+    #[test]
     fn the_keys_of_votes_work_here() {
         let character = |text: &str| Key::Character(text.into());
 
@@ -1341,6 +1341,10 @@ mod tests {
         ));
         assert!(matches!(
             key_message(pressed(character("f"))),
+            Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+        ));
+        assert!(matches!(
+            key_message(pressed_with(character("f"), Modifiers::CTRL)),
             Some(Message::ToggleFilters)
         ));
         assert!(matches!(

@@ -288,17 +288,19 @@ pub fn view<'a, M: Clone + 'a>(
 pub struct Page<'a, M> {
     pub id: AppId,
     pub name: &'a str,
-    /// The lines under the name.
+    /// The line under the year and the developers: the vote.
     pub under_name: Option<Element<'a, M>>,
     pub reviews: Option<&'a Reviews>,
-    pub price: Option<&'a Price>,
+    /// `None` where the price doesn't matter, as for the games owned; `Some(None)` when the game
+    /// is not on sale.
+    pub price: Option<Option<&'a Price>>,
     pub currency: &'a Currency,
-    /// How often a bet comes, for the label on the header image of a bet.
+    /// How often a bet comes, for the label beside the name of a bet.
     pub bet_every: Option<usize>,
+    /// The links under the thumbnails.
+    pub links: &'a [Link],
 }
 
-/// The page of the selected game in `size`: name, reviews and price, the gallery with the
-/// description under it, the facts and the links.
 /// The picture of a row, or a grey box while it loads.
 pub fn row_picture<'a, M: 'a>(picture: Option<&Picture>) -> Element<'a, M> {
     match picture {
@@ -367,19 +369,20 @@ pub fn page<'a, M: Clone + 'a>(
     on_showcase: fn(showcase::Message) -> M,
     on_link: fn(Link) -> M,
 ) -> Element<'a, M> {
-    let price = match game.price {
+    let price = game.price.map(|price| match price {
         Some(price) => game::price_row(price, game.currency, game::PRICE_GAP),
         None => text("Not on sale on Steam")
             .size(font::INFO_SIZE)
             .style(style::muted)
             .into(),
-    };
+    });
     let id = game.id;
-    let bet = game.bet_every;
+    let links = game.links;
 
     game::body(
         game::Body {
-            heading: column![game::detail_title(game.name)]
+            heading: column![game::named(game::detail_title(game.name), game.bet_every)]
+                .push(showcase.byline(id).map(|line| line.map(on_showcase)))
                 .push(game.under_name)
                 .spacing(4)
                 .into(),
@@ -390,38 +393,20 @@ pub fn page<'a, M: Clone + 'a>(
                 .push(price)
                 .spacing(28)
                 .into(),
-            cover: Box::new(move |width, height| {
-                game::with_bet(showcase.header(id, width, height).map(on_showcase), bet)
-            }),
             gallery: Box::new(move |width, height| {
                 showcase.gallery(id, width, height, scale).map(on_showcase)
             }),
             strip: Box::new(move |width| {
-                let links = game::link_buttons(font::NOTE_SIZE, |link| Some(on_link(link)));
-                match showcase.strip(id, game::short_keys(width, true)) {
-                    Some(strip) => game::strip(
-                        width,
-                        [
-                            strip.sheets.map(on_showcase),
-                            strip.features.map(on_showcase),
-                        ],
-                        strip.chips.map(|chips| chips.map(on_showcase)),
-                        Some(links.into()),
-                    ),
+                let links = game::link_buttons(links, font::NOTE_SIZE, |link| Some(on_link(link)));
+                match showcase.strip(id) {
+                    Some(sheets) => game::strip(width, sheets.map(on_showcase), Some(links.into())),
                     None => links.into(),
                 }
             }),
-            below: showcase
-                .description(id)
-                .into_iter()
-                .map(|part| part.map(on_showcase))
-                .collect(),
-            facts: showcase
-                .facts(id, &showcase.specific_tags())
-                .map(|part| part.map(on_showcase)),
         },
         size,
         showcase::max_screenshot_width(scale),
+        showcase.thumbnails(),
     )
 }
 
@@ -438,7 +423,7 @@ pub enum PageKey {
     Showcase(showcase::Message),
 }
 
-/// ↑ ↓ in the list; Esc, ← →, P, M, D, T, R, K and J on the showcase.
+/// ↑ ↓ in the list; Esc, ← →, P, M, D, T, R, F, K and J on the showcase.
 pub fn page_key(key: &Key) -> Option<PageKey> {
     let showcase = |message| Some(PageKey::Showcase(message));
     match key {
@@ -453,6 +438,7 @@ pub fn page_key(key: &Key) -> Option<PageKey> {
             "d" => showcase(showcase::Message::ToggleAbout),
             "t" => showcase(showcase::Message::ToggleTags),
             "r" => showcase(showcase::Message::ToggleReviews),
+            "f" => showcase(showcase::Message::ToggleFeatureSheet),
             "k" => showcase(showcase::Message::ScrollUp),
             "j" => showcase(showcase::Message::ScrollDown),
             _ => None,
@@ -478,6 +464,7 @@ pub fn acts_on_the_page(message: &showcase::Message) -> bool {
             | showcase::Message::ToggleAbout
             | showcase::Message::ToggleTags
             | showcase::Message::ToggleReviews
+            | showcase::Message::ToggleFeatureSheet
             | showcase::Message::ScrollUp
             | showcase::Message::ScrollDown
             | showcase::Message::PlayOrPause

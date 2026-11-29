@@ -169,15 +169,7 @@ pub(in crate::screen) fn tags_body<'a, M: Clone + 'a>(
         .into()
 }
 
-fn specific_names(view: Option<&GameTagsView>) -> Vec<String> {
-    view.map_or_else(Vec::new, |view| view.specific.clone())
-}
-
 impl Showcase {
-    pub fn specific_tags(&self) -> Vec<String> {
-        specific_names(self.tags.as_ref())
-    }
-
     pub(super) fn tags_body(&self) -> Element<'_, Message> {
         tags_body(
             self.tags.as_ref(),
@@ -240,27 +232,5 @@ mod tests {
         assert_eq!(tag_note(&tag(true), true).as_deref(), Some("Banned"));
         assert_eq!(tag_note(&tag(false), false), None);
         assert_eq!(tag_note(&tag(true), false).as_deref(), Some("Banned"));
-    }
-
-    #[test]
-    fn the_facts_get_the_most_specific_tags_not_the_used_ones() {
-        let view = GameTagsView {
-            tags: Vec::new(),
-            weighted: false,
-            used: ["Roguelite", "Deckbuilder"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| UsedTag {
-                    id: TagId(index as u32),
-                    name: name.to_string(),
-                    profile_games: 1,
-                    catalog_share: 0.1,
-                })
-                .collect(),
-            specific: vec!["Deckbuilder".to_string(), "Card Battler".to_string()],
-        };
-
-        assert_eq!(specific_names(Some(&view)), ["Deckbuilder", "Card Battler"]);
-        assert!(specific_names(None).is_empty());
     }
 }
