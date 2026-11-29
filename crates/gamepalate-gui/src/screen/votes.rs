@@ -195,7 +195,8 @@ impl Votes {
             panel_open: false,
             tools_height: 0.0,
             search: String::new(),
-            list: GameList::new(LIST, game_list::ROW_HEIGHT),
+            list: GameList::new(LIST, game_list::ROW_HEIGHT)
+                .with_title_height(game_list::TITLE_HEIGHT),
             toasts: Toasts::default(),
             played: None,
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
@@ -654,12 +655,12 @@ impl Votes {
 
     fn line(&self, index: usize, line: Line) -> Option<Element<'_, Message>> {
         let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
-        let fixed = |content: Element<'static, Message>| {
+        let fixed = |content: Element<'static, Message>, height: f32| {
             container(content)
                 .width(Fill)
-                .height(game_list::ROW_HEIGHT)
+                .height(height)
                 .padding([0, 12])
-                .center_y(game_list::ROW_HEIGHT)
+                .center_y(height)
                 .clip(true)
         };
         match line {
@@ -681,6 +682,7 @@ impl Votes {
                         .font(font::SEMIBOLD)
                         .wrapping(Wrapping::None)
                         .into(),
+                    game_list::TITLE_HEIGHT,
                 );
                 Some(match section {
                     Section::List(list) => self.list_edit.title(
@@ -702,6 +704,7 @@ impl Votes {
                         note(format!("No games in {name}"))
                             .style(style::muted)
                             .into(),
+                        game_list::ROW_HEIGHT,
                     )
                     .into(),
                 )
