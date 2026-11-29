@@ -23,50 +23,35 @@ pub fn effective_hours(
         .collect()
 }
 
+/// The hours played for real: Steam, with the multiplier of the recent hours, and the games
+/// played elsewhere. Not the hours a Would try, a followed game or the wishlist give the taste.
+pub fn played_hours(
+    signals: &Signals,
+    played_elsewhere: &BTreeSet<AppId>,
+    signals_config: &SignalsConfig,
+) -> BTreeMap<AppId, f64> {
+    let mut hours = steam_hours(signals, signals_config);
+    for &id in played_elsewhere {
+        keep_max_hours(
+            &mut hours,
+            id,
+            signals_config.elsewhere_hours,
+            HoursSource::Elsewhere,
+        );
+    }
+    hours
+        .into_iter()
+        .map(|(id, (hours, _))| (id, hours))
+        .collect()
+}
+
 pub fn hours_by_source(
     signals: &Signals,
     votes: &Votes,
     played_elsewhere: &BTreeSet<AppId>,
     signals_config: &SignalsConfig,
 ) -> BTreeMap<AppId, (f64, HoursSource)> {
-    let mut hours: BTreeMap<AppId, (f64, HoursSource)> = signals
-        .library
-        .iter()
-        .map(|g| (g.id, (g.total_hours, HoursSource::Played)))
-        .collect();
-
-    for g in &signals.borrowed {
-        hours
-            .entry(g.id)
-            .or_insert((g.total_hours, HoursSource::Played));
-    }
-
-    fn keep_max_hours(
-        hours: &mut BTreeMap<AppId, (f64, HoursSource)>,
-        game_id: AppId,
-        new_hours: f64,
-        source: HoursSource,
-    ) {
-        hours
-            .entry(game_id)
-            .and_modify(|h| {
-                if new_hours > h.0 {
-                    *h = (new_hours, source);
-                }
-            })
-            .or_insert((new_hours, source));
-    }
-
-    for g in &signals.recent {
-        hours.insert(
-            g.id,
-            (
-                g.total_hours - g.recent_hours
-                    + g.recent_hours * signals_config.recent_hours_multiplier,
-                HoursSource::Played,
-            ),
-        );
-    }
+    let mut hours = steam_hours(signals, signals_config);
 
     for &id in &signals.followed {
         keep_max_hours(
@@ -105,6 +90,52 @@ pub fn hours_by_source(
     }
 
     hours
+}
+
+fn steam_hours(
+    signals: &Signals,
+    signals_config: &SignalsConfig,
+) -> BTreeMap<AppId, (f64, HoursSource)> {
+    let mut hours: BTreeMap<AppId, (f64, HoursSource)> = signals
+        .library
+        .iter()
+        .map(|g| (g.id, (g.total_hours, HoursSource::Played)))
+        .collect();
+
+    for g in &signals.borrowed {
+        hours
+            .entry(g.id)
+            .or_insert((g.total_hours, HoursSource::Played));
+    }
+
+    for g in &signals.recent {
+        hours.insert(
+            g.id,
+            (
+                g.total_hours - g.recent_hours
+                    + g.recent_hours * signals_config.recent_hours_multiplier,
+                HoursSource::Played,
+            ),
+        );
+    }
+
+    hours
+}
+
+fn keep_max_hours(
+    hours: &mut BTreeMap<AppId, (f64, HoursSource)>,
+    game_id: AppId,
+    new_hours: f64,
+    source: HoursSource,
+) {
+    hours
+        .entry(game_id)
+        .and_modify(|h| {
+            if new_hours > h.0 {
+                *h = (new_hours, source);
+            }
+        })
+        .or_insert((new_hours, source));
 }
 
 #[cfg(test)]
@@ -318,5 +349,41 @@ mod tests {
             &SignalsConfig::default(),
         );
         assert_eq!(hours[&AppId(4)], (20.0, HoursSource::Elsewhere));
+    }
+
+    #[test]
+    fn played_hours_leave_out_would_try_followed_and_wishlist() {
+        let signals = Signals {
+            library: vec![
+                LibraryGame {
+                    id: AppId(2),
+                    total_hours: 0.5,
+                    last_played: None,
+                },
+                LibraryGame {
+                    id: AppId(3),
+                    total_hours: 1.0,
+                    last_played: None,
+                },
+            ],
+            ..signals()
+        };
+        let votes = Votes::from([(AppId(2), vote(VoteKind::WouldTry))]);
+        let hours = played_hours(&signals, &elsewhere(&[9]), &SignalsConfig::default());
+
+        assert_eq!(hours[&AppId(2)], 0.5);
+        assert_eq!(hours[&AppId(3)], 1.0);
+        assert_eq!(hours[&AppId(1)], 110.0);
+        assert_eq!(hours[&AppId(9)], 20.0);
+        assert!(!hours.contains_key(&AppId(4)));
+        assert_eq!(
+            hours_by_source(
+                &signals,
+                &votes,
+                &BTreeSet::new(),
+                &SignalsConfig::default()
+            )[&AppId(2)],
+            (5.0, HoursSource::WouldTry)
+        );
     }
 }

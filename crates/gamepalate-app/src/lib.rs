@@ -28,8 +28,8 @@ pub mod steam_client;
 pub mod tags;
 pub mod update;
 pub use app::{
-    BrowseRow, Gamepalate, ListError, OpenError, RecommendError, SaveChange, SaveError, VoteError,
-    VotedGame,
+    BrowseRow, Gamepalate, ListError, OpenError, RecommendError, RefineGame, SaveChange, SaveError,
+    VoteError, VotedGame,
 };
 pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};
@@ -47,7 +47,7 @@ pub use gamepalate_core::{
     currency::{Currency, parse_price},
     effective_hours::HoursSource,
     explanation::KnownFrom,
-    filters::{Blame, DiscoverMode, FilterOptions},
+    filters::{Blame, DiscoverMode, FilterOptions, RefineMode},
     game::{Discount, Price, Reviews},
     ids::{AppId, SteamId, TagId},
     lists::{ListId, Lists},

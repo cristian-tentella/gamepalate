@@ -338,12 +338,18 @@ impl Gamepalate {
         self.with_inputs(|inputs| {
             // Read with the inputs locked: a change takes their lock before its revision goes up
             let revision = self.revision();
-            kept(&self.best_matches, revision, || best_matches(inputs))
+            kept(&self.best_matches, revision, || {
+                best_matches(
+                    inputs,
+                    inputs.votes.keys().copied(),
+                    inputs.config.relevance.quality_weight,
+                )
+            })
         })
     }
 }
 
-fn kept(
+pub(super) fn kept(
     cache: &Mutex<Option<(u64, HashMap<AppId, f64>)>>,
     revision: u64,
     compute: impl FnOnce() -> HashMap<AppId, f64>,
