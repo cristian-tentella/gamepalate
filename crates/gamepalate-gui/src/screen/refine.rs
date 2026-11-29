@@ -6,12 +6,11 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, BuyOrder, BuySettings, Currency, FilterOptions, Gamepalate, PlayOrder, PlaySettings,
-    Price, RefineGame, RefineMode, RefineSettings, RefineShow, Reviews, SearchOptions,
-    TrailerPlace, Vote, VoteKind,
+    AppId, BuyOrder, BuySettings, FilterOptions, Gamepalate, PlayOrder, PlaySettings, RefineGame,
+    RefineMode, RefineSettings, RefineShow, Reviews, SearchOptions, TrailerPlace, Vote, VoteKind,
 };
 use iced::{
-    Center, ContentFit, Element, Event, Fill, Right, Size, Subscription, Task, event,
+    Center, Element, Event, Fill, Size, Subscription, Task, event,
     keyboard::{self, Key, key::Named},
     never,
     widget::{
@@ -27,10 +26,7 @@ use super::{
     game_list::{self, GameList, Layout, PageKey, Step},
     library::handle,
     sentence,
-    showcase::{
-        self, Showcase,
-        images::{Images, Picture},
-    },
+    showcase::{self, Showcase, images::Images},
 };
 use crate::{font, format, style};
 
@@ -45,14 +41,6 @@ const BUY_ORDERS: [Order; 4] = [
 const LIST: Id = Id::new("refine-list");
 // The summary of the filters fits the list on one line.
 const SUMMARY_CHARS: usize = 46;
-const ROW_HEIGHT: f32 = 54.0;
-const CAPSULE_WIDTH: f32 = 82.0;
-const CAPSULE_HEIGHT: f32 = 39.0;
-const CAPSULE_RADIUS: f32 = 4.0;
-/// Two lines of a name in a row, the most it takes before it is cut.
-const NAME_HEIGHT: f32 = 2.0 * 1.3 * font::BAR_SIZE;
-/// Capsules are small, and scrolling back should not load them again.
-const CAPSULES_KEPT: usize = 200;
 const NO_PLAY: &str = "No games you haven't played";
 const NO_BUY: &str = "No Would try or wishlist games you don't own";
 
@@ -149,8 +137,8 @@ impl Refine {
             matching: 0,
             panel_open: false,
             tools_height: 0.0,
-            list: GameList::new(LIST, ROW_HEIGHT),
-            capsules: Images::with_capacity(CAPSULES_KEPT),
+            list: GameList::new(LIST, game_list::ROW_HEIGHT),
+            capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             toasts: Toasts::default(),
             played: None,
             showcase: Showcase::new(gamepalate),
@@ -509,39 +497,10 @@ impl Refine {
 
     fn line(&self, index: usize, id: AppId) -> Option<Element<'_, Message>> {
         let game = self.side().games.get(&id)?;
-        let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
-        let picture: Element<'_, Message> = match self.capsules.get(&id) {
-            Some(Picture::Ready(allocation)) => image(allocation.handle().clone())
-                .width(CAPSULE_WIDTH)
-                .height(CAPSULE_HEIGHT)
-                .content_fit(ContentFit::Cover)
-                .border_radius(CAPSULE_RADIUS)
-                .into(),
-            Some(Picture::Loading | Picture::Failed) | None => container(space())
-                .width(CAPSULE_WIDTH)
-                .height(CAPSULE_HEIGHT)
-                .style(style::picture)
-                .into(),
-        };
-        let name = container(
-            text(row_name(&game.name))
-                .size(font::BAR_SIZE)
-                .wrapping(Wrapping::WordOrGlyph),
-        )
-        .width(Fill)
-        .max_height(NAME_HEIGHT)
-        .clip(true);
-        let price = (self.mode == RefineMode::Buy).then(|| {
-            let discount = game.price.and_then(|price| price.discount).map(|discount| {
-                container(note(format::discount(discount.percent)).font(font::SEMIBOLD))
-                    .padding([1, 6])
-                    .style(style::discount_badge)
-            });
-            column![note(price_text(game.price, self.gamepalate.currency()))]
-                .push(discount)
-                .spacing(3)
-                .align_x(Right)
-        });
+        let picture = game_list::row_picture(self.capsules.get(&id));
+        let name = game_list::row_name(None, &game.name);
+        let price = (self.mode == RefineMode::Buy)
+            .then(|| game_list::row_price(game.price, self.gamepalate.currency()));
 
         Some(
             button(
@@ -552,7 +511,7 @@ impl Refine {
                     .align_y(Center),
             )
             .width(Fill)
-            .height(ROW_HEIGHT)
+            .height(game_list::ROW_HEIGHT)
             .padding([0, 12])
             .style(style::list_row(index == self.list.selected()))
             .on_press(Message::Select(index))
@@ -1030,15 +989,6 @@ fn voted(game: &mut RefineGame, kind: VoteKind, today: &str) {
     }
 }
 
-/// The name for a row, without the ® and ™ that take room and say nothing there.
-fn row_name(name: &str) -> String {
-    name.chars().filter(|c| !matches!(c, '®' | '™')).collect()
-}
-
-fn price_text(price: Option<Price>, currency: &Currency) -> String {
-    price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
-}
-
 fn empty_text(mode: RefineMode) -> &'static str {
     match mode {
         RefineMode::Play => NO_PLAY,
@@ -1134,15 +1084,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_row_name_drops_the_marks() {
-        assert_eq!(
-            super::row_name("The Elder Scrolls III: Morrowind® Game of the Year Edition™"),
-            "The Elder Scrolls III: Morrowind Game of the Year Edition"
-        );
-    }
-
-    use gamepalate_app::Discount;
+    use gamepalate_app::{Discount, Price};
     use iced::keyboard::{Location, Modifiers, key};
 
     use super::*;

@@ -2,23 +2,33 @@ use std::ops::Range;
 
 use gamepalate_app::{AppId, Currency, Price, Reviews};
 use iced::{
-    Element, Fill, Size, Task,
+    Center, ContentFit, Element, Fill, Right, Size, Task,
     keyboard::{Key, key::Named},
     padding,
     widget::{
-        Id, column, container, mouse_area, opaque, operation, responsive, row, rule, scrollable,
+        Id, column, container, image, mouse_area, opaque, operation, responsive, row, rule,
+        scrollable,
         scrollable::{AbsoluteOffset, Viewport},
         space, stack, text,
+        text::Wrapping,
     },
 };
 
 use super::{
     game::{self, Link, VOTE_HEIGHT},
-    showcase::{self, Showcase},
+    showcase::{self, Showcase, images::Picture},
 };
-use crate::{font, style};
+use crate::{font, format, style};
 
 pub const LIST_WIDTH: f32 = 340.0;
+/// The rows of games in Votes and Refine: a picture, a name in up to two lines, the price.
+pub const ROW_HEIGHT: f32 = 54.0;
+/// Pictures are small, and scrolling back should not load them again.
+pub const PICTURES_KEPT: usize = 200;
+const PICTURE_WIDTH: f32 = 82.0;
+const PICTURE_HEIGHT: f32 = 39.0;
+const PICTURE_RADIUS: f32 = 4.0;
+const NAME_HEIGHT: f32 = 2.0 * 1.3 * font::BAR_SIZE;
 pub const LIST_PADDING: f32 = 12.0;
 const SCROLLBAR_GAP: f32 = 12.0;
 /// The height of the window before the first `Scrolled` tells the real one.
@@ -289,6 +299,66 @@ pub struct Page<'a, M> {
 
 /// The page of the selected game in `size`: name, reviews and price, the gallery with the
 /// description under it, the facts and the links.
+/// The picture of a row, or a grey box while it loads.
+pub fn row_picture<'a, M: 'a>(picture: Option<&Picture>) -> Element<'a, M> {
+    match picture {
+        Some(Picture::Ready(allocation)) => image(allocation.handle().clone())
+            .width(PICTURE_WIDTH)
+            .height(PICTURE_HEIGHT)
+            .content_fit(ContentFit::Cover)
+            .border_radius(PICTURE_RADIUS)
+            .into(),
+        Some(Picture::Loading | Picture::Failed) | None => container(space())
+            .width(PICTURE_WIDTH)
+            .height(PICTURE_HEIGHT)
+            .style(style::picture)
+            .into(),
+    }
+}
+
+/// The name of a row, in up to two lines, after what goes before it.
+pub fn row_name<'a, M: 'a>(before: Option<Element<'a, M>>, name: &str) -> Element<'a, M> {
+    container(
+        row![]
+            .push(before)
+            .push(
+                text(plain_name(name))
+                    .size(font::BAR_SIZE)
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .spacing(4)
+            .align_y(Center),
+    )
+    .width(Fill)
+    .max_height(NAME_HEIGHT)
+    .clip(true)
+    .into()
+}
+
+/// The price of a row, with the discount under it.
+pub fn row_price<'a, M: 'a>(price: Option<Price>, currency: &Currency) -> Element<'a, M> {
+    let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
+    let discount = price.and_then(|price| price.discount).map(|discount| {
+        container(note(format::discount(discount.percent)).font(font::SEMIBOLD))
+            .padding([1, 6])
+            .style(style::discount_badge)
+    });
+    column![note(price_amount(price, currency))]
+        .push(discount)
+        .spacing(3)
+        .align_x(Right)
+        .into()
+}
+
+fn price_amount(price: Option<Price>, currency: &Currency) -> String {
+    price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
+}
+
+/// The name for a row, without the ® and ™ that take room and say nothing there.
+fn plain_name(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '®' | '™')).collect()
+}
+
 pub fn page<'a, M: Clone + 'a>(
     showcase: &'a Showcase,
     game: Page<'a, M>,
@@ -502,6 +572,29 @@ mod tests {
     use iced::keyboard::Key;
 
     use super::*;
+
+    #[test]
+    fn a_game_without_a_price_shows_a_dash() {
+        let currency = Currency::italian();
+        let price = Price {
+            original_cents: 2999,
+            discount: None,
+        };
+
+        assert_eq!(price_amount(None, &currency), "—");
+        assert_eq!(
+            price_amount(Some(price), &currency),
+            format::price(&price, &currency)
+        );
+    }
+
+    #[test]
+    fn a_row_name_drops_the_marks() {
+        assert_eq!(
+            plain_name("The Elder Scrolls III: Morrowind® Game of the Year Edition™"),
+            "The Elder Scrolls III: Morrowind Game of the Year Edition"
+        );
+    }
 
     const ROW: f32 = 32.0;
 

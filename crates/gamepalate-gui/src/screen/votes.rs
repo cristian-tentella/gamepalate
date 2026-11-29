@@ -6,7 +6,7 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Currency, FilterOptions, Gamepalate, ListId, Lists, Price, SaveChange, SearchOptions,
+    AppId, Currency, FilterOptions, Gamepalate, ListId, Lists, SaveChange, SearchOptions,
     TrailerPlace, Vote, VoteKind, VotedGame, VotesOrder, VotesSettings, VotesShow,
 };
 use iced::{
@@ -14,9 +14,9 @@ use iced::{
     keyboard::{self, Key, key::Named},
     never,
     widget::{
-        Id, button, column, container, mouse_area, operation, pick_list, responsive, rich_text,
-        row, rule, scrollable::Viewport, sensor, space, span, text, text::Wrapping, text_input,
-        tooltip,
+        Id, button, column, container, image, mouse_area, operation, pick_list, responsive,
+        rich_text, row, rule, scrollable::Viewport, sensor, space, span, text, text::Wrapping,
+        text_input, tooltip,
     },
 };
 
@@ -25,10 +25,11 @@ use super::{
     discover::filters::{self, Action, Panel},
     game::{self, Link, Pick},
     game_list::{self, GameList, Layout, PageKey, Step},
+    library::handle,
     list_edit::{self, ListEdit},
     save_menu::{self, SaveMenu},
     sentence,
-    showcase::{self, Showcase},
+    showcase::{self, Showcase, images::Images},
 };
 use crate::{font, format, style};
 
@@ -47,7 +48,6 @@ const LIST: Id = Id::new("votes-list");
 const SEARCH: Id = Id::new("votes-search");
 // The summary of the filters fits the list on one line.
 const SUMMARY_CHARS: usize = 46;
-const ROW_HEIGHT: f32 = 32.0;
 const SIGN_SIZE: f32 = 11.0;
 const SIGN_WIDTH: f32 = 18.0;
 const NO_VOTES: &str = "No votes yet. Vote in Discover with keys 1–3.";
@@ -73,6 +73,7 @@ pub struct Votes {
     toasts: Toasts,
     played: Option<AppId>,
     showcase: Showcase,
+    capsules: Images<image::Allocation, AppId>,
     save_menu: SaveMenu,
     list_edit: ListEdit,
 }
@@ -155,6 +156,8 @@ pub enum Message {
     Open(Link),
     HideToast(u64),
     Showcase(showcase::Message),
+    CapsuleLoaded(AppId, Option<image::Handle>),
+    CapsuleAllocated(AppId, Option<image::Allocation>),
 }
 
 impl Votes {
@@ -192,10 +195,11 @@ impl Votes {
             panel_open: false,
             tools_height: 0.0,
             search: String::new(),
-            list: GameList::new(LIST, ROW_HEIGHT),
+            list: GameList::new(LIST, game_list::ROW_HEIGHT),
             toasts: Toasts::default(),
             played: None,
             showcase: Showcase::new(gamepalate),
+            capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             save_menu: SaveMenu::new(gamepalate),
             list_edit: ListEdit::default(),
         };
@@ -237,7 +241,7 @@ impl Votes {
         let task = self.handle(message);
         self.save_menu.keep_for(self.current().map(|game| game.id));
 
-        Task::batch([task, self.load()])
+        Task::batch([task, self.load(), self.load_capsules()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -441,6 +445,12 @@ impl Votes {
             Message::Showcase(message) => {
                 return self.showcase.update(message).map(Message::Showcase);
             }
+            Message::CapsuleLoaded(id, None) => self.capsules.loaded(id, None),
+            Message::CapsuleLoaded(id, Some(handle)) => {
+                return image::allocate(handle)
+                    .map(move |allocation| Message::CapsuleAllocated(id, allocation.ok()));
+            }
+            Message::CapsuleAllocated(id, allocation) => self.capsules.loaded(id, allocation),
         }
 
         Task::none()
@@ -647,9 +657,9 @@ impl Votes {
         let fixed = |content: Element<'static, Message>| {
             container(content)
                 .width(Fill)
-                .height(ROW_HEIGHT)
+                .height(game_list::ROW_HEIGHT)
                 .padding([0, 12])
-                .center_y(ROW_HEIGHT)
+                .center_y(game_list::ROW_HEIGHT)
                 .clip(true)
         };
         match line {
@@ -722,44 +732,30 @@ impl Votes {
                 .size(font::icon(SIGN_SIZE))
                 .style(style::muted)
         });
-        let name = container(
-            row![]
-                .push(later)
-                .push(save)
-                .push(
-                    text(&game.name)
-                        .size(font::BAR_SIZE)
-                        .wrapping(Wrapping::None),
-                )
-                .spacing(4)
-                .align_y(Center),
-        )
-        .width(Fill)
-        .clip(true);
+        let before = (later.is_some() || save.is_some())
+            .then(|| row![].push(later).push(save).spacing(4).into());
+        let name = game_list::row_name(before, &game.name);
         let positive = game
             .reviews
             .as_ref()
             .map(|reviews| format::reviews(reviews).0)
             .filter(|percent| !percent.is_empty())
             .map(|percent| note(percent).style(style::muted));
-        let price = note(price_text(game.price, self.gamepalate.currency()));
-        let discount = game
-            .price
-            .and_then(|price| price.discount)
-            .map(|discount| note(format::discount(discount.percent)).style(style::accent));
+        let price = game_list::row_price(game.price, self.gamepalate.currency());
 
         button(
             row![]
                 .push(thumb)
+                .push(game_list::row_picture(self.capsules.get(&game.id)))
                 .push(name)
                 .push(positive)
-                .push(row![price].push(discount).spacing(6))
+                .push(price)
                 .spacing(8)
                 .height(Fill)
                 .align_y(Center),
         )
         .width(Fill)
-        .height(ROW_HEIGHT)
+        .height(game_list::ROW_HEIGHT)
         .padding([0, 12])
         .style(style::list_row(index == self.list.selected()))
         .on_press(Message::Select(index))
@@ -967,6 +963,24 @@ impl Votes {
             .map(Message::Showcase)
     }
 
+    /// The header images of the game rows near the window.
+    fn load_capsules(&mut self) -> Task<Message> {
+        let near: Vec<AppId> = self.list.lines()[self.list.near()]
+            .iter()
+            .filter_map(|&line| game_list::Line::game(line))
+            .collect();
+        self.capsules.keep_only(&near);
+        let started = self.capsules.want(near);
+
+        Task::batch(started.into_iter().map(|id| {
+            let gamepalate = Arc::clone(&self.gamepalate);
+            Task::perform(
+                async move { gamepalate.banner(id).await.ok().map(handle) },
+                move |handle| Message::CapsuleLoaded(id, handle),
+            )
+        }))
+    }
+
     fn show_toast(&mut self, text: String) -> Task<Message> {
         self.toasts.show(text, false, Message::HideToast)
     }
@@ -1048,10 +1062,6 @@ fn vote_sign(filter: Filter, vote: &Vote) -> Option<Sign> {
 /// The small bookmark before a name: in Would try and in All, where the segment does not say it.
 fn shows_saved(filter: Filter, vote: &Vote) -> bool {
     vote.saved && matches!(filter, Filter::WouldTry | Filter::All)
-}
-
-fn price_text(price: Option<Price>, currency: &Currency) -> String {
-    price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
 }
 
 /// The segment shown and the segment saved: one chosen from outside is not saved.
@@ -2326,22 +2336,6 @@ mod tests {
             assert_eq!(vote_sign(filter, &later), None);
         }
         assert_eq!(Sign::Later.thumb(), None);
-    }
-
-    #[test]
-    fn a_game_without_a_price_shows_a_dash() {
-        let currency = Currency::italian();
-        let game = priced(
-            voted(1, "Subnautica", VoteKind::WouldTry, "2026-10-01", false),
-            2999,
-            None,
-        );
-
-        assert_eq!(price_text(None, &currency), "—");
-        assert_eq!(
-            price_text(game.price, &currency),
-            format::price(&game.price.unwrap(), &currency)
-        );
     }
 
     #[test]
