@@ -27,18 +27,16 @@ use crate::{font, sideways::sideways, style, video};
 
 const SCREENSHOTS_AHEAD: usize = 2;
 const MEDIA_SPACING: f32 = 14.0;
-const THUMBNAIL_HEIGHT: f32 = 65.0;
-const THUMBNAIL_WIDTH: f32 = THUMBNAIL_HEIGHT * 16.0 / 9.0;
 /// Around each thumbnail: the ring of the one shown, 2 px of accent 2 px away from it.
 const RING_ROOM: f32 = 4.0;
-const ROW_HEIGHT: f32 = THUMBNAIL_HEIGHT + 2.0 * RING_ROOM;
 /// Between the screenshot and the row: with the room of the ring, 12 px to the thumbnails.
 const ROW_GAP: f32 = 8.0;
 /// The fade at an edge of the row with thumbnails hidden past it.
 const FADE_WIDTH: f32 = 40.0;
 /// How far the thumbnail shown stays from the edges of the row.
 const ROW_MARGIN: f32 = 8.0;
-const THUMBNAIL_PLAY: f32 = 27.0;
+/// The play icon on a thumbnail of a trailer, at the height of [`Thumbnails::LARGE`].
+const THUMBNAIL_PLAY: f32 = 20.0;
 const THUMBNAIL_PLAY_SHADOW: f32 = 1.5;
 pub const SCREENSHOT_WIDTH: f32 = 820.0;
 const SOURCE_WIDTH: f32 = 1920.0;
@@ -56,6 +54,39 @@ const PLAY_HOVERED: f32 = 80.0;
 const PLAY_SHADOW: f32 = 3.0;
 const TRAILER_NAME_SIZE: f32 = 15.0;
 const TRAILER_NAME_INSET: f32 = 16.0;
+
+/// How high the thumbnails of a row are: everything else in the row follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thumbnails {
+    height: f32,
+}
+
+impl Thumbnails {
+    /// In Discover, in Profile and under the zoom.
+    pub const LARGE: Thumbnails = Thumbnails { height: 49.0 };
+    /// On the page of one game, where the row is only a reminder.
+    pub const SMALL: Thumbnails = Thumbnails { height: 36.0 };
+
+    fn width(self) -> f32 {
+        self.height * 16.0 / 9.0
+    }
+
+    fn row_height(self) -> f32 {
+        self.height + 2.0 * RING_ROOM
+    }
+
+    fn play(self) -> f32 {
+        THUMBNAIL_PLAY * self.height / Thumbnails::LARGE.height
+    }
+
+    fn left(self, index: usize) -> f32 {
+        RING_ROOM + index as f32 * (self.width() + 2.0 * RING_ROOM)
+    }
+
+    fn row_width(self, count: usize) -> f32 {
+        count as f32 * (self.width() + 2.0 * RING_ROOM)
+    }
+}
 
 /// The two rows of thumbnails: under the gallery and under the zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,24 +223,16 @@ fn row_pictures(details: &GameDetails, place: TrailerPlace) -> Vec<Option<String
         .collect()
 }
 
-/// Where the row scrolls to keep the thumbnail at `left` in sight, `ROW_MARGIN` from its edges:
-/// as little as it takes, and not at all if it is already there.
-fn row_offset(left: f32, viewport: f32, content: f32, offset: f32) -> f32 {
-    let lowest = left + THUMBNAIL_WIDTH + ROW_MARGIN - viewport;
+/// Where the row scrolls to keep the thumbnail at `left`, `width` wide, in sight, `ROW_MARGIN`
+/// from its edges: as little as it takes, and not at all if it is already there.
+fn row_offset(left: f32, width: f32, viewport: f32, content: f32, offset: f32) -> f32 {
+    let lowest = left + width + ROW_MARGIN - viewport;
     let highest = left - ROW_MARGIN;
 
     offset
         .max(lowest)
         .min(highest)
         .clamp(0.0, (content - viewport).max(0.0))
-}
-
-fn thumbnail_left(index: usize) -> f32 {
-    RING_ROOM + index as f32 * (THUMBNAIL_WIDTH + 2.0 * RING_ROOM)
-}
-
-fn row_width(count: usize) -> f32 {
-    count as f32 * (THUMBNAIL_WIDTH + 2.0 * RING_ROOM)
 }
 
 /// Whether the row has more thumbnails than it shows, so the wheel over it scrolls it.
@@ -226,6 +249,7 @@ fn row_fades(offset: f32, viewport: f32, content: f32) -> (bool, bool) {
 struct Reveal {
     target: widget::Id,
     left: f32,
+    width: f32,
 }
 
 impl<T> Operation<T> for Reveal {
@@ -242,7 +266,13 @@ impl<T> Operation<T> for Reveal {
         state: &mut dyn Scrollable,
     ) {
         if id == Some(&self.target) {
-            let x = row_offset(self.left, bounds.width, content_bounds.width, translation.x);
+            let x = row_offset(
+                self.left,
+                self.width,
+                bounds.width,
+                content_bounds.width,
+                translation.x,
+            );
             state.scroll_to(scrollable::AbsoluteOffset {
                 x: Some(x),
                 y: None,
@@ -343,8 +373,15 @@ pub fn max_screenshot_width(scale: f32) -> f32 {
     (SOURCE_WIDTH / scale).max(SCREENSHOT_WIDTH)
 }
 
-pub fn screenshot_width(width: f32, height: f32, min: f32, max: f32) -> f32 {
-    let fitting = (height - ROW_GAP - ROW_HEIGHT) * 16.0 / 9.0;
+/// The widest screenshot that leaves room in `height` for a row of `thumbnails` under it.
+pub fn screenshot_width(
+    width: f32,
+    height: f32,
+    min: f32,
+    max: f32,
+    thumbnails: Thumbnails,
+) -> f32 {
+    let fitting = (height - ROW_GAP - thumbnails.row_height()) * 16.0 / 9.0;
 
     width.min(fitting.clamp(min, max))
 }
@@ -1023,6 +1060,7 @@ impl Showcase {
         if item_count(details) < 2 {
             return None;
         }
+        let size = self.thumbnails_of(which);
         let thumbnails = row_pictures(details, self.place)
             .into_iter()
             .enumerate()
@@ -1031,14 +1069,14 @@ impl Showcase {
                     Some(Item::Trailer(trailer)) => details.store.trailers.get(trailer),
                     _ => None,
                 };
-                self.row_thumbnail(index, url.as_deref(), trailer)
+                self.row_thumbnail(index, url.as_deref(), trailer, size)
             });
         let scrolled = self.row_scroll[which as usize];
         let measures = match (width, scrolled) {
             (Some(width), _) => Some((
                 scrolled.map_or(0.0, |viewport| viewport.absolute_offset().x),
                 width,
-                row_width(item_count(details)),
+                size.row_width(item_count(details)),
             )),
             (None, Some(viewport)) => Some((
                 viewport.absolute_offset().x,
@@ -1063,7 +1101,7 @@ impl Showcase {
             shown.then(|| {
                 container(space())
                     .width(FADE_WIDTH)
-                    .height(ROW_HEIGHT)
+                    .height(size.row_height())
                     .style(style::row_fade(left))
             })
         };
@@ -1092,28 +1130,25 @@ impl Showcase {
         index: usize,
         url: Option<&str>,
         trailer: Option<&Trailer>,
+        size: Thumbnails,
     ) -> Element<'a, Message> {
         let picture: Element<'a, Message> = match url.and_then(|url| self.images.get(url)) {
             Some(Picture::Ready(allocation)) => image(allocation.handle().clone())
-                .width(THUMBNAIL_WIDTH)
-                .height(THUMBNAIL_HEIGHT)
+                .width(size.width())
+                .height(size.height)
                 .content_fit(ContentFit::Cover)
                 .border_radius(style::THUMBNAIL_RADIUS)
                 .into(),
             _ => container(space())
-                .width(THUMBNAIL_WIDTH)
-                .height(THUMBNAIL_HEIGHT)
+                .width(size.width())
+                .height(size.height)
                 .style(style::thumbnail)
                 .into(),
         };
         let thumbnail: Element<'a, Message> = match trailer {
             Some(trailer) => {
-                let icon = |color: Color| {
-                    text(PLAY)
-                        .font(font::ICONS)
-                        .size(THUMBNAIL_PLAY)
-                        .color(color)
-                };
+                let icon =
+                    |color: Color| text(PLAY).font(font::ICONS).size(size.play()).color(color);
                 let thumbnail = stack![
                     picture,
                     container(space())
@@ -1151,13 +1186,22 @@ impl Showcase {
 
     /// Scrolls the rows to keep the thumbnail shown in sight.
     pub(super) fn reveal(&self) -> Task<Message> {
-        let left = thumbnail_left(self.item);
-        Task::batch(self.row_ids.each_ref().map(|target| {
+        Task::batch([Row::Gallery, Row::Zoom].map(|which| {
+            let size = self.thumbnails_of(which);
             operate(Reveal {
-                target: target.clone(),
-                left,
+                target: self.row_ids[which as usize].clone(),
+                left: size.left(self.item),
+                width: size.width(),
             })
         }))
+    }
+
+    /// The row under the gallery has the thumbnails of the screen; the zoom's, the large ones.
+    fn thumbnails_of(&self, which: Row) -> Thumbnails {
+        match which {
+            Row::Gallery => self.thumbnails_size,
+            Row::Zoom => Thumbnails::LARGE,
+        }
     }
 }
 
@@ -1179,29 +1223,36 @@ mod tests {
     #[test]
     fn the_screenshot_grows_only_while_it_fits_in_the_height() {
         assert_eq!(
-            screenshot_width(600.0, 300.0, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(600.0, 300.0, SCREENSHOT_WIDTH, 1280.0, Thumbnails::LARGE),
             600.0
         );
         assert_eq!(
-            screenshot_width(2000.0, 300.0, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 300.0, SCREENSHOT_WIDTH, 1280.0, Thumbnails::LARGE),
             SCREENSHOT_WIDTH
         );
         assert_eq!(
-            screenshot_width(2000.0, 643.5, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 627.5, SCREENSHOT_WIDTH, 1280.0, Thumbnails::LARGE),
             1000.0
         );
         assert_eq!(
-            screenshot_width(2000.0, 1200.0, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 1200.0, SCREENSHOT_WIDTH, 1280.0, Thumbnails::LARGE),
             1280.0
         );
         assert_eq!(
-            screenshot_width(2000.0, 1200.0, SCREENSHOT_WIDTH, 1920.0),
+            screenshot_width(2000.0, 1200.0, SCREENSHOT_WIDTH, 1920.0, Thumbnails::LARGE),
             1920.0
         );
-        assert_eq!(screenshot_width(2000.0, 441.0, 400.0, 1280.0), 640.0);
         assert_eq!(
-            screenshot_width(2000.0, 441.0, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 425.0, 400.0, 1280.0, Thumbnails::LARGE),
+            640.0
+        );
+        assert_eq!(
+            screenshot_width(2000.0, 425.0, SCREENSHOT_WIDTH, 1280.0, Thumbnails::LARGE),
             SCREENSHOT_WIDTH
+        );
+        assert_eq!(
+            screenshot_width(2000.0, 614.5, SCREENSHOT_WIDTH, 1280.0, Thumbnails::SMALL),
+            1000.0
         );
     }
 
@@ -1601,22 +1652,29 @@ mod tests {
 
     #[test]
     fn the_row_is_as_high_as_a_thumbnail_with_its_ring() {
-        assert_eq!(ROW_HEIGHT, 73.0);
-        assert_eq!(thumbnail_left(0), RING_ROOM);
-        assert_eq!(
-            thumbnail_left(2) - thumbnail_left(1) - THUMBNAIL_WIDTH,
-            ROW_MARGIN
-        );
+        assert_eq!(Thumbnails::LARGE.row_height(), 57.0);
+        assert_eq!(Thumbnails::SMALL.row_height(), 44.0);
+        assert_eq!(Thumbnails::SMALL.width(), 64.0);
+        assert_eq!(Thumbnails::SMALL.play(), 20.0 * 36.0 / 49.0);
+        for size in [Thumbnails::LARGE, Thumbnails::SMALL] {
+            assert_eq!(size.left(0), RING_ROOM);
+            assert_eq!(size.left(2) - size.left(1) - size.width(), ROW_MARGIN);
+        }
     }
 
-    /// A row of 20 thumbnails, 600 px wide.
-    fn offset(index: usize, offset: f32) -> f32 {
+    /// A row of 20 thumbnails of `size`, 600 px wide.
+    fn offset_of(size: Thumbnails, index: usize, offset: f32) -> f32 {
         row_offset(
-            thumbnail_left(index),
+            size.left(index),
+            size.width(),
             600.0,
-            thumbnail_left(20) - RING_ROOM,
+            size.left(20) - RING_ROOM,
             offset,
         )
+    }
+
+    fn offset(index: usize, offset: f32) -> f32 {
+        offset_of(Thumbnails::LARGE, index, offset)
     }
 
     #[test]
@@ -1627,7 +1685,10 @@ mod tests {
         assert_eq!(row_fades(200.0, 600.0, 1000.0), (true, true));
         assert_eq!(row_fades(400.0, 600.0, 1000.0), (true, false));
         assert_eq!(row_fades(399.8, 600.0, 1000.0), (true, false));
-        assert_eq!(row_width(20), thumbnail_left(20) - RING_ROOM);
+        assert_eq!(
+            Thumbnails::LARGE.row_width(20),
+            Thumbnails::LARGE.left(20) - RING_ROOM
+        );
     }
 
     #[test]
@@ -1639,10 +1700,12 @@ mod tests {
 
     #[test]
     fn the_row_scrolls_to_the_first_and_to_the_last() {
-        let content = thumbnail_left(20) - RING_ROOM;
+        for size in [Thumbnails::LARGE, Thumbnails::SMALL] {
+            let content = size.left(20) - RING_ROOM;
 
-        assert_eq!(offset(0, 500.0), 0.0);
-        assert_eq!(offset(19, 0.0), content - 600.0);
+            assert_eq!(offset_of(size, 0, 500.0), 0.0);
+            assert_eq!(offset_of(size, 19, 0.0), content - 600.0);
+        }
     }
 
     #[test]
@@ -1653,18 +1716,30 @@ mod tests {
 
     #[test]
     fn the_row_scrolls_as_little_as_it_takes() {
-        let left = thumbnail_left(8);
+        for size in [Thumbnails::LARGE, Thumbnails::SMALL] {
+            let left = size.left(10);
 
-        assert_eq!(offset(8, 0.0), left + THUMBNAIL_WIDTH + ROW_MARGIN - 600.0);
-        assert_eq!(offset(8, 1500.0), left - ROW_MARGIN);
+            assert_eq!(
+                offset_of(size, 10, 0.0),
+                left + size.width() + ROW_MARGIN - 600.0
+            );
+            assert_eq!(offset_of(size, 10, 1500.0), left - ROW_MARGIN);
+        }
     }
 
     #[test]
     fn a_row_shorter_than_its_width_does_not_scroll() {
-        let content = thumbnail_left(3) - RING_ROOM;
+        let size = Thumbnails::LARGE;
+        let content = size.left(3) - RING_ROOM;
 
-        assert_eq!(row_offset(thumbnail_left(2), 600.0, content, 0.0), 0.0);
-        assert_eq!(row_offset(thumbnail_left(2), 600.0, content, 40.0), 0.0);
+        assert_eq!(
+            row_offset(size.left(2), size.width(), 600.0, content, 0.0),
+            0.0
+        );
+        assert_eq!(
+            row_offset(size.left(2), size.width(), 600.0, content, 40.0),
+            0.0
+        );
     }
 
     #[test]

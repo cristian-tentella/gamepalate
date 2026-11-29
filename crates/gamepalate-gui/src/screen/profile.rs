@@ -123,7 +123,7 @@ impl Profile {
             view: gamepalate.profile_view(),
             open_correction: None,
             all_tags: false,
-            showcase: Showcase::new(gamepalate),
+            showcase: Showcase::new(gamepalate, showcase::Thumbnails::LARGE),
             editing: None,
             remake: Remake::Idle,
             remake_changes: None,

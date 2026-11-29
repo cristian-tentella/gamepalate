@@ -101,7 +101,7 @@ impl GamePage {
             gamepalate: Arc::clone(gamepalate),
             game,
             place: Place::default(),
-            showcase: Showcase::new(gamepalate),
+            showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
             toasts: Toasts::default(),
             backdrop,
             played: false,
@@ -412,7 +412,9 @@ impl GamePage {
         .on_press(Message::Back);
         row![
             space().width(Fill),
-            game::link_buttons(font::NOTE_SIZE, |link| Some(Message::Open(link))),
+            game::link_buttons(&game::Link::ALL, font::NOTE_SIZE, |link| {
+                Some(Message::Open(link))
+            }),
             style::divider(),
             back,
         ]
@@ -468,43 +470,37 @@ impl GamePage {
 
         game::body(
             game::Body {
-                heading: column![game::title(&game.name)]
+                heading: column![game::detail_title(&game.name)]
+                    .push(
+                        showcase
+                            .byline(game.id)
+                            .map(|line| line.map(Message::Showcase)),
+                    )
                     .push(status)
                     .push(place)
                     .spacing(4)
                     .into(),
-                figures: row![
-                    game::reviews(
+                figures: game::detail_figures(
+                    Some((
                         &game.reviews,
                         Message::Showcase(showcase::Message::ToggleReviews),
-                    ),
-                    game::price_row(&game.price, self.gamepalate.currency(), game::PRICE_GAP),
-                ]
-                .spacing(28)
-                .into(),
+                    )),
+                    Some(Some(&game.price)),
+                    self.gamepalate.currency(),
+                ),
                 gallery: Box::new(move |width, height| {
                     showcase
                         .gallery(game.id, width, height, scale)
                         .map(Message::Showcase)
                 }),
-                header: Box::new(move |width, height| {
-                    showcase
-                        .header(game.id, width, height)
-                        .map(Message::Showcase)
+                strip: Box::new(move |width| match showcase.strip(game.id) {
+                    Some(sheets) => game::strip(width, sheets.map(Message::Showcase), None),
+                    None => space().into(),
                 }),
-                below: Vec::new(),
-                side: [
-                    showcase.facts(game.id, &showcase.specific_tags()),
-                    showcase.description(game.id),
-                    showcase.more(game.id, true),
-                ]
-                .into_iter()
-                .flatten()
-                .map(|part| part.map(Message::Showcase))
-                .collect(),
             },
             size,
             showcase::max_screenshot_width(scale),
+            showcase.thumbnails(),
         )
     }
 
@@ -744,6 +740,9 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         Key::Character(key) if key.eq_ignore_ascii_case("r") => {
             Some(Message::Showcase(showcase::Message::ToggleReviews))
         }
+        Key::Character(key) if key.eq_ignore_ascii_case("f") => {
+            Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+        }
         Key::Character(key) if key.eq_ignore_ascii_case("k") => {
             Some(Message::Showcase(showcase::Message::ScrollUp))
         }
@@ -933,6 +932,10 @@ mod tests {
         assert!(matches!(
             key_message(pressed(Key::Character("r".into()))),
             Some(Message::Showcase(showcase::Message::ToggleReviews))
+        ));
+        assert!(matches!(
+            key_message(pressed(Key::Character("F".into()))),
+            Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
         ));
         assert!(matches!(
             key_message(pressed(Key::Named(Named::ArrowRight))),

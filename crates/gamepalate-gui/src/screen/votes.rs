@@ -198,7 +198,7 @@ impl Votes {
             list: GameList::new(LIST, game_list::ROW_HEIGHT),
             toasts: Toasts::default(),
             played: None,
-            showcase: Showcase::new(gamepalate),
+            showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
             capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             save_menu: SaveMenu::new(gamepalate),
             list_edit: ListEdit::default(),
@@ -792,9 +792,10 @@ impl Votes {
                 name: &game.name,
                 under_name: Some(voted.into()),
                 reviews: game.reviews.as_ref(),
-                price: game.price.as_ref(),
+                price: Some(game.price.as_ref()),
                 currency: self.gamepalate.currency(),
                 bet_every: game.vote.bet.then(|| self.gamepalate.bet_every()),
+                links: &Link::ALL,
             },
             size,
             scale,
@@ -1393,9 +1394,6 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
     match key {
         Key::Character(character) if character.as_str() == "/" => Some(Message::FocusSearch),
-        Key::Character(character) if character.eq_ignore_ascii_case("f") => {
-            Some(Message::ToggleFilters)
-        }
         Key::Character(character) if game::save_key(&character) => Some(Message::Save),
         Key::Character(character) => game::pick_key(&character)
             .map(|pick| match pick {
@@ -2239,10 +2237,14 @@ mod tests {
     }
 
     #[test]
-    fn opens_and_closes_the_filters_with_f() {
+    fn f_opens_the_features_and_ctrl_f_the_filters() {
         for key in ["f", "F"] {
             assert!(matches!(
                 key_message(pressed(Key::Character(key.into()))),
+                Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+            ));
+            assert!(matches!(
+                key_message(pressed_with(Key::Character(key.into()), Modifiers::CTRL)),
                 Some(Message::ToggleFilters)
             ));
         }

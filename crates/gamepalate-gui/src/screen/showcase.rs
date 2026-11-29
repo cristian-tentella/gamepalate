@@ -49,7 +49,7 @@ use crate::{
     font, format, style, video,
 };
 use media::next_index;
-pub use media::{SCREENSHOT_WIDTH, max_screenshot_width, screenshot_width};
+pub use media::{SCREENSHOT_WIDTH, Thumbnails, max_screenshot_width, screenshot_width};
 pub(super) use tags::tags_body;
 
 pub const AHEAD: usize = 5;
@@ -105,6 +105,8 @@ pub struct Showcase {
     /// The rows of thumbnails under the gallery and under the zoom, with how far each is scrolled.
     row_ids: [Id; 2],
     row_scroll: [Option<scrollable::Viewport>; 2],
+    /// How high the thumbnails under the gallery are on this screen.
+    thumbnails_size: Thumbnails,
     /// A new Game came: the rows go back to their start, wherever they were scrolled.
     rewind_rows: bool,
 }
@@ -120,6 +122,7 @@ enum Popup {
     About,
     Tags,
     Reviews,
+    Features,
 }
 
 impl Popup {
@@ -128,6 +131,7 @@ impl Popup {
             Popup::About => "About this game",
             Popup::Tags => "Tags",
             Popup::Reviews => "Reviews",
+            Popup::Features => "Features",
         }
     }
 }
@@ -231,6 +235,8 @@ pub enum Message {
     ScrollDown,
     Close,
     ToggleFeatures,
+    /// The sheet of the features, on the page of one game.
+    ToggleFeatureSheet,
     Hover(bool),
     RowScrolled(media::Row, scrollable::Viewport),
     PlayTrailer,
@@ -246,7 +252,7 @@ pub enum Message {
 }
 
 impl Showcase {
-    pub fn new(gamepalate: &Arc<Gamepalate>) -> Showcase {
+    pub fn new(gamepalate: &Arc<Gamepalate>, thumbnails_size: Thumbnails) -> Showcase {
         Showcase {
             gamepalate: Arc::clone(gamepalate),
             images: Images::default(),
@@ -274,6 +280,7 @@ impl Showcase {
             loops: Loops::default(),
             row_ids: [Id::unique(), Id::unique()],
             row_scroll: [None; 2],
+            thumbnails_size,
             rewind_rows: false,
         }
     }
@@ -347,6 +354,9 @@ impl Showcase {
             Message::CloseZoom => self.zoomed = false,
             Message::ToggleAbout => return self.toggle(Popup::About, self.can_open_popup()),
             Message::ToggleTags => return self.toggle(Popup::Tags, self.can_open_popup()),
+            Message::ToggleFeatureSheet => {
+                return self.toggle(Popup::Features, self.can_open_popup());
+            }
             Message::ToggleAllTags => self.popups.all_tags = !self.popups.all_tags,
             Message::ToggleReviews => {
                 return self.toggle(Popup::Reviews, self.can_open_popup() && self.has_reviews);
@@ -601,6 +611,10 @@ impl Showcase {
         let (bar, body) = match popup {
             Popup::About => (None, self.about(self.shown?)),
             Popup::Tags => (None, self.tags_body()),
+            Popup::Features => {
+                let id = self.shown?;
+                (None, feature_chips(id, self.pages.details(id)?))
+            }
             Popup::Reviews => (
                 Some(self.review_filters(self.shown?)),
                 self.reviews_body(self.shown?),
@@ -630,6 +644,35 @@ impl Showcase {
         self.pages
             .details(id)
             .map(|details| more(id, details, open, reviews, compact))
+    }
+
+    /// The year and the developers in one small line, with Early Access when it is.
+    pub fn byline(&self, id: AppId) -> Option<Element<'_, Message>> {
+        self.pages.details(id).map(byline)
+    }
+
+    /// The keys of the sheets under the thumbnails, as text after their keys, Features last.
+    pub fn strip(&self, id: AppId) -> Option<Element<'_, Message>> {
+        let reviews = self.has_reviews && self.shown == Some(id);
+
+        self.pages.details(id).map(|_| {
+            row(sheet_keys(reviews, true)
+                .into_iter()
+                .chain([("F", "Features", Message::ToggleFeatureSheet)])
+                .map(|(key, label, message)| {
+                    game::key_button(key, label, font::NOTE_SIZE, Some(message))
+                }))
+            .spacing(game::ACTION_SPACING)
+            .align_y(Center)
+            .wrap()
+            .vertical_spacing(LINE_SPACING)
+            .into()
+        })
+    }
+
+    /// How high the thumbnails under the gallery are.
+    pub fn thumbnails(&self) -> Thumbnails {
+        self.thumbnails_size
     }
 
     fn load_details(&mut self, upcoming: &[AppId], nearby: &[AppId]) -> Task<Message> {
@@ -665,6 +708,29 @@ impl Showcase {
     pub fn is_popup_open(&self) -> bool {
         self.popups.is_shown_or_coming()
     }
+}
+
+fn byline(details: &GameDetails) -> Element<'_, Message> {
+    let store = &details.store;
+    let line = format::byline(
+        format::year(store.release_date),
+        format::developers(&store.developers),
+    );
+    let early_access = store.is_early_access.then(|| {
+        text(if line.is_some() {
+            " · Early Access"
+        } else {
+            "Early Access"
+        })
+        .size(font::NOTE_SIZE)
+        .style(style::accent)
+    });
+
+    row![]
+        .push(line.map(|line| text(line).size(font::NOTE_SIZE).style(style::muted)))
+        .push(early_access)
+        .wrap()
+        .into()
 }
 
 fn facts<'a>(details: &'a GameDetails, tags: &[String]) -> Element<'a, Message> {
@@ -714,15 +780,28 @@ fn more(
     reviews: bool,
     compact: bool,
 ) -> Element<'_, Message> {
-    let store = &details.store;
-    let sheets = game::key_group(
+    let menu = column![features_header(open)]
+        .push(open.then(|| feature_chips(id, details)))
+        .spacing(8);
+
+    column![sheets(reviews, compact)]
+        .push(menu)
+        .spacing(MORE_SPACING)
+        .into()
+}
+
+fn sheets<'a>(reviews: bool, compact: bool) -> Element<'a, Message> {
+    game::key_group(
         sheet_keys(reviews, compact)
             .into_iter()
             .map(|(key, label, message)| (key, label, Some(message)))
             .collect(),
         compact,
-    );
-    let header = button(
+    )
+}
+
+fn features_header<'a>(open: bool) -> Element<'a, Message> {
+    button(
         row![
             text("Features").size(font::BAR_SIZE),
             text(if open { OPENED } else { CLOSED })
@@ -734,21 +813,21 @@ fn more(
     )
     .padding(0)
     .style(style::list_row(false))
-    .on_press(Message::ToggleFeatures);
-    // The Steam Deck first, then the modes and the controller.
-    let chips = open.then(|| {
-        let features = format::features(&details.modes, store.controller)
-            .into_iter()
-            .map(|feature| chip(feature, style::tag));
+    .on_press(Message::ToggleFeatures)
+    .into()
+}
 
-        row(std::iter::once(deck::chip_of(id, details)).chain(features))
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(6)
-    });
-    let menu = column![header].push(chips).spacing(8);
+/// The Steam Deck first, then the modes and the controller.
+fn feature_chips(id: AppId, details: &GameDetails) -> Element<'_, Message> {
+    let features = format::features(&details.modes, details.store.controller)
+        .into_iter()
+        .map(|feature| chip(feature, style::tag));
 
-    column![sheets].push(menu).spacing(MORE_SPACING).into()
+    row(std::iter::once(deck::chip_of(id, details)).chain(features))
+        .spacing(6)
+        .wrap()
+        .vertical_spacing(6)
+        .into()
 }
 
 /// One chip of Features.
