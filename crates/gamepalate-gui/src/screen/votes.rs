@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     sync::Arc,
 };
@@ -76,9 +76,10 @@ pub struct Votes {
     capsules: Images<image::Allocation, AppId>,
     save_menu: SaveMenu,
     list_edit: ListEdit,
+    places: Places,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
     /// The saved Would try votes.
     Saved,
@@ -160,17 +161,41 @@ pub enum Message {
     CapsuleAllocated(AppId, Option<image::Allocation>),
 }
 
+/// The game selected last in each segment during the session: Votes opens there again, or on
+/// the first game when that one is not in the segment any more.
+#[derive(Clone, Debug, Default)]
+pub struct Places(HashMap<Filter, AppId>);
+
+impl Places {
+    /// The game to select in `filter`, if it is still among `lines`.
+    fn place(&self, filter: Filter, lines: &[Line]) -> Option<AppId> {
+        self.0.get(&filter).copied().filter(|&id| {
+            lines
+                .iter()
+                .any(|&line| game_list::Line::game(line) == Some(id))
+        })
+    }
+}
+
 impl Votes {
-    pub fn new(gamepalate: &Arc<Gamepalate>) -> (Votes, Task<Message>) {
-        Votes::opened(gamepalate, None)
+    pub fn new(gamepalate: &Arc<Gamepalate>, places: Places) -> (Votes, Task<Message>) {
+        Votes::opened(gamepalate, None, places)
     }
 
     /// Votes on a chip of its own, without saving it.
-    pub fn filtered(gamepalate: &Arc<Gamepalate>, filter: Filter) -> (Votes, Task<Message>) {
-        Votes::opened(gamepalate, Some(filter))
+    pub fn filtered(
+        gamepalate: &Arc<Gamepalate>,
+        filter: Filter,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
+        Votes::opened(gamepalate, Some(filter), places)
     }
 
-    fn opened(gamepalate: &Arc<Gamepalate>, chosen: Option<Filter>) -> (Votes, Task<Message>) {
+    fn opened(
+        gamepalate: &Arc<Gamepalate>,
+        chosen: Option<Filter>,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
         let saved = gamepalate.gui_settings().votes;
         let (filter, chip) = opening_chip(&saved, chosen);
         let (filters, passing, error) = match passing(gamepalate, &saved.filters) {
@@ -203,16 +228,21 @@ impl Votes {
             capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             save_menu: SaveMenu::new(gamepalate),
             list_edit: ListEdit::default(),
+            places,
         };
-        votes.list.set_lines(votes.shown_rows());
+        let reopen = votes.reopen();
         let toast = error.map_or_else(Task::none, |error| votes.show_toast(error));
-        let task = Task::batch([votes.load(), toast]);
+        let task = Task::batch([reopen, votes.load(), toast]);
 
         (votes, task)
     }
 
-    pub fn showing(gamepalate: &Arc<Gamepalate>, id: AppId) -> (Votes, Task<Message>) {
-        let (mut votes, task) = Votes::new(gamepalate);
+    pub fn showing(
+        gamepalate: &Arc<Gamepalate>,
+        id: AppId,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
+        let (mut votes, task) = Votes::new(gamepalate, places);
         let Some(filter) = votes.games.get(&id).map(segment_of) else {
             return (votes, task);
         };
@@ -248,10 +278,11 @@ impl Votes {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Filter(filter) => {
+                self.places = self.places();
                 self.filter = filter;
                 self.chip = self.filter.into();
                 self.search.clear();
-                return Task::batch([self.refresh(), self.save_settings()]);
+                return Task::batch([self.reopen(), self.save_settings()]);
             }
             Message::Order(order) => {
                 self.order = order;
@@ -884,6 +915,29 @@ impl Votes {
     fn restart(&mut self) -> Task<Message> {
         let lines = self.shown_rows();
         self.list.restart(lines)
+    }
+
+    /// The lines of the segment, with the selection where it was last in the segment.
+    fn reopen(&mut self) -> Task<Message> {
+        let lines = self.shown_rows();
+        match self.places.place(self.filter, &lines) {
+            Some(id) => self.list.open_on(lines, id),
+            None => self.list.restart(lines),
+        }
+    }
+
+    /// The places with the game selected now, for the next time Votes opens. A selection among
+    /// the results of a search is not the segment's.
+    pub fn places(&self) -> Places {
+        let mut places = self.places.clone();
+        if let Some(id) = self
+            .list
+            .current()
+            .filter(|_| self.search.trim().is_empty())
+        {
+            places.0.insert(self.filter, id);
+        }
+        places
     }
 
     fn shown(&self) -> Shown<'_> {
@@ -2103,6 +2157,20 @@ mod tests {
             games.get_mut(&AppId(id)).unwrap().owned = true;
         }
         games
+    }
+
+    #[test]
+    fn each_segment_opens_on_its_last_game_while_it_is_there() {
+        let mut places = Places::default();
+        places.0.insert(Filter::WouldTry, AppId(4));
+        let lines = [
+            Line::Game(AppId(2), Section::Whole),
+            Line::Game(AppId(4), Section::Whole),
+        ];
+
+        assert_eq!(places.place(Filter::WouldTry, &lines), Some(AppId(4)));
+        assert_eq!(places.place(Filter::All, &lines), None);
+        assert_eq!(places.place(Filter::WouldTry, &lines[..1]), None);
     }
 
     #[test]
