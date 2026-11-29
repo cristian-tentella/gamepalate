@@ -113,6 +113,19 @@ struct Assets {
     asset_url_format: Option<String>,
     header: Option<String>,
     library_capsule: Option<String>,
+    small_capsule: Option<String>,
+}
+
+/// Where one game's pictures are, read from GetItems: a game made or changed lately keeps them
+/// under a hash, where the old addresses of `images.rs` don't reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtUrls {
+    /// The portrait capsule of the library, 600×900.
+    pub capsule: Option<String>,
+    /// The header of the store page, 460×215.
+    pub header: Option<String>,
+    /// The small capsule of the store lists, 231×87.
+    pub small: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,12 +251,12 @@ pub async fn get_item_details<S: Get>(
     parse_details(value)
 }
 
-pub async fn get_capsule_urls<S: Get>(
+pub async fn get_art_urls<S: Get>(
     transport: &S,
     ids: &[AppId],
     language: &str,
     country_code: &str,
-) -> Result<HashMap<AppId, String>, SteamError> {
+) -> Result<HashMap<AppId, ArtUrls>, SteamError> {
     let mut urls = HashMap::new();
     for batch in ids.chunks(BATCH_SIZE) {
         let input = json!({
@@ -256,7 +269,7 @@ pub async fn get_capsule_urls<S: Get>(
         let value = transport
             .get(ITEMS_ENDPOINT, &[("input_json", &input)], false)
             .await?;
-        urls.extend(parse_capsules(value)?);
+        urls.extend(parse_art(value)?);
     }
     Ok(urls)
 }
@@ -283,7 +296,7 @@ fn parse_details(value: Value) -> Result<Option<ItemDetails>, SteamError> {
         .map(to_details))
 }
 
-fn parse_capsules(value: Value) -> Result<Vec<(AppId, String)>, SteamError> {
+fn parse_art(value: Value) -> Result<Vec<(AppId, ArtUrls)>, SteamError> {
     let envelope: CapsulesEnvelope = parse(ITEMS_ENDPOINT, value)?;
 
     Ok(envelope
@@ -293,8 +306,14 @@ fn parse_capsules(value: Value) -> Result<Vec<(AppId, String)>, SteamError> {
         .filter(|item| item.success == SUCCESS)
         .filter_map(|item| {
             let assets = item.assets?;
-            let url = asset_url(assets.asset_url_format?, &assets.library_capsule?);
-            Some((AppId(item.id), url))
+            let format = assets.asset_url_format?;
+            let url = |file: Option<String>| file.map(|file| asset_url(format.clone(), &file));
+            let art = ArtUrls {
+                capsule: url(assets.library_capsule),
+                header: url(assets.header),
+                small: url(assets.small_capsule),
+            };
+            (art != ArtUrls::default()).then_some((AppId(item.id), art))
         })
         .collect())
 }
@@ -687,11 +706,13 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_capsule_with_a_hash_or_the_old_portrait() {
-        let capsules = parse_capsules(json!({ "response": { "store_items": [
+    fn reads_the_pictures_with_a_hash_or_the_old_portrait() {
+        let capsules = parse_art(json!({ "response": { "store_items": [
             { "id": 2_379_780, "success": 1, "assets": {
                 "asset_url_format": "steam/apps/2379780/${FILENAME}?t=1",
                 "library_capsule": "7a0f/library_capsule.jpg",
+                "header": "d479/header.jpg",
+                "small_capsule": "f952/capsule_231x87.jpg",
             } },
             { "id": 72_850, "success": 1, "assets": {
                 "asset_url_format": "steam/apps/72850/${FILENAME}?t=2",
@@ -708,11 +729,26 @@ mod tests {
             [
                 (
                     AppId(2_379_780),
-                    format!("{ASSETS_BASE_URL}steam/apps/2379780/7a0f/library_capsule.jpg?t=1")
+                    ArtUrls {
+                        capsule: Some(format!(
+                            "{ASSETS_BASE_URL}steam/apps/2379780/7a0f/library_capsule.jpg?t=1"
+                        )),
+                        header: Some(format!(
+                            "{ASSETS_BASE_URL}steam/apps/2379780/d479/header.jpg?t=1"
+                        )),
+                        small: Some(format!(
+                            "{ASSETS_BASE_URL}steam/apps/2379780/f952/capsule_231x87.jpg?t=1"
+                        )),
+                    }
                 ),
                 (
                     AppId(72_850),
-                    format!("{ASSETS_BASE_URL}steam/apps/72850/portrait.png?t=2")
+                    ArtUrls {
+                        capsule: Some(format!(
+                            "{ASSETS_BASE_URL}steam/apps/72850/portrait.png?t=2"
+                        )),
+                        ..ArtUrls::default()
+                    }
                 ),
             ]
         );
@@ -752,13 +788,14 @@ mod tests {
         };
         let ids: Vec<AppId> = (1..=300).map(AppId).collect();
 
-        let urls = get_capsule_urls(&steam, &ids, "english", "IT")
-            .await
-            .unwrap();
+        let urls = get_art_urls(&steam, &ids, "english", "IT").await.unwrap();
 
         assert_eq!(*steam.asked.lock().unwrap(), [260, 40]);
         assert_eq!(urls.len(), 300);
-        assert_eq!(urls[&AppId(1)], format!("{ASSETS_BASE_URL}portrait.png"));
+        assert_eq!(
+            urls[&AppId(1)].capsule,
+            Some(format!("{ASSETS_BASE_URL}portrait.png"))
+        );
     }
 
     #[test]

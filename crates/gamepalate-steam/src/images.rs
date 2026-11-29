@@ -14,6 +14,10 @@ pub fn header_url(id: AppId) -> String {
     format!("{ASSETS_BASE_URL}steam/apps/{}/header.jpg", id.0)
 }
 
+pub fn small_capsule_url(id: AppId) -> String {
+    format!("{ASSETS_BASE_URL}steam/apps/{}/capsule_231x87.jpg", id.0)
+}
+
 pub fn capsule_url(id: AppId) -> String {
     format!("{ASSETS_BASE_URL}steam/apps/{}/library_600x900.jpg", id.0)
 }
