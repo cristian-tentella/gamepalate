@@ -68,7 +68,6 @@ pub struct Gamepalate {
     corrections: Mutex<Corrections>,
     families: Mutex<Families>,
     revision: AtomicU64,
-    best_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
     play_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
     buy_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
     /// When each game went in the wishlist, from the reading of the Signals.
@@ -127,7 +126,6 @@ impl Gamepalate {
             corrections: Mutex::new(files.corrections.clone()),
             families: Mutex::new(files.families.clone()),
             revision: AtomicU64::new(0),
-            best_matches: Mutex::new(None),
             play_matches: Mutex::new(None),
             buy_matches: Mutex::new(None),
             wishlist_added,

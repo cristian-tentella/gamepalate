@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Mutex, PoisonError},
+};
 
 use gamepalate_core::{
     best_match::best_matches,
@@ -14,10 +17,7 @@ use gamepalate_core::{
 };
 use jiff::tz::TimeZone;
 
-use super::{
-    Gamepalate, RecommendError,
-    votes::{games_passing, kept},
-};
+use super::{Gamepalate, RecommendError, votes::games_passing};
 use crate::log::failed;
 
 /// A game of Refine, as its list shows it.
@@ -160,6 +160,24 @@ impl Gamepalate {
     }
 }
 
+/// The Best match of a mode, kept until the revision changes: reopening Refine does not compute
+/// them again.
+fn kept(
+    cache: &Mutex<Option<(u64, HashMap<AppId, f64>)>>,
+    revision: u64,
+    compute: impl FnOnce() -> HashMap<AppId, f64>,
+) -> HashMap<AppId, f64> {
+    let lock = || cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((kept_revision, matches)) = &*lock()
+        && *kept_revision == revision
+    {
+        return matches.clone();
+    }
+    let matches = compute();
+    *lock() = Some((revision, matches.clone()));
+    matches
+}
+
 #[cfg(test)]
 mod tests {
     use gamepalate_core::{
@@ -196,6 +214,40 @@ mod tests {
             },
             Currency::italian(),
         )
+    }
+
+    fn matches(score: f64) -> HashMap<AppId, f64> {
+        HashMap::from([(AppId(620), score)])
+    }
+
+    #[test]
+    fn the_best_matches_are_kept_while_the_revision_stays() {
+        let cache = Mutex::new(None);
+        let mut computed = 0;
+
+        let first = kept(&cache, 0, || {
+            computed += 1;
+            matches(1.0)
+        });
+        let second = kept(&cache, 0, || {
+            computed += 1;
+            matches(2.0)
+        });
+
+        assert_eq!(computed, 1);
+        assert_eq!(first, matches(1.0));
+        assert_eq!(second, matches(1.0));
+    }
+
+    #[test]
+    fn the_best_matches_are_computed_again_after_a_vote() {
+        let cache = Mutex::new(None);
+        kept(&cache, 0, || matches(1.0));
+
+        let after_vote = kept(&cache, 1, || matches(2.0));
+
+        assert_eq!(after_vote, matches(2.0));
+        assert_eq!(kept(&cache, 1, || matches(3.0)), matches(2.0));
     }
 
     #[test]
