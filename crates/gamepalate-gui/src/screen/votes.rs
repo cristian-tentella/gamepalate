@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::Arc,
 };
@@ -14,9 +14,9 @@ use iced::{
     keyboard::{self, Key, key::Named},
     never,
     widget::{
-        Id, button, checkbox, column, container, mouse_area, operation, pick_list, responsive,
-        rich_text, row, rule, scrollable::Viewport, sensor, space, span, text, text::Wrapping,
-        text_input, tooltip,
+        Id, button, column, container, mouse_area, operation, pick_list, responsive, rich_text,
+        row, rule, scrollable::Viewport, sensor, space, span, text, text::Wrapping, text_input,
+        tooltip,
     },
 };
 
@@ -42,12 +42,7 @@ const FILTERS: [Filter; 4] = [
 const SEGMENT_HEIGHT: f32 = 26.0;
 // Two rows, the seam between them and the padding inside the border.
 const SEGMENTS_HEIGHT: f32 = 2.0 * SEGMENT_HEIGHT + 1.0 + 2.0;
-const ORDERS: [Order; 4] = [
-    Order::Newest,
-    Order::Price,
-    Order::Discount,
-    Order::BestMatch,
-];
+const ORDERS: [Order; 3] = [Order::Newest, Order::Price, Order::Discount];
 const LIST: Id = Id::new("votes-list");
 const SEARCH: Id = Id::new("votes-search");
 // The summary of the filters fits the list on one line.
@@ -67,7 +62,6 @@ pub struct Votes {
     // The segment saved in gui.toml: it changes only when a segment is chosen here.
     chip: VotesShow,
     order: Order,
-    hide_owned: bool,
     only_bets: bool,
     filters: FilterOptions,
     passing: Option<BTreeSet<AppId>>,
@@ -75,8 +69,6 @@ pub struct Votes {
     panel_open: bool,
     tools_height: f32,
     search: String,
-    matches: Option<HashMap<AppId, f64>>,
-    matching: u64,
     list: GameList<Line>,
     toasts: Toasts,
     played: Option<AppId>,
@@ -130,14 +122,12 @@ pub enum Order {
     Newest,
     Price,
     Discount,
-    BestMatch,
 }
 
 #[derive(Clone, Debug)]
 pub enum Message {
     Filter(Filter),
     Order(Order),
-    HideOwned(bool),
     Filters(filters::Message),
     ToggleFilters,
     CloseFilters,
@@ -162,7 +152,6 @@ pub enum Message {
     Undo,
     Undone(Result<(), String>),
     SettingsSaved(Result<(), String>),
-    Matched(u64, HashMap<AppId, f64>),
     Open(Link),
     HideToast(u64),
     Showcase(showcase::Message),
@@ -191,7 +180,6 @@ impl Votes {
             filter,
             chip,
             order: saved.order.into(),
-            hide_owned: saved.hide_owned,
             only_bets: saved.only_bets,
             filters,
             passing,
@@ -204,8 +192,6 @@ impl Votes {
             panel_open: false,
             tools_height: 0.0,
             search: String::new(),
-            matches: None,
-            matching: 0,
             list: GameList::new(LIST, ROW_HEIGHT),
             toasts: Toasts::default(),
             played: None,
@@ -215,7 +201,7 @@ impl Votes {
         };
         votes.list.set_lines(votes.shown_rows());
         let toast = error.map_or_else(Task::none, |error| votes.show_toast(error));
-        let task = Task::batch([votes.load(), votes.find_matches(), toast]);
+        let task = Task::batch([votes.load(), toast]);
 
         (votes, task)
     }
@@ -265,10 +251,6 @@ impl Votes {
             Message::Order(order) => {
                 self.order = order;
                 return Task::batch([self.restart(), self.save_settings()]);
-            }
-            Message::HideOwned(hide_owned) => {
-                self.hide_owned = hide_owned;
-                return Task::batch([self.refresh(), self.save_settings()]);
             }
             Message::Filters(message) => return self.change_filters(message),
             Message::ToggleFilters if self.panel_open => self.panel_open = false,
@@ -403,7 +385,7 @@ impl Votes {
             Message::VoteSaved(Ok(())) => {
                 self.games = by_id(self.gamepalate.voted_games());
                 // A game voted into another kind leaves the list of this filter at once.
-                return Task::batch([self.refresh(), self.find_matches()]);
+                return self.refresh();
             }
             Message::VoteSaved(Err(error)) => return self.show_toast(error),
             Message::Played => {
@@ -450,14 +432,6 @@ impl Votes {
             Message::Undone(Err(error)) => return self.show_toast(error),
             Message::SettingsSaved(Ok(())) => {}
             Message::SettingsSaved(Err(error)) => return self.show_toast(error),
-            Message::Matched(matching, matches) => {
-                if matching == self.matching {
-                    let first = self.matches.replace(matches).is_none();
-                    if first && self.order == Order::BestMatch {
-                        return self.restart();
-                    }
-                }
-            }
             Message::Open(link) => {
                 if let Some(game) = self.current() {
                     game::open(link, &game.name, &game.store_url);
@@ -579,18 +553,6 @@ impl Votes {
             .size(font::NOTE_SIZE)
             .padding([5, 8])
             .width(Fill);
-        let hide_owned = tooltip(
-            checkbox(self.hide_owned)
-                .label("Hide owned")
-                .text_size(font::NOTE_SIZE)
-                .on_toggle(Message::HideOwned),
-            container(
-                text("Also hides borrowed games and games played elsewhere").size(font::NOTE_SIZE),
-            )
-            .padding([6, 10])
-            .style(style::popup),
-            tooltip::Position::Bottom,
-        );
         let arrow = if self.panel_open { '▴' } else { '▾' };
         let tools = row![
             pick_list(ORDERS, Some(self.order), Message::Order)
@@ -602,7 +564,6 @@ impl Votes {
                 .padding([4, 8])
                 .style(style::text_button)
                 .on_press(Message::ToggleFilters),
-            hide_owned,
         ]
         .spacing(8)
         .align_y(Center);
@@ -636,22 +597,16 @@ impl Votes {
                     .style(style::muted)
             });
 
-        let sorting = self.order == Order::BestMatch && self.matches.is_none();
         let has_games = self.list.has_games();
         // Without games Saved can still have the sections of its empty lists, under the note.
-        let note = (sorting || !has_games).then(|| {
-            let note = if sorting {
-                "Sorting…".to_string()
-            } else {
-                empty_text(
-                    self.games.is_empty(),
-                    self.filter,
-                    self.is_filtered(),
-                    self.owned_hidden(),
-                    &self.search,
-                )
-            };
-            let reset = (!sorting && !searching && self.is_filtered()).then(|| {
+        let note = (!has_games).then(|| {
+            let note = empty_text(
+                self.games.is_empty(),
+                self.filter,
+                self.is_filtered(),
+                &self.search,
+            );
+            let reset = (!searching && self.is_filtered()).then(|| {
                 button(text("Reset filters").size(font::NOTE_SIZE))
                     .padding(0)
                     .style(style::link)
@@ -667,7 +622,7 @@ impl Votes {
             )
             .padding(16)
         });
-        let lines = (!sorting && !self.list.lines().is_empty()).then(|| {
+        let lines = (!self.list.lines().is_empty()).then(|| {
             self.list
                 .view(|index, line| self.line(index, line), Message::Scrolled)
         });
@@ -930,7 +885,6 @@ impl Votes {
 
     fn shown(&self) -> Shown<'_> {
         Shown {
-            hide_owned: self.hide_owned,
             only_bets: self.only_bets,
             passing: self.passing.as_ref(),
         }
@@ -977,7 +931,6 @@ impl Votes {
         let settings = VotesSettings {
             show: self.chip,
             order: self.order.into(),
-            hide_owned: self.hide_owned,
             only_bets: self.only_bets,
             filters: self.filters.clone(),
         };
@@ -992,11 +945,6 @@ impl Votes {
         )
     }
 
-    /// True when Hide owned is the only reason the segment has no games left.
-    fn owned_hidden(&self) -> bool {
-        self.hide_owned && count(&self.games, self.filter, Shown::default()) > 0
-    }
-
     fn shown_rows(&self) -> Vec<Line> {
         let rows = rows(
             &self.games,
@@ -1004,20 +952,9 @@ impl Votes {
             self.order,
             self.shown(),
             &self.search,
-            self.matches.as_ref(),
         );
         let sections = self.filter == Filter::Saved && self.search.trim().is_empty();
         lines(&rows, &self.games, sections.then(|| self.lists()))
-    }
-
-    fn find_matches(&mut self) -> Task<Message> {
-        self.matching += 1;
-        let matching = self.matching;
-        let gamepalate = Arc::clone(&self.gamepalate);
-
-        Task::perform(async move { gamepalate.best_matches() }, move |matches| {
-            Message::Matched(matching, matches)
-        })
     }
 
     fn load(&mut self) -> Task<Message> {
@@ -1061,7 +998,6 @@ impl fmt::Display for Order {
             Order::Newest => "Newest",
             Order::Price => "Price",
             Order::Discount => "Discount",
-            Order::BestMatch => "Best match",
         })
     }
 }
@@ -1151,7 +1087,6 @@ impl From<VotesOrder> for Order {
             VotesOrder::Newest => Order::Newest,
             VotesOrder::Price => Order::Price,
             VotesOrder::Discount => Order::Discount,
-            VotesOrder::BestMatch => Order::BestMatch,
         }
     }
 }
@@ -1162,7 +1097,6 @@ impl From<Order> for VotesOrder {
             Order::Newest => VotesOrder::Newest,
             Order::Price => VotesOrder::Price,
             Order::Discount => VotesOrder::Discount,
-            Order::BestMatch => VotesOrder::BestMatch,
         }
     }
 }
@@ -1211,7 +1145,6 @@ fn passing(
 /// Which games of a segment the list shows, besides the segment itself.
 #[derive(Clone, Copy, Default)]
 struct Shown<'a> {
-    hide_owned: bool,
     only_bets: bool,
     /// The games that pass the filters of the panel, when some are chosen.
     passing: Option<&'a BTreeSet<AppId>>,
@@ -1219,8 +1152,7 @@ struct Shown<'a> {
 
 impl Shown<'_> {
     fn keeps(self, game: &VotedGame) -> bool {
-        !(self.hide_owned && game.owned)
-            && (!self.only_bets || game.vote.bet)
+        (!self.only_bets || game.vote.bet)
             && self
                 .passing
                 .is_none_or(|passing| passing.contains(&game.id))
@@ -1294,7 +1226,6 @@ fn rows(
     order: Order,
     shown: Shown,
     search: &str,
-    matches: Option<&HashMap<AppId, f64>>,
 ) -> Vec<AppId> {
     let search = search.trim().to_lowercase();
     let mut rows: Vec<&VotedGame> = games
@@ -1313,12 +1244,6 @@ fn rows(
             .and_then(|price| price.discount)
             .map_or(0, |discount| discount.percent)
     };
-    let score = |game: &VotedGame| {
-        matches
-            .and_then(|matches| matches.get(&game.id))
-            .copied()
-            .unwrap_or(f64::NEG_INFINITY)
-    };
 
     match order {
         Order::Newest => rows
@@ -1330,11 +1255,6 @@ fn rows(
                 price(game),
                 game.name.to_lowercase(),
             )
-        }),
-        Order::BestMatch => rows.sort_by(|a, b| {
-            score(b)
-                .total_cmp(&score(a))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         }),
     }
 
@@ -1362,13 +1282,7 @@ pub(super) fn bets_summary(
     Some((would_try(&bets), bets.len(), others_share))
 }
 
-fn empty_text(
-    no_votes: bool,
-    filter: Filter,
-    filtered: bool,
-    owned_hidden: bool,
-    search: &str,
-) -> String {
+fn empty_text(no_votes: bool, filter: Filter, filtered: bool, search: &str) -> String {
     let search = search.trim();
     if no_votes {
         NO_VOTES.to_string()
@@ -1379,12 +1293,6 @@ fn empty_text(
             Filter::All => "No votes match the filters".to_string(),
             Filter::Saved => "No saved games match the filters".to_string(),
             _ => format!("No {} votes match the filters", filter_label(filter)),
-        }
-    } else if owned_hidden {
-        match filter {
-            Filter::All => "You own all your voted games".to_string(),
-            Filter::Saved => "You own all your saved games".to_string(),
-            _ => format!("You own all your {} games", filter_label(filter)),
         }
     } else if filter == Filter::Saved {
         NO_SAVED.to_string()
@@ -1500,21 +1408,13 @@ mod tests {
 
     use super::*;
 
-    const HIDE_OWNED: Shown = Shown {
-        hide_owned: true,
-        only_bets: false,
-        passing: None,
-    };
-
     const BETS_ONLY: Shown = Shown {
-        hide_owned: false,
         only_bets: true,
         passing: None,
     };
 
     fn passing_only(passing: &BTreeSet<AppId>) -> Shown<'_> {
         Shown {
-            hide_owned: false,
             only_bets: false,
             passing: Some(passing),
         }
@@ -1606,7 +1506,6 @@ mod tests {
             Order::Newest,
             Shown::default(),
             "",
-            None,
         );
 
         assert_eq!(rows, ids(&[2, 1, 4]));
@@ -1623,7 +1522,6 @@ mod tests {
             Order::Newest,
             Shown::default(),
             "",
-            None,
         );
 
         assert_eq!(rows, ids(&[1, 4]));
@@ -1642,28 +1540,14 @@ mod tests {
 
     #[test]
     fn sorts_by_price_with_the_games_out_of_the_store_last() {
-        let rows = rows(
-            &games(),
-            Filter::All,
-            Order::Price,
-            Shown::default(),
-            "",
-            None,
-        );
+        let rows = rows(&games(), Filter::All, Order::Price, Shown::default(), "");
 
         assert_eq!(rows, ids(&[1, 3, 2, 5, 4]));
     }
 
     #[test]
     fn sorts_by_discount_then_by_price() {
-        let rows = rows(
-            &games(),
-            Filter::All,
-            Order::Discount,
-            Shown::default(),
-            "",
-            None,
-        );
+        let rows = rows(&games(), Filter::All, Order::Discount, Shown::default(), "");
 
         assert_eq!(rows, ids(&[1, 3, 2, 5, 4]));
     }
@@ -1673,11 +1557,11 @@ mod tests {
         let games = games();
 
         assert_eq!(
-            rows(&games, Filter::All, Order::Newest, BETS_ONLY, "", None),
+            rows(&games, Filter::All, Order::Newest, BETS_ONLY, ""),
             ids(&[5, 2])
         );
         assert_eq!(
-            rows(&games, Filter::WouldTry, Order::Newest, BETS_ONLY, "", None),
+            rows(&games, Filter::WouldTry, Order::Newest, BETS_ONLY, ""),
             ids(&[2])
         );
         assert_eq!(count(&games, Filter::NotForMe, BETS_ONLY), 1);
@@ -1691,7 +1575,6 @@ mod tests {
             Order::Newest,
             Shown::default(),
             " sat ",
-            None,
         );
 
         assert_eq!(rows, ids(&[2]));
@@ -1730,14 +1613,7 @@ mod tests {
         let games = with_saved();
 
         assert_eq!(
-            rows(
-                &games,
-                Filter::Saved,
-                Order::Newest,
-                Shown::default(),
-                "",
-                None
-            ),
+            rows(&games, Filter::Saved, Order::Newest, Shown::default(), ""),
             ids(&[8, 7, 2, 6])
         );
         assert_eq!(count(&games, Filter::Saved, Shown::default()), 4);
@@ -1767,14 +1643,7 @@ mod tests {
     }
 
     fn saved_lines(games: &BTreeMap<AppId, VotedGame>, lists: &Lists) -> Vec<Line> {
-        let rows = rows(
-            games,
-            Filter::Saved,
-            Order::Newest,
-            Shown::default(),
-            "",
-            None,
-        );
+        let rows = rows(games, Filter::Saved, Order::Newest, Shown::default(), "");
         lines(&rows, games, Some(lists))
     }
 
@@ -1890,19 +1759,14 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_count_follows_hide_owned_bets_only_and_the_filters() {
+    fn the_saved_count_follows_bets_only_and_the_filters() {
         let games = with_saved();
         let passing = set(&[2, 8]);
 
-        assert_eq!(count(&games, Filter::Saved, HIDE_OWNED), 3);
         assert_eq!(count(&games, Filter::Saved, BETS_ONLY), 2);
         assert_eq!(count(&games, Filter::Saved, passing_only(&passing)), 2);
         assert_eq!(
-            rows(&games, Filter::Saved, Order::Newest, HIDE_OWNED, "", None),
-            ids(&[8, 7, 2])
-        );
-        assert_eq!(
-            rows(&games, Filter::Saved, Order::Newest, BETS_ONLY, "", None),
+            rows(&games, Filter::Saved, Order::Newest, BETS_ONLY, ""),
             ids(&[7, 2])
         );
         assert_eq!(
@@ -1911,8 +1775,7 @@ mod tests {
                 Filter::Saved,
                 Order::Price,
                 passing_only(&passing),
-                "",
-                None
+                ""
             ),
             ids(&[2, 8])
         );
@@ -1922,14 +1785,7 @@ mod tests {
     fn a_game_that_loses_the_save_leaves_the_saved_segment() {
         let mut games = with_saved();
         games.get_mut(&AppId(7)).unwrap().vote.saved = false;
-        let rows = rows(
-            &games,
-            Filter::Saved,
-            Order::Newest,
-            Shown::default(),
-            "",
-            None,
-        );
+        let rows = rows(&games, Filter::Saved, Order::Newest, Shown::default(), "");
 
         assert_eq!(rows, ids(&[8, 2, 6]));
         let lines = lines(&rows, &games, None);
@@ -1964,20 +1820,16 @@ mod tests {
 
     #[test]
     fn the_saved_segment_says_why_it_is_empty() {
-        assert_eq!(empty_text(false, Filter::Saved, false, false, ""), NO_SAVED);
+        assert_eq!(empty_text(false, Filter::Saved, false, ""), NO_SAVED);
         assert_eq!(
-            empty_text(false, Filter::Saved, true, false, ""),
+            empty_text(false, Filter::Saved, true, ""),
             "No saved games match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::Saved, false, true, ""),
-            "You own all your saved games"
-        );
-        assert_eq!(
-            empty_text(false, Filter::Saved, false, false, "hades"),
+            empty_text(false, Filter::Saved, false, "hades"),
             "No votes match \"hades\""
         );
-        assert_eq!(empty_text(true, Filter::Saved, false, false, ""), NO_VOTES);
+        assert_eq!(empty_text(true, Filter::Saved, false, ""), NO_VOTES);
     }
 
     #[test]
@@ -1987,18 +1839,10 @@ mod tests {
             Filter::All
         );
         assert!([Filter::WouldTry, Filter::NotForMe].iter().all(|filter| {
-            !rows(&games(), *filter, Order::Newest, Shown::default(), "", None).contains(&AppId(3))
+            !rows(&games(), *filter, Order::Newest, Shown::default(), "").contains(&AppId(3))
         }));
         assert!(
-            rows(
-                &games(),
-                Filter::All,
-                Order::Newest,
-                Shown::default(),
-                "",
-                None
-            )
-            .contains(&AppId(3))
+            rows(&games(), Filter::All, Order::Newest, Shown::default(), "").contains(&AppId(3))
         );
     }
 
@@ -2066,35 +1910,19 @@ mod tests {
     fn says_why_the_list_is_empty() {
         let not_for_me = Filter::NotForMe;
 
-        assert_eq!(empty_text(true, not_for_me, false, false, ""), NO_VOTES);
+        assert_eq!(empty_text(true, not_for_me, false, ""), NO_VOTES);
         assert_eq!(
-            empty_text(false, not_for_me, false, false, ""),
+            empty_text(false, not_for_me, false, ""),
             "No Not for me votes"
         );
         assert_eq!(
-            empty_text(false, Filter::WouldTry, false, false, ""),
+            empty_text(false, Filter::WouldTry, false, ""),
             "No Would try votes"
         );
         assert_eq!(
-            empty_text(false, not_for_me, false, false, " hades "),
+            empty_text(false, not_for_me, false, " hades "),
             "No votes match \"hades\""
         );
-    }
-
-    #[test]
-    fn sorts_by_best_match_with_the_games_without_a_score_last() {
-        let matches = HashMap::from([(AppId(4), 2.0), (AppId(1), 1.5), (AppId(2), 1.5)]);
-
-        let rows = rows(
-            &games(),
-            Filter::All,
-            Order::BestMatch,
-            Shown::default(),
-            "",
-            Some(&matches),
-        );
-
-        assert_eq!(rows, ids(&[4, 2, 1, 3, 5]));
     }
 
     #[test]
@@ -2104,11 +1932,11 @@ mod tests {
         let shown = passing_only(&passing);
 
         assert_eq!(
-            rows(&games, Filter::WouldTry, Order::Newest, shown, "", None),
+            rows(&games, Filter::WouldTry, Order::Newest, shown, ""),
             ids(&[1])
         );
         assert_eq!(
-            rows(&games, Filter::All, Order::Newest, shown, "", None),
+            rows(&games, Filter::All, Order::Newest, shown, ""),
             ids(&[3, 5, 1])
         );
         assert_eq!(count(&games, Filter::WouldTry, shown), 1);
@@ -2125,8 +1953,7 @@ mod tests {
                 Filter::All,
                 Order::Price,
                 passing_only(&passing),
-                "",
-                None
+                ""
             ),
             ids(&[1, 3, 2])
         );
@@ -2142,7 +1969,6 @@ mod tests {
             Order::Newest,
             passing_only(&passing),
             "north",
-            None,
         );
 
         assert_eq!(rows, ids(&[5]));
@@ -2158,19 +1984,19 @@ mod tests {
     #[test]
     fn says_when_no_vote_matches_the_filters() {
         assert_eq!(
-            empty_text(false, Filter::WouldTry, true, false, ""),
+            empty_text(false, Filter::WouldTry, true, ""),
             "No Would try votes match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::NotForMe, true, false, ""),
+            empty_text(false, Filter::NotForMe, true, ""),
             "No Not for me votes match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::All, true, false, ""),
+            empty_text(false, Filter::All, true, ""),
             "No votes match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::All, true, false, "hades"),
+            empty_text(false, Filter::All, true, "hades"),
             "No votes match \"hades\""
         );
     }
@@ -2254,93 +2080,22 @@ mod tests {
     }
 
     #[test]
-    fn hide_owned_takes_the_owned_games_out_of_every_chip() {
-        let games = with_owned();
-        let would_try = Filter::WouldTry;
-
-        assert_eq!(
-            rows(&games, would_try, Order::Newest, HIDE_OWNED, "", None),
-            ids(&[2])
-        );
-        assert_eq!(
-            rows(&games, Filter::All, Order::Newest, HIDE_OWNED, "", None),
-            ids(&[3, 2])
-        );
-        assert_eq!(count(&games, would_try, HIDE_OWNED), 1);
-        assert_eq!(count(&games, Filter::NotForMe, HIDE_OWNED), 0);
-        assert_eq!(count(&games, Filter::All, HIDE_OWNED), 2);
-    }
-
-    #[test]
-    fn showing_the_owned_games_again_puts_them_back() {
+    fn the_owned_games_stay_in_every_chip() {
         let games = with_owned();
 
-        assert_eq!(count(&games, Filter::All, Shown::default()), 5);
         assert_eq!(
             rows(
                 &games,
                 Filter::WouldTry,
                 Order::Newest,
                 Shown::default(),
-                "",
-                None
+                ""
             ),
             ids(&[2, 1, 4])
         );
-    }
-
-    #[test]
-    fn the_search_finds_an_owned_game_with_hide_owned_on() {
-        let rows = rows(
-            &with_owned(),
-            Filter::WouldTry,
-            Order::Newest,
-            HIDE_OWNED,
-            "sky",
-            None,
-        );
-
-        assert_eq!(rows, ids(&[4]));
-    }
-
-    #[test]
-    fn hide_owned_and_the_filters_work_together() {
-        let games = with_owned();
-        let passing = set(&[1, 3]);
-        let both = Shown {
-            hide_owned: true,
-            only_bets: false,
-            passing: Some(&passing),
-        };
-
-        // Subnautica passes the filters but is owned, GRIME passes and is not owned.
-        assert_eq!(
-            rows(&games, Filter::All, Order::Newest, both, "", None),
-            ids(&[3])
-        );
-        assert_eq!(count(&games, Filter::All, both), 1);
-    }
-
-    #[test]
-    fn says_when_you_own_all_the_games_of_a_chip() {
-        let would_try = Filter::WouldTry;
-
-        assert_eq!(
-            empty_text(false, would_try, false, true, ""),
-            "You own all your Would try games"
-        );
-        assert_eq!(
-            empty_text(false, Filter::NotForMe, false, true, ""),
-            "You own all your Not for me games"
-        );
-        assert_eq!(
-            empty_text(false, Filter::All, false, true, ""),
-            "You own all your voted games"
-        );
-        assert_eq!(
-            empty_text(false, would_try, true, true, ""),
-            "No Would try votes match the filters"
-        );
+        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 3);
+        assert_eq!(count(&games, Filter::NotForMe, Shown::default()), 1);
+        assert_eq!(count(&games, Filter::All, Shown::default()), 5);
     }
 
     #[test]

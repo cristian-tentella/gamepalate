@@ -75,30 +75,16 @@ pub enum VotesOrder {
     Newest,
     Price,
     Discount,
-    BestMatch,
 }
 
 /// How Votes was left: it opens the same way next time.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(from = "SavedVotes")]
 pub struct VotesSettings {
     pub show: VotesShow,
     pub order: VotesOrder,
-    pub hide_owned: bool,
     pub only_bets: bool,
     pub filters: FilterOptions,
-}
-
-impl Default for VotesSettings {
-    fn default() -> VotesSettings {
-        VotesSettings {
-            show: VotesShow::default(),
-            order: VotesOrder::default(),
-            hide_owned: true,
-            only_bets: false,
-            filters: FilterOptions::default(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -108,7 +94,6 @@ struct SavedVotes {
     show: Option<SavedShow>,
     #[serde(deserialize_with = "or_default")]
     order: VotesOrder,
-    hide_owned: bool,
     only_bets: bool,
     filters: FilterOptions,
 }
@@ -119,7 +104,6 @@ impl Default for SavedVotes {
         SavedVotes {
             show: None,
             order: votes.order,
-            hide_owned: votes.hide_owned,
             only_bets: votes.only_bets,
             filters: votes.filters,
         }
@@ -137,7 +121,6 @@ impl From<SavedVotes> for VotesSettings {
         VotesSettings {
             show,
             order: saved.order,
-            hide_owned: saved.hide_owned,
             only_bets: saved.only_bets || matches!(saved.show, Some(SavedShow::Bets)),
             filters: saved.filters,
         }
@@ -285,8 +268,7 @@ mod tests {
             families_played: Some(vec![AppId(220), AppId(730)]),
             votes: VotesSettings {
                 show: VotesShow::NotForMe,
-                order: VotesOrder::BestMatch,
-                hide_owned: false,
+                order: VotesOrder::Discount,
                 only_bets: true,
                 filters: FilterOptions {
                     only_discounted: true,
@@ -308,7 +290,7 @@ mod tests {
         assert!(text.contains("theme = \"dark\"\n"));
         assert!(text.contains("[window]\nwidth = 1440\nheight = 900\nmaximized = true\n"));
         assert!(text.contains("families_played = [220, 730]\n"));
-        assert!(text.contains("[votes]\nshow = \"not_for_me\"\norder = \"best_match\"\n"));
+        assert!(text.contains("[votes]\nshow = \"not_for_me\"\norder = \"discount\"\n"));
     }
 
     #[test]
@@ -441,7 +423,6 @@ order = \"price\"",
         assert_eq!(votes, VotesSettings::default());
         assert_eq!(votes.show, VotesShow::WouldTry);
         assert_eq!(votes.order, VotesOrder::Newest);
-        assert!(votes.hide_owned);
         assert!(!votes.only_bets);
     }
 
@@ -455,7 +436,6 @@ order = \"price\"",
 
         assert_eq!(votes.order, VotesOrder::Price);
         assert_eq!(votes.show, VotesShow::WouldTry);
-        assert!(votes.hide_owned);
     }
 
     #[test]
@@ -473,14 +453,48 @@ order = \"price\"",
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.votes.show, VotesShow::WouldTry);
         assert_eq!(settings.votes.order, VotesOrder::Discount);
-        assert!(!settings.votes.hide_owned);
+    }
+
+    #[test]
+    fn best_match_is_read_as_the_first_order_and_keeps_the_rest_of_the_votes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"\n[votes]\nshow = \"not_for_me\"\norder = \"best_match\"\nonly_bets = true",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.votes.order, VotesOrder::Newest);
+        assert_eq!(settings.votes.show, VotesShow::NotForMe);
+        assert!(settings.votes.only_bets);
+    }
+
+    #[test]
+    fn the_old_hide_owned_is_left_out_and_keeps_the_rest_of_the_votes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "[votes]\nshow = \"all\"\norder = \"price\"\nhide_owned = false\nonly_bets = true",
+        )
+        .unwrap();
+
+        let votes = load_gui_settings(&path).votes;
+
+        assert_eq!(votes.show, VotesShow::All);
+        assert_eq!(votes.order, VotesOrder::Price);
+        assert!(votes.only_bets);
     }
 
     #[test]
     fn a_votes_section_that_cannot_be_read_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");
-        std::fs::write(&path, "theme = \"dark\"\n[votes]\nhide_owned = \"yes\"").unwrap();
+        std::fs::write(&path, "theme = \"dark\"\n[votes]\nonly_bets = \"yes\"").unwrap();
 
         let settings = load_gui_settings(&path);
 
