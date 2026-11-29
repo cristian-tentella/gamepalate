@@ -369,13 +369,6 @@ pub fn page<'a, M: Clone + 'a>(
     on_showcase: fn(showcase::Message) -> M,
     on_link: fn(Link) -> M,
 ) -> Element<'a, M> {
-    let price = game.price.map(|price| match price {
-        Some(price) => game::price_row(price, game.currency, game::PRICE_GAP),
-        None => text("Not on sale on Steam")
-            .size(font::INFO_SIZE)
-            .style(style::muted)
-            .into(),
-    });
     let id = game.id;
     let links = game.links;
 
@@ -386,13 +379,12 @@ pub fn page<'a, M: Clone + 'a>(
                 .push(game.under_name)
                 .spacing(4)
                 .into(),
-            figures: row![]
-                .push(game.reviews.map(|reviews| {
-                    game::reviews(reviews, on_showcase(showcase::Message::ToggleReviews))
-                }))
-                .push(price)
-                .spacing(28)
-                .into(),
+            figures: game::detail_figures(
+                game.reviews
+                    .map(|reviews| (reviews, on_showcase(showcase::Message::ToggleReviews))),
+                game.price,
+                game.currency,
+            ),
             gallery: Box::new(move |width, height| {
                 showcase.gallery(id, width, height, scale).map(on_showcase)
             }),

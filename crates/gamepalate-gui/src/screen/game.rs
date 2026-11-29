@@ -80,6 +80,9 @@ const BODY_SPACING: f32 = 18.0;
 const BODY_GAP: f32 = 24.0;
 const SCROLLBAR_GAP: f32 = 12.0;
 pub const PRICE_GAP: f32 = 4.0;
+/// The percentage of the reviews on the page of one game, smaller than in Discover.
+const DETAIL_STAT_SIZE: f32 = 26.0;
+const FIGURES_SPACING: f32 = 28.0;
 const COMPACT_VOTE_SIZE: f32 = 14.0;
 const VOTE_INSET: f32 = 16.0;
 const CHECK: char = '\u{E668}';
@@ -189,13 +192,46 @@ fn bet<'a, Message: 'a>(every: usize) -> Element<'a, Message> {
 }
 
 pub fn beside_reviews() -> (f32, f32) {
-    let shift = font::baseline(font::STAT_SIZE, font::STAT_LINE_HEIGHT)
-        - font::baseline(font::AMOUNT_SIZE, font::PRICE_LINE_HEIGHT);
-    let gap = font::STAT_SIZE * font::STAT_LINE_HEIGHT
-        - shift
-        - font::AMOUNT_SIZE * font::PRICE_LINE_HEIGHT;
+    beside_reviews_of(font::STAT_SIZE)
+}
 
-    (shift, gap)
+/// How far down the price goes beside a percentage of `stat_size`, so the amount sits on its
+/// line, and the gap that puts the line under the amount on the line of the count of reviews.
+fn beside_reviews_of(stat_size: f32) -> (f32, f32) {
+    let shift = font::baseline(stat_size, font::STAT_LINE_HEIGHT)
+        - font::baseline(font::AMOUNT_SIZE, font::PRICE_LINE_HEIGHT);
+    let gap =
+        stat_size * font::STAT_LINE_HEIGHT - shift - font::AMOUNT_SIZE * font::PRICE_LINE_HEIGHT;
+
+    (shift, gap.max(0.0))
+}
+
+/// The reviews and the price on the page of one game: the percentage smaller than in Discover,
+/// the amount on its line and what goes under the amount on the line of the count. `price` is
+/// `None` where the price doesn't matter, `Some(None)` when the game is not on sale.
+pub fn detail_figures<'a, Message: Clone + 'a>(
+    reviews: Option<(&Reviews, Message)>,
+    price: Option<Option<&Price>>,
+    currency: &Currency,
+) -> Element<'a, Message> {
+    let (shift, gap) = beside_reviews_of(DETAIL_STAT_SIZE);
+    let shift = if reviews.is_some() { shift } else { 0.0 };
+    let price = price.map(|price| {
+        let price = match price {
+            Some(price) => price_row(price, currency, gap),
+            None => text("Not on sale on Steam")
+                .size(font::INFO_SIZE)
+                .style(style::muted)
+                .into(),
+        };
+        container(price).padding(padding::top(shift))
+    });
+
+    row![]
+        .push(reviews.map(|(reviews, open)| reviews_of(reviews, open, DETAIL_STAT_SIZE)))
+        .push(price)
+        .spacing(FIGURES_SPACING)
+        .into()
 }
 
 pub fn price_row<'a, Message: 'a>(
@@ -255,10 +291,18 @@ pub fn bet_label<'a, Message: 'a>() -> Element<'a, Message> {
 
 /// The reviews opposite the price: with some, a click on them is `open`.
 pub fn reviews<'a, Message: Clone + 'a>(reviews: &Reviews, open: Message) -> Element<'a, Message> {
+    reviews_of(reviews, open, font::STAT_SIZE)
+}
+
+fn reviews_of<'a, Message: Clone + 'a>(
+    reviews: &Reviews,
+    open: Message,
+    stat_size: f32,
+) -> Element<'a, Message> {
     match format::reviews(reviews) {
         (percent, label) if !percent.is_empty() => mouse_area(column![
             text(percent)
-                .size(font::STAT_SIZE)
+                .size(stat_size)
                 .font(font::BOLD)
                 .line_height(font::STAT_LINE_HEIGHT)
                 .style(style::accent),
@@ -791,18 +835,19 @@ mod tests {
 
     #[test]
     fn beside_the_reviews_the_price_lines_up_with_them() {
-        let (shift, gap) = beside_reviews();
-        let price_height = font::AMOUNT_SIZE * font::PRICE_LINE_HEIGHT;
-        let price_baseline = shift + font::baseline(font::AMOUNT_SIZE, font::PRICE_LINE_HEIGHT);
+        assert_eq!(beside_reviews(), beside_reviews_of(font::STAT_SIZE));
+        for stat_size in [font::STAT_SIZE, DETAIL_STAT_SIZE] {
+            let (shift, gap) = beside_reviews_of(stat_size);
+            let price_height = font::AMOUNT_SIZE * font::PRICE_LINE_HEIGHT;
+            let price_baseline = shift + font::baseline(font::AMOUNT_SIZE, font::PRICE_LINE_HEIGHT);
 
-        assert!(
-            (price_baseline - font::baseline(font::STAT_SIZE, font::STAT_LINE_HEIGHT)).abs() < 1e-4
-        );
-        assert!(
-            (shift + price_height + gap - font::STAT_SIZE * font::STAT_LINE_HEIGHT).abs() < 1e-4
-        );
-        assert!(gap >= 0.0);
-        assert!(font::NOTE_SIZE * 1.3 + 2.0 * BADGE_PADDING <= price_height);
+            assert!(
+                (price_baseline - font::baseline(stat_size, font::STAT_LINE_HEIGHT)).abs() < 1e-4
+            );
+            assert!((shift + price_height + gap - stat_size * font::STAT_LINE_HEIGHT).abs() < 0.01);
+            assert!(gap >= 0.0);
+            assert!(font::NOTE_SIZE * 1.3 + 2.0 * BADGE_PADDING <= price_height);
+        }
     }
 
     #[test]

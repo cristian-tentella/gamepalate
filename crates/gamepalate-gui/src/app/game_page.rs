@@ -480,15 +480,14 @@ impl GamePage {
                     .push(place)
                     .spacing(4)
                     .into(),
-                figures: row![
-                    game::reviews(
+                figures: game::detail_figures(
+                    Some((
                         &game.reviews,
                         Message::Showcase(showcase::Message::ToggleReviews),
-                    ),
-                    game::price_row(&game.price, self.gamepalate.currency(), game::PRICE_GAP),
-                ]
-                .spacing(28)
-                .into(),
+                    )),
+                    Some(Some(&game.price)),
+                    self.gamepalate.currency(),
+                ),
                 gallery: Box::new(move |width, height| {
                     showcase
                         .gallery(game.id, width, height, scale)
