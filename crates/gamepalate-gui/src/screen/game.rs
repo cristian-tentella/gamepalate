@@ -40,7 +40,7 @@ const VOTE_WIDTH: f32 = 172.0;
 const VOTE_SPACING: f32 = 8.0;
 const BACKLOG_WIDTH: f32 = 160.0;
 const COMPACT_BACKLOG_WIDTH: f32 = 140.0;
-const GROUP_SPACING: f32 = 12.0;
+pub const GROUP_SPACING: f32 = 12.0;
 /// What Save takes in the row of the votes: its square and the space before it.
 pub const SAVE_SPACE: f32 = VOTE_HEIGHT + GROUP_SPACING;
 pub const LINKS_WIDTH: f32 = 340.0;
@@ -454,41 +454,10 @@ pub fn backlog_buttons<'a, Message: Clone + 'a>(
     play: Option<Message>,
     show: Option<Message>,
 ) -> Row<'a, Message> {
-    let (size, width) = if compact {
-        (COMPACT_VOTE_SIZE, COMPACT_BACKLOG_WIDTH)
-    } else {
-        (font::VOTE_SIZE, BACKLOG_WIDTH)
-    };
-    let action = |label: &'a str,
-                  tip: &'a str,
-                  style: fn(&iced::Theme, button::Status) -> button::Style,
-                  on_press: Option<Message>| {
-        let label = text(label)
-            .size(size)
-            .font(font::SEMIBOLD)
-            .wrapping(text::Wrapping::None)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Center)
-            .align_y(Center);
-
-        tooltip(
-            button(label)
-                .width(width)
-                .height(VOTE_HEIGHT)
-                .padding(0)
-                .style(style)
-                .on_press_maybe(on_press),
-            container(text(tip).size(font::NOTE_SIZE))
-                .padding([6, 10])
-                .style(style::popup),
-            tooltip::Position::Top,
-        )
-    };
-
     row![
-        action("Play", format::PLAY_TIP, style::primary, play),
-        action(
+        action_button(compact, "Play", format::PLAY_TIP, style::primary, play),
+        action_button(
+            compact,
             "Show in library",
             format::SHOW_IN_LIBRARY_TIP,
             style::secondary,
@@ -497,6 +466,58 @@ pub fn backlog_buttons<'a, Message: Clone + 'a>(
     ]
     .spacing(VOTE_SPACING)
     .align_y(Center)
+}
+
+/// What Open in Steam takes in the row of the votes: its button and the space after it.
+pub const OPEN_IN_STEAM_SPACE: f32 = COMPACT_BACKLOG_WIDTH + GROUP_SPACING;
+
+/// Open in Steam, as wide as the buttons of the backlog, before the votes.
+pub fn open_in_steam_button<'a, Message: Clone + 'a>(
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    action_button(
+        true,
+        "Open in Steam",
+        format::OPEN_IN_STEAM_TIP,
+        style::primary,
+        on_press,
+    )
+}
+
+fn action_button<'a, Message: Clone + 'a>(
+    compact: bool,
+    label: &'a str,
+    tip: &'a str,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let (size, width) = if compact {
+        (COMPACT_VOTE_SIZE, COMPACT_BACKLOG_WIDTH)
+    } else {
+        (font::VOTE_SIZE, BACKLOG_WIDTH)
+    };
+    let label = text(label)
+        .size(size)
+        .font(font::SEMIBOLD)
+        .wrapping(text::Wrapping::None)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Center)
+        .align_y(Center);
+
+    tooltip(
+        button(label)
+            .width(width)
+            .height(VOTE_HEIGHT)
+            .padding(0)
+            .style(style)
+            .on_press_maybe(on_press),
+        container(text(tip).size(font::NOTE_SIZE))
+            .padding([6, 10])
+            .style(style::popup),
+        tooltip::Position::Top,
+    )
+    .into()
 }
 
 pub fn vote_width(available: f32, beside: f32) -> Length {

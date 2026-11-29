@@ -449,6 +449,44 @@ pub fn vote_seam(theme: &Theme) -> rule::Style {
     }
 }
 
+/// A mode of Refine: the chosen one has the border in the primary color, on the background of a
+/// selected row.
+pub fn refine_mode(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let palette = theme.extended_palette();
+        let background = palette.background;
+        let color = if chosen {
+            Some(background.strong.color)
+        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            Some(background.weak.color)
+        } else {
+            None
+        };
+
+        button::Style {
+            background: color.map(Into::into),
+            text_color: background.base.text,
+            border: Border {
+                color: if chosen {
+                    palette.primary.base.color
+                } else {
+                    background.strong.color
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+/// The title of the chosen mode of Refine.
+pub fn refine_mode_title(chosen: bool) -> impl Fn(&Theme) -> text::Style {
+    move |theme| text::Style {
+        color: chosen.then(|| theme.extended_palette().primary.base.color),
+    }
+}
+
 pub fn keycap(flashed: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let palette = theme.extended_palette();

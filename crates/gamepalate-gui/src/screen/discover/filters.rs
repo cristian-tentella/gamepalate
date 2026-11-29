@@ -146,6 +146,7 @@ const FIELDS: [Field; 6] = [
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Wishlist(bool),
     OnSale(bool),
     OnlyBets(bool),
     EarlyAccess(bool),
@@ -173,6 +174,10 @@ pub struct Panel {
     filters: FilterOptions,
     only_bets: bool,
     offers_bets: bool,
+    for_owned: bool,
+    // Include your wishlist, when the list offers it, and as it was when the panel opened.
+    wishlist: Option<bool>,
+    shown_wishlist: Option<bool>,
     texts: [String; 6],
     error: Option<(Field, String)>,
     tags: combo_box::State<String>,
@@ -193,6 +198,9 @@ impl Panel {
             filters: FilterOptions::default(),
             only_bets: false,
             offers_bets: true,
+            for_owned: false,
+            wishlist: None,
+            shown_wishlist: None,
             texts: Default::default(),
             error: None,
             tags: combo_box::State::new(tags.clone()),
@@ -208,6 +216,24 @@ impl Panel {
         self
     }
 
+    /// The panel of games you own: what they cost and how many bought them don't count, so
+    /// those fields are not there.
+    pub fn for_owned(mut self) -> Panel {
+        self.for_owned = true;
+        self
+    }
+
+    /// The panel with Include your wishlist first, ticked or not.
+    pub fn show_wishlist(&mut self, included: bool) {
+        self.wishlist = Some(included);
+        self.shown_wishlist = Some(included);
+    }
+
+    /// Include your wishlist, when the panel offers it.
+    pub fn wishlist(&self) -> Option<bool> {
+        self.wishlist
+    }
+
     pub fn show(&mut self, options: &SearchOptions) {
         self.filters = options.filters.clone();
         self.filters.only_discounted |= self.filters.min_discount_percent.is_some();
@@ -219,6 +245,7 @@ impl Panel {
     pub fn update(&mut self, options: &SearchOptions, message: Message) -> Action {
         let filters = &mut self.filters;
         match message {
+            Message::Wishlist(included) => self.wishlist = self.wishlist.map(|_| included),
             Message::OnSale(on) => {
                 filters.only_discounted = on;
                 if !on {
@@ -245,6 +272,7 @@ impl Panel {
                     ..FilterOptions::default()
                 };
                 self.only_bets = false;
+                self.wishlist = self.wishlist.map(|_| true);
                 self.texts = texts(filters);
                 self.error = None;
             }
@@ -256,7 +284,7 @@ impl Panel {
                         only_bets: self.only_bets,
                         ..options.clone()
                     };
-                    return if changed == *options {
+                    return if changed == *options && self.wishlist == self.shown_wishlist {
                         Action::Close
                     } else {
                         Action::Search(changed)
@@ -293,20 +321,21 @@ impl Panel {
             &[Field::MinPrice, Field::MaxPrice, Field::MinDiscount],
         );
 
+        let range =
+            (!self.for_owned).then(|| self.range(mode, Field::MinReviews, Field::MaxReviews, None));
         let reviews = self.line(
             "Reviews",
-            row![
-                self.range(mode, Field::MinReviews, Field::MaxReviews, None),
-                text("At least").size(font::BAR_SIZE),
-                self.number(
+            row![]
+                .push(range)
+                .push(text("At least").size(font::BAR_SIZE))
+                .push(self.number(
                     mode,
                     Field::MinPositive,
-                    is_enabled(mode, Field::MinPositive)
-                ),
-                text("% positive").size(font::BAR_SIZE),
-            ]
-            .spacing(8)
-            .align_y(Center),
+                    is_enabled(mode, Field::MinPositive),
+                ))
+                .push(text("% positive").size(font::BAR_SIZE))
+                .spacing(8)
+                .align_y(Center),
             &[Field::MinReviews, Field::MaxReviews, Field::MinPositive],
         );
 
@@ -371,7 +400,25 @@ impl Panel {
         .spacing(8)
         .align_y(Center);
 
-        column![price, reviews, tags, choices, actions]
+        let wishlist = self.wishlist.map(|included| {
+            row![
+                label(""),
+                checkbox(included)
+                    .label("Include your wishlist")
+                    .text_size(font::BAR_SIZE)
+                    .on_toggle(Message::Wishlist),
+            ]
+            .spacing(SPACING)
+            .align_y(Center)
+        });
+
+        column![]
+            .push(wishlist)
+            .push((!self.for_owned).then_some(price))
+            .push(reviews)
+            .push(tags)
+            .push(choices)
+            .push(actions)
             .spacing(14)
             .width(PANEL_WIDTH)
             .into()
@@ -959,5 +1006,50 @@ mod tests {
         assert_eq!(panel.placeholders[index(Field::MinPositive)], "any");
         assert_eq!(panel.placeholders[index(Field::MaxPrice)], "any");
         assert!(panel.without_early_access);
+    }
+
+    #[test]
+    fn the_wishlist_is_offered_only_when_asked() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+
+        assert_eq!(panel.wishlist(), None);
+        panel.update(&options, Message::Wishlist(false));
+        assert_eq!(panel.wishlist(), None);
+
+        panel.show_wishlist(true);
+        assert_eq!(panel.wishlist(), Some(true));
+    }
+
+    #[test]
+    fn leaving_out_the_wishlist_alone_is_a_change() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        panel.show_wishlist(true);
+
+        panel.update(&options, Message::Wishlist(false));
+
+        assert_eq!(done(&mut panel, &options), options);
+        assert_eq!(panel.wishlist(), Some(false));
+    }
+
+    #[test]
+    fn the_wishlist_unchanged_closes_the_panel() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        panel.show_wishlist(false);
+
+        assert_eq!(panel.update(&options, Message::Done), Action::Close);
+    }
+
+    #[test]
+    fn reset_includes_the_wishlist_again() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        panel.show_wishlist(false);
+
+        panel.update(&options, Message::Reset);
+
+        assert_eq!(panel.wishlist(), Some(true));
     }
 }

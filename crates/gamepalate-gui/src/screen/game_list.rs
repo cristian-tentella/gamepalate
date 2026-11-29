@@ -73,6 +73,12 @@ impl<L: Line> GameList<L> {
         self.lines.get(self.selected).and_then(|line| line.game())
     }
 
+    /// The lines built now, near the window.
+    pub fn near(&self) -> Range<usize> {
+        let (offset, height) = self.viewport.unwrap_or((0.0, FIRST_HEIGHT));
+        shown(offset, height, self.lines.len(), self.row_height)
+    }
+
     pub fn has_games(&self) -> bool {
         self.lines.iter().any(|line| line.game().is_some())
     }

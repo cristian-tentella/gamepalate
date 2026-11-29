@@ -20,6 +20,7 @@ mod game_list;
 pub mod library;
 mod list_edit;
 pub mod profile;
+pub mod refine;
 pub(crate) mod save_menu;
 pub mod settings;
 pub mod setup;
@@ -30,12 +31,14 @@ pub mod votes;
 pub use discover::Discover;
 pub use library::Library;
 pub use profile::Profile;
+pub use refine::Refine;
 pub use settings::Settings;
 pub use setup::Setup;
 pub use votes::Votes;
 
 pub enum Screen {
     Discover(Box<Discover>),
+    Refine(Box<Refine>),
     Votes(Box<Votes>),
     Library(Box<Library>),
     Setup(Box<Setup>),
@@ -49,6 +52,7 @@ impl Screen {
     pub fn resized(&mut self) {
         match self {
             Screen::Discover(screen) => screen.resized(),
+            Screen::Refine(screen) => screen.resized(),
             Screen::Votes(screen) => screen.resized(),
             _ => {}
         }

@@ -190,10 +190,20 @@ fn votes_passing(
     options: &FilterOptions,
     now: Timestamp,
 ) -> Result<BTreeSet<AppId>, RecommendError> {
+    games_passing(inputs, inputs.votes.keys().copied(), options, now)
+}
+
+/// The games among `games` that the chosen filters leave in, as [`votes_passing`] does.
+pub(super) fn games_passing(
+    inputs: &SearchInputs,
+    games: impl Iterator<Item = AppId>,
+    options: &FilterOptions,
+    now: Timestamp,
+) -> Result<BTreeSet<AppId>, RecommendError> {
     let filters =
         chosen_filters(options, inputs.catalog).map_err(|error| RecommendError(error.into()))?;
     if filters.is_empty() {
-        return Ok(inputs.votes.keys().copied().collect());
+        return Ok(games.collect());
     }
     let context = FilterContext::new(
         inputs.signals,
@@ -202,10 +212,7 @@ fn votes_passing(
         inputs.corrections,
         &inputs.config.signals,
     );
-    Ok(inputs
-        .votes
-        .keys()
-        .copied()
+    Ok(games
         .filter(|&id| {
             inputs
                 .catalog
@@ -1075,6 +1082,43 @@ mod tests {
         let ids = passing(&votes, &catalog, &options).unwrap();
 
         assert_eq!(ids, BTreeSet::from([AppId(1)]));
+    }
+
+    #[test]
+    fn the_games_given_pass_the_filters_even_unvoted() {
+        let catalog = catalog(vec![game(1, 1000, None), game(2, 3000, None)]);
+        let signals = owned_signals();
+        let corrections = Corrections::default();
+        let families = Families::default();
+        let off_catalog = OffCatalogGames::new();
+        let config = Config::default();
+        let votes = Votes::new();
+        let inputs = SearchInputs {
+            catalog: &catalog,
+            game_vectors: &[],
+            signals: &signals,
+            votes: &votes,
+            corrections: &corrections,
+            families: &families,
+            off_catalog: &off_catalog,
+            config: &config,
+        };
+        let options = FilterOptions {
+            max_price_cents: Some(2000),
+            ..FilterOptions::default()
+        };
+        let games = [AppId(1), AppId(2), AppId(99)];
+
+        let all = games_passing(
+            &inputs,
+            games.into_iter(),
+            &FilterOptions::default(),
+            Timestamp(20),
+        );
+        let cheap = games_passing(&inputs, games.into_iter(), &options, Timestamp(20));
+
+        assert_eq!(all.unwrap(), BTreeSet::from(games));
+        assert_eq!(cheap.unwrap(), BTreeSet::from([AppId(1)]));
     }
 
     #[test]

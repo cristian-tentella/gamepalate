@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use gamepalate_core::{
     best_match::best_matches,
     catalog::Catalog,
-    filters::{FilterContext, RefineMode, refine_games},
+    filters::{FilterContext, FilterOptions, RefineMode, refine_games},
     game::{Price, Reviews},
     ids::AppId,
     off_catalog::OffCatalogGames,
@@ -14,7 +14,11 @@ use gamepalate_core::{
 };
 use jiff::tz::TimeZone;
 
-use super::{Gamepalate, votes::kept};
+use super::{
+    Gamepalate, RecommendError,
+    votes::{games_passing, kept},
+};
+use crate::log::failed;
 
 /// A game of Refine, as its list shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +120,24 @@ impl Gamepalate {
                 &TimeZone::system(),
             )
         })
+    }
+
+    /// The games among `games` that the filters in `options` leave in: with a filter, only
+    /// those of the Catalog.
+    pub fn refine_passing(
+        &self,
+        games: &[AppId],
+        options: &FilterOptions,
+    ) -> Result<BTreeSet<AppId>, RecommendError> {
+        self.with_inputs(|inputs| {
+            games_passing(
+                inputs,
+                games.iter().copied(),
+                options,
+                Timestamp(jiff::Timestamp::now().as_millisecond()),
+            )
+        })
+        .inspect_err(failed("could not filter the games of Refine"))
     }
 
     /// The Best match of every game of a mode, the wishlist included. Kept until the revision

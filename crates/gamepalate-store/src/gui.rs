@@ -127,6 +127,77 @@ impl From<SavedVotes> for VotesSettings {
     }
 }
 
+/// The mode Refine opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefineShow {
+    #[default]
+    Play,
+    Buy,
+}
+
+/// The order of Play in Refine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayOrder {
+    #[default]
+    BestMatch,
+    Positive,
+}
+
+/// The order of Buy in Refine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuyOrder {
+    #[default]
+    BestMatch,
+    Price,
+    Discount,
+    Newest,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaySettings {
+    #[serde(deserialize_with = "or_default")]
+    pub order: PlayOrder,
+    #[serde(deserialize_with = "or_default")]
+    pub filters: FilterOptions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuySettings {
+    #[serde(deserialize_with = "or_default")]
+    pub order: BuyOrder,
+    /// Include your wishlist.
+    pub wishlist: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub filters: FilterOptions,
+}
+
+impl Default for BuySettings {
+    fn default() -> BuySettings {
+        BuySettings {
+            order: BuyOrder::default(),
+            wishlist: true,
+            filters: FilterOptions::default(),
+        }
+    }
+}
+
+/// How Refine was left: the mode, and the order and the filters of each.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefineSettings {
+    #[serde(deserialize_with = "or_default")]
+    pub mode: RefineShow,
+    #[serde(deserialize_with = "or_default")]
+    pub play: PlaySettings,
+    #[serde(deserialize_with = "or_default")]
+    pub buy: BuySettings,
+}
+
 /// How Browse was left, as the file has it. A field that cannot be read is left out, so it takes
 /// the default and the others stay.
 #[derive(Deserialize, Default)]
@@ -185,6 +256,8 @@ pub struct GuiSettings {
     // A section of Votes that cannot be read is the default one, and the rest of the file stays.
     #[serde(deserialize_with = "or_default")]
     pub votes: VotesSettings,
+    #[serde(deserialize_with = "or_default")]
+    pub refine: RefineSettings,
     // The same for Browse, which also has a default of its own: on sale, without the Library.
     #[serde(deserialize_with = "saved_browse")]
     pub browse: BrowseOptions,
@@ -200,6 +273,7 @@ impl Default for GuiSettings {
             window: None,
             families_played: None,
             votes: VotesSettings::default(),
+            refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
         }
     }
@@ -276,6 +350,7 @@ mod tests {
                     ..FilterOptions::default()
                 },
             },
+            refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
         };
         settings.search.family = Some("Puzzle".to_string());
@@ -353,7 +428,10 @@ order = \"price\"
 
             save_gui_settings(&path, &settings).unwrap();
             assert!(
-                !std::fs::read_to_string(&path).unwrap().contains("list"),
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.starts_with("list")),
                 "{list}"
             );
         }
@@ -500,6 +578,102 @@ order = \"price\"",
 
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.votes, VotesSettings::default());
+    }
+
+    #[test]
+    fn the_refine_settings_are_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        let settings = GuiSettings {
+            refine: RefineSettings {
+                mode: RefineShow::Buy,
+                play: PlaySettings {
+                    order: PlayOrder::Positive,
+                    filters: FilterOptions {
+                        min_positive_percent: Some(80),
+                        ..FilterOptions::default()
+                    },
+                },
+                buy: BuySettings {
+                    order: BuyOrder::Discount,
+                    wishlist: false,
+                    filters: FilterOptions {
+                        max_price_cents: Some(2000),
+                        ..FilterOptions::default()
+                    },
+                },
+            },
+            ..GuiSettings::default()
+        };
+
+        save_gui_settings(&path, &settings).unwrap();
+
+        assert_eq!(load_gui_settings(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(
+            "[refine]
+mode = \"buy\"
+"
+        ));
+    }
+
+    #[test]
+    fn a_file_without_refine_opens_play_with_the_wishlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(&path, "theme = \"dark\"").unwrap();
+
+        let refine = load_gui_settings(&path).refine;
+
+        assert_eq!(refine, RefineSettings::default());
+        assert_eq!(refine.mode, RefineShow::Play);
+        assert_eq!(refine.play.order, PlayOrder::BestMatch);
+        assert_eq!(refine.buy.order, BuyOrder::BestMatch);
+        assert!(refine.buy.wishlist);
+    }
+
+    #[test]
+    fn an_unknown_value_in_refine_takes_the_default_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "[refine]
+mode = \"later\"
+[refine.play]
+order = \"relevance\"
+             [refine.buy]
+order = \"price\"
+wishlist = false",
+        )
+        .unwrap();
+
+        let refine = load_gui_settings(&path).refine;
+
+        assert_eq!(refine.mode, RefineShow::Play);
+        assert_eq!(refine.play.order, PlayOrder::BestMatch);
+        assert_eq!(refine.buy.order, BuyOrder::Price);
+        assert!(!refine.buy.wishlist);
+    }
+
+    #[test]
+    fn a_refine_section_that_cannot_be_read_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"
+refine = 3
+[votes]
+order = \"price\"",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.votes.order, VotesOrder::Price);
+        assert_eq!(settings.refine, RefineSettings::default());
     }
 
     #[test]

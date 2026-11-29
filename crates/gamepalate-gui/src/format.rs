@@ -499,6 +499,7 @@ pub fn later_tip(days: i64) -> String {
 pub const PLAY_TIP: &str = "Starts the game in Steam, or installs it";
 pub const NOT_IN_BACKLOG_TIP: &str = "Not used in Backlog, where you own the games";
 pub const SHOW_IN_LIBRARY_TIP: &str = "Opens the game in your Steam library";
+pub const OPEN_IN_STEAM_TIP: &str = "Opens the store page in the Steam client";
 
 pub fn played_tip(hours: f64) -> String {
     format!("Counts as {hours} h of play, like a game in your Library")
@@ -648,6 +649,11 @@ pub fn play_url(id: AppId) -> String {
 
 pub fn library_url(id: AppId) -> String {
     format!("steam://nav/games/details/{}", id.0)
+}
+
+/// The store page of a game in the Steam client.
+pub fn store_client_url(id: AppId) -> String {
+    format!("steam://store/{}", id.0)
 }
 
 fn search_text(name: &str) -> String {
@@ -1422,5 +1428,6 @@ mod tests {
             library_url(AppId(1145360)),
             "steam://nav/games/details/1145360"
         );
+        assert_eq!(store_client_url(AppId(1145360)), "steam://store/1145360");
     }
 }
