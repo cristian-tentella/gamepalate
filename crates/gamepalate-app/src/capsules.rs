@@ -18,8 +18,8 @@ use crate::images::{ImageCache, ImageKind, LoadImageError};
 const LANGUAGE: &str = "english";
 pub const CAPSULE_WIDTH: u32 = 150;
 pub const CAPSULE_HEIGHT: u32 = 225;
-pub const BANNER_WIDTH: u32 = 148;
-pub const BANNER_HEIGHT: u32 = 70;
+pub const BANNER_WIDTH: u32 = 164;
+pub const BANNER_HEIGHT: u32 = 78;
 pub const SMALL_CAPSULE_WIDTH: u32 = 240;
 pub const SMALL_CAPSULE_HEIGHT: u32 = 90;
 const CAPSULE_QUALITY: u8 = 90;
@@ -447,7 +447,7 @@ mod tests {
         let small = setup.art(1, Art::Small).await.unwrap();
         setup.capsule(1).await.unwrap();
 
-        assert_eq!((banner.width, banner.height), (148, 70));
+        assert_eq!((banner.width, banner.height), (164, 78));
         assert_eq!((small.width, small.height), (240, 90));
         assert_eq!(setup.steam_calls(), 0);
         assert_eq!(
@@ -468,7 +468,7 @@ mod tests {
             vec![(2, "portrait.png")],
         );
 
-        assert_eq!(setup.art(2, Art::Banner).await.unwrap().width, 148);
+        assert_eq!(setup.art(2, Art::Banner).await.unwrap().width, 164);
         assert_eq!(setup.art(2, Art::Small).await.unwrap().width, 240);
 
         assert_eq!(setup.steam_calls(), 1);
@@ -482,8 +482,8 @@ mod tests {
             vec![(9, "portrait.png")],
         );
 
-        assert_eq!(setup.art(9, Art::Banner).await.unwrap().width, 148);
-        assert_eq!(setup.art(9, Art::Banner).await.unwrap().width, 148);
+        assert_eq!(setup.art(9, Art::Banner).await.unwrap().width, 164);
+        assert_eq!(setup.art(9, Art::Banner).await.unwrap().width, 164);
         assert!(is_not_found(&setup.art(9, Art::Small).await.unwrap_err()));
 
         assert_eq!(setup.steam_calls(), 2);

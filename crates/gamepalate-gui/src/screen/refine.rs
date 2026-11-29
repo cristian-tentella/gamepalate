@@ -46,8 +46,8 @@ const LIST: Id = Id::new("refine-list");
 // The summary of the filters fits the list on one line.
 const SUMMARY_CHARS: usize = 46;
 const ROW_HEIGHT: f32 = 54.0;
-const CAPSULE_WIDTH: f32 = 74.0;
-const CAPSULE_HEIGHT: f32 = 35.0;
+const CAPSULE_WIDTH: f32 = 82.0;
+const CAPSULE_HEIGHT: f32 = 39.0;
 const CAPSULE_RADIUS: f32 = 4.0;
 /// Two lines of a name in a row, the most it takes before it is cut.
 const NAME_HEIGHT: f32 = 2.0 * 1.3 * font::BAR_SIZE;
