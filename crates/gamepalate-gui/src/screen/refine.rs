@@ -464,8 +464,8 @@ impl Refine {
         let chosen = mode == self.mode;
         let (title, description) = match mode {
             RefineMode::Play => ("Play", "Games you own and haven't really played"),
-            RefineMode::Buy if self.wishlist => ("Buy", "Your Would try and wishlist, not owned"),
-            RefineMode::Buy => ("Buy", "Your Would try, not owned"),
+            RefineMode::Buy if self.wishlist => ("Buy", "Your Would try and wishlist"),
+            RefineMode::Buy => ("Buy", "Your Would try"),
         };
         let count = format::count(self.side_of(mode).count() as u32);
 
