@@ -5,10 +5,11 @@ mod families;
 mod library;
 mod lists;
 mod media;
+mod refine;
 mod votes;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -38,6 +39,7 @@ use gamepalate_steam::{
 use gamepalate_store::{
     data_files::{DataFiles, DataFilesError, load_data_files},
     gui::{GuiSettings, load_gui_settings, save_gui_settings},
+    signals::load_reading,
 };
 
 use crate::{
@@ -51,6 +53,7 @@ use crate::{
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
+pub use refine::RefineGame;
 pub use votes::{SaveChange, SaveError, VoteError, VotedGame};
 
 pub(crate) const GUI_FILE: &str = "gui.toml";
@@ -65,7 +68,10 @@ pub struct Gamepalate {
     corrections: Mutex<Corrections>,
     families: Mutex<Families>,
     revision: AtomicU64,
-    best_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
+    play_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
+    buy_matches: Mutex<Option<(u64, HashMap<AppId, f64>)>>,
+    /// When each game went in the wishlist, from the reading of the Signals.
+    wishlist_added: BTreeMap<AppId, Timestamp>,
     created_families: Option<CreatedFamilies>,
     gui_saving: Mutex<()>,
     vectors: Vec<GameVector>,
@@ -89,6 +95,9 @@ impl Gamepalate {
             &jiff::Zoned::now().date().to_string(),
         );
         let vectors = game_vectors(&files.catalog);
+        let wishlist_added = load_reading(&dir.join("signals.json"))
+            .map(|reading| reading.wishlist_added)
+            .unwrap_or_default();
         let names = NameIndex::new(&files.catalog);
         let images = ImageCache::new(cache_dir(), ImageDownloader::new()?);
 
@@ -117,7 +126,9 @@ impl Gamepalate {
             corrections: Mutex::new(files.corrections.clone()),
             families: Mutex::new(files.families.clone()),
             revision: AtomicU64::new(0),
-            best_matches: Mutex::new(None),
+            play_matches: Mutex::new(None),
+            buy_matches: Mutex::new(None),
+            wishlist_added,
             created_families,
             gui_saving: Mutex::new(()),
             files,

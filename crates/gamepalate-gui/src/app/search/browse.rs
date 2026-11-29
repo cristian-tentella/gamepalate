@@ -1,8 +1,8 @@
 use std::{ops::Range, sync::Arc};
 
 use gamepalate_app::{
-    AppId, BrowseOptions, BrowseOrder, BrowseRow, Choice, Currency, DiscoverMode, FilterOptions,
-    GameStanding, Gamepalate, Price, Reviews, SearchOptions,
+    AppId, BrowseOptions, BrowseOrder, BrowseRow, Choice, Currency, FilterOptions, GameStanding,
+    Gamepalate, Price, Reviews, SearchOptions,
 };
 use iced::{
     Center, ContentFit, Element, Fill, Length, Right, Size, Task, never, padding,
@@ -595,7 +595,7 @@ impl Browse {
         Task::batch(self.capsules_to_load().into_iter().map(|id| {
             let gamepalate = Arc::clone(gamepalate);
             Task::perform(
-                async move { gamepalate.capsule(id).await.ok().map(handle) },
+                async move { gamepalate.small_capsule(id).await.ok().map(handle) },
                 move |handle| SearchMessage::Browse(Message::CapsuleLoaded(id, handle)),
             )
         }))
@@ -710,7 +710,7 @@ impl Browse {
         let panel = container(
             scrollable(
                 panel
-                    .view(DiscoverMode::New)
+                    .view()
                     .map(|message| SearchMessage::Browse(Message::Filters(message))),
             )
             .spacing(8),

@@ -28,8 +28,8 @@ pub mod steam_client;
 pub mod tags;
 pub mod update;
 pub use app::{
-    BrowseRow, Gamepalate, ListError, OpenError, RecommendError, SaveChange, SaveError, VoteError,
-    VotedGame,
+    BrowseRow, Gamepalate, ListError, OpenError, RecommendError, RefineGame, SaveChange, SaveError,
+    VoteError, VotedGame,
 };
 pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};
@@ -47,7 +47,7 @@ pub use gamepalate_core::{
     currency::{Currency, parse_price},
     effective_hours::HoursSource,
     explanation::KnownFrom,
-    filters::{Blame, DiscoverMode, FilterOptions},
+    filters::{Blame, FilterOptions, RefineMode},
     game::{Discount, Price, Reviews},
     ids::{AppId, SteamId, TagId},
     lists::{ListId, Lists},
@@ -79,7 +79,8 @@ pub mod reviews {
 pub use gamepalate_store::config::{ConfigError, ConfigValue};
 pub use gamepalate_store::families_edit::NEW_FILE as NEW_FAMILIES_FILE;
 pub use gamepalate_store::gui::{
-    GuiSettings, SavedWindow, ThemeChoice, TrailerPlace, VotesOrder, VotesSettings, VotesShow,
+    BuyOrder, BuySettings, GuiSettings, PlayOrder, PlaySettings, RefineSettings, RefineShow,
+    SavedWindow, ThemeChoice, TrailerPlace, VotesOrder, VotesSettings, VotesShow,
 };
 pub use images::{DecodedImage, ImageKind, LoadImageError};
 pub use library::{

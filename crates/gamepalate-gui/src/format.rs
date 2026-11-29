@@ -1,7 +1,7 @@
 use gamepalate_app::{
-    AppId, Blame, CheckResult, Controller, Currency, DeckCheck, DiscoverMode, DiscoverPlace,
-    KnownFrom, LeftOut, Price, ProtonDb, ProtonTier, Reviews, SearchOptions, SteamDeck, Timestamp,
-    VoteKind, reviews::Review, settings::KeySource,
+    AppId, Blame, CheckResult, Controller, Currency, DeckCheck, DiscoverPlace, KnownFrom, LeftOut,
+    Price, ProtonDb, ProtonTier, Reviews, SearchOptions, SteamDeck, Timestamp, VoteKind,
+    reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -79,28 +79,25 @@ pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
     if options.only_bets {
         parts.push("Bets only".to_string());
     }
-    // What you pay and how many bought it don't matter for a game you own
-    if options.mode == DiscoverMode::New {
-        if filters.only_discounted {
-            parts.push("On sale".to_string());
+    if filters.only_discounted {
+        parts.push("On sale".to_string());
+    }
+    if let Some(percent) = filters.min_discount_percent {
+        parts.push(format!("≥ {percent}% off"));
+    }
+    match (filters.min_price_cents, filters.max_price_cents) {
+        (Some(min), Some(max)) => {
+            parts.push(format!("{}–{}", currency.format(min), currency.format(max)))
         }
-        if let Some(percent) = filters.min_discount_percent {
-            parts.push(format!("≥ {percent}% off"));
-        }
-        match (filters.min_price_cents, filters.max_price_cents) {
-            (Some(min), Some(max)) => {
-                parts.push(format!("{}–{}", currency.format(min), currency.format(max)))
-            }
-            (Some(min), None) => parts.push(format!("≥ {}", currency.format(min))),
-            (None, Some(max)) => parts.push(format!("≤ {}", currency.format(max))),
-            (None, None) => {}
-        }
-        match (filters.min_reviews, filters.max_reviews) {
-            (Some(min), Some(max)) => parts.push(format!("{}–{} reviews", count(min), count(max))),
-            (Some(min), None) => parts.push(format!("≥ {} reviews", count(min))),
-            (None, Some(max)) => parts.push(format!("≤ {} reviews", count(max))),
-            (None, None) => {}
-        }
+        (Some(min), None) => parts.push(format!("≥ {}", currency.format(min))),
+        (None, Some(max)) => parts.push(format!("≤ {}", currency.format(max))),
+        (None, None) => {}
+    }
+    match (filters.min_reviews, filters.max_reviews) {
+        (Some(min), Some(max)) => parts.push(format!("{}–{} reviews", count(min), count(max))),
+        (Some(min), None) => parts.push(format!("≥ {} reviews", count(min))),
+        (None, Some(max)) => parts.push(format!("≤ {} reviews", count(max))),
+        (None, None) => {}
     }
     if let Some(percent) = filters.min_positive_percent {
         parts.push(format!("≥ {percent}% positive"));
@@ -123,10 +120,7 @@ pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-pub fn empty_because(blame: Option<&Blame>, empty_backlog: bool) -> String {
-    if empty_backlog {
-        return "No games in your backlog".to_string();
-    }
+pub fn empty_because(blame: Option<&Blame>) -> String {
     let Some(blame) = blame else {
         return "No game passes your filters".to_string();
     };
@@ -497,11 +491,16 @@ pub fn later_tip(days: i64) -> String {
 }
 
 pub const PLAY_TIP: &str = "Starts the game in Steam, or installs it";
-pub const NOT_IN_BACKLOG_TIP: &str = "Not used in Backlog, where you own the games";
 pub const SHOW_IN_LIBRARY_TIP: &str = "Opens the game in your Steam library";
+pub const HIDE_TIP: &str = "Takes the game out of Play";
+pub const OPEN_IN_STEAM_TIP: &str = "Opens the store page in the Steam client";
 
 pub fn played_tip(hours: f64) -> String {
     format!("Counts as {hours} h of play, like a game in your Library")
+}
+
+pub fn hidden_text(name: &str) -> String {
+    format!("{name} is hidden")
 }
 
 pub fn elsewhere_text(name: &str, played: bool) -> String {
@@ -545,12 +544,11 @@ pub fn save_toast(name: &str, saved: bool) -> String {
 /// yours.
 pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
     let left_out = match place {
-        DiscoverPlace::Shown { position, mode } => {
-            let list = match mode {
-                DiscoverMode::New => "Discover",
-                DiscoverMode::Backlog => "Backlog",
-            };
-            return format!("#{} in {list}", count(*position as u32));
+        DiscoverPlace::Shown { position } => {
+            return format!("#{} in Discover", count(*position as u32));
+        }
+        DiscoverPlace::InPlay { position } => {
+            return format!("#{} in Refine, Play", count(*position as u32));
         }
         DiscoverPlace::NoMatch => "no match with your tastes".to_string(),
         DiscoverPlace::LeftOut(LeftOut::Owned) if played_elsewhere => {
@@ -650,6 +648,11 @@ pub fn library_url(id: AppId) -> String {
     format!("steam://nav/games/details/{}", id.0)
 }
 
+/// The store page of a game in the Steam client.
+pub fn store_client_url(id: AppId) -> String {
+    format!("steam://store/{}", id.0)
+}
+
 fn search_text(name: &str) -> String {
     let name: String = name.chars().filter(|c| !"™®©".contains(*c)).collect();
     let mut encoded = String::new();
@@ -715,24 +718,12 @@ mod tests {
     #[test]
     fn the_place_in_discover_says_the_position_or_what_leaves_the_game_out() {
         assert_eq!(
-            discover_place(
-                &DiscoverPlace::Shown {
-                    position: 1214,
-                    mode: DiscoverMode::New
-                },
-                false
-            ),
+            discover_place(&DiscoverPlace::Shown { position: 1214 }, false),
             "#1,214 in Discover"
         );
         assert_eq!(
-            discover_place(
-                &DiscoverPlace::Shown {
-                    position: 12,
-                    mode: DiscoverMode::Backlog
-                },
-                false
-            ),
-            "#12 in Backlog"
+            discover_place(&DiscoverPlace::InPlay { position: 12 }, false),
+            "#12 in Refine, Play"
         );
         assert_eq!(
             discover_place(&DiscoverPlace::LeftOut(LeftOut::Owned), false),
@@ -970,52 +961,14 @@ mod tests {
         };
 
         assert_eq!(
-            empty_because(Some(&blame(1234)), false),
+            empty_because(Some(&blame(1234))),
             "No game passes your filters. Try loosening max price, which removed 1,234 games."
         );
         assert_eq!(
-            empty_because(Some(&blame(1)), false),
+            empty_because(Some(&blame(1))),
             "No game passes your filters. Try loosening max price, which removed 1 game."
         );
-        assert_eq!(empty_because(None, false), "No game passes your filters");
-    }
-
-    #[test]
-    fn an_empty_backlog_says_so_before_any_filter_is_blamed() {
-        let blame = Blame {
-            filter: "min positive",
-            discarded: 3,
-        };
-
-        assert_eq!(
-            empty_because(Some(&blame), true),
-            "No games in your backlog"
-        );
-        assert_eq!(empty_because(None, true), "No games in your backlog");
-    }
-
-    #[test]
-    fn the_summary_in_the_backlog_leaves_out_the_price_and_the_reviews() {
-        let mut options = SearchOptions::default();
-        options.filters.only_discounted = true;
-        options.filters.min_discount_percent = Some(30);
-        options.filters.min_price_cents = Some(500);
-        options.filters.max_price_cents = Some(1500);
-        options.filters.min_reviews = Some(1000);
-        options.filters.max_reviews = Some(50_000);
-        options.filters.min_positive_percent = Some(80);
-        options.filters.tags = vec!["Puzzle".to_string()];
-        options.only_bets = true;
-        options.mode = DiscoverMode::Backlog;
-
-        assert_eq!(
-            filters(&options, &Currency::italian()).as_deref(),
-            Some("Bets only · ≥ 80% positive · Tags: Puzzle")
-        );
-
-        options.mode = DiscoverMode::New;
-        let summary = filters(&options, &Currency::italian()).unwrap();
-        assert!(summary.contains("On sale") && summary.contains("reviews"));
+        assert_eq!(empty_because(None), "No game passes your filters");
     }
 
     #[test]
@@ -1422,5 +1375,6 @@ mod tests {
             library_url(AppId(1145360)),
             "steam://nav/games/details/1145360"
         );
+        assert_eq!(store_client_url(AppId(1145360)), "steam://store/1145360");
     }
 }

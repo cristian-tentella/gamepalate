@@ -4,7 +4,7 @@ use crate::{
     catalog::Catalog,
     config::{Config, SignalsConfig},
     corrections::{Ban, Corrections},
-    effective_hours::effective_hours,
+    effective_hours::played_hours,
     families::Families,
     game::{Game, Price},
     ids::{AppId, TagId},
@@ -33,19 +33,18 @@ pub struct FilterOptions {
     pub without_tags: Vec<String>,
 }
 
-/// Where the candidates of a search come from: the games you don't know, or the ones you own
-/// and haven't played yet.
+/// The two lists of Refine: the games you own and haven't really played, and the ones you would
+/// buy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DiscoverMode {
+pub enum RefineMode {
     #[default]
-    New,
-    Backlog,
+    Play,
+    Buy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Owned,
-    Backlog,
     WishedOrFollowed,
     FamilyGames,
     Hidden,
@@ -68,7 +67,6 @@ impl Filter {
     pub fn name(&self) -> &'static str {
         match self {
             Filter::Owned => "owned games",
-            Filter::Backlog => "games outside the backlog",
             Filter::WishedOrFollowed => "wishlist and followed games",
             Filter::FamilyGames => "family games",
             Filter::Hidden => "hidden games",
@@ -91,7 +89,7 @@ impl Filter {
     pub fn is_blamable(&self) -> bool {
         !matches!(
             self,
-            Filter::Owned | Filter::Backlog | Filter::WishedOrFollowed | Filter::FamilyGames
+            Filter::Owned | Filter::WishedOrFollowed | Filter::FamilyGames
         )
     }
 
@@ -104,16 +102,11 @@ impl Filter {
     ) -> bool {
         match self {
             Filter::Owned => !context.owned.contains(&game.id),
-            Filter::Backlog => context.backlog.contains(&game.id),
             Filter::WishedOrFollowed => !context.wished_or_followed.contains(&game.id),
             Filter::FamilyGames => !context.family_games.contains(&game.id),
-            Filter::Hidden => !context.corrections.hidden_games.contains(&game.id),
-            Filter::NotForMe => !context.vote_kind(game.id).is_some_and(VoteKind::is_no),
-            Filter::BannedTags => !context
-                .corrections
-                .banned_tags
-                .iter()
-                .any(|(&tag_id, &ban)| hits_ban(game, tag_id, ban)),
+            Filter::Hidden => !context.hidden(game.id),
+            Filter::NotForMe => !context.not_for_me(game.id),
+            Filter::BannedTags => !context.banned(game),
             Filter::MinReviews(min) => game.reviews.total >= *min,
             Filter::MaxReviews(max) => game.reviews.total <= *max,
             Filter::MinPositivePercent(min) => {
@@ -139,8 +132,6 @@ impl Filter {
 #[derive(Debug, Clone)]
 pub struct FilterContext<'a> {
     pub owned: BTreeSet<AppId>,
-    /// The games of the library played under `min_hours` effective hours.
-    pub backlog: BTreeSet<AppId>,
     pub wished_or_followed: BTreeSet<AppId>,
     pub family_games: BTreeSet<AppId>,
     pub votes: &'a Votes,
@@ -153,10 +144,8 @@ impl<'a> FilterContext<'a> {
         families: &Families,
         votes: &'a Votes,
         corrections: &'a Corrections,
-        signals_config: &SignalsConfig,
     ) -> FilterContext<'a> {
         let owned = owned_games(signals, corrections);
-        let backlog = backlog_games(signals, votes, corrections, signals_config);
         let wished_or_followed = signals
             .wishlist
             .iter()
@@ -171,7 +160,6 @@ impl<'a> FilterContext<'a> {
 
         FilterContext {
             owned,
-            backlog,
             wished_or_followed,
             family_games,
             votes,
@@ -181,6 +169,29 @@ impl<'a> FilterContext<'a> {
 
     fn vote_kind(&self, id: AppId) -> Option<VoteKind> {
         self.votes.get(&id).map(|vote| vote.kind)
+    }
+
+    fn hidden(&self, id: AppId) -> bool {
+        self.corrections.hidden_games.contains(&id)
+    }
+
+    fn not_for_me(&self, id: AppId) -> bool {
+        self.vote_kind(id).is_some_and(VoteKind::is_no)
+    }
+
+    fn banned(&self, game: &Game) -> bool {
+        self.corrections
+            .banned_tags
+            .iter()
+            .any(|(&tag_id, &ban)| hits_ban(game, tag_id, ban))
+    }
+
+    // Hidden, Not for me and banned tags keep a game out of every list. A game out of the
+    // Catalog has no tags to ban.
+    fn refused(&self, id: AppId, catalog: &Catalog) -> bool {
+        self.hidden(id)
+            || self.not_for_me(id)
+            || catalog.game(id).is_some_and(|game| self.banned(game))
     }
 }
 
@@ -193,18 +204,33 @@ pub fn owned_games(signals: &Signals, corrections: &Corrections) -> BTreeSet<App
         .collect()
 }
 
-/// The games of the library with fewer effective hours than `min_hours`, so no Signal. Borrowed
-/// games are someone else's and stay out.
-pub fn backlog_games(
+/// The games of a mode of Refine, out of the Catalog too.
+pub fn refine_games(
+    mode: RefineMode,
+    wishlist: bool,
     signals: &Signals,
-    votes: &Votes,
-    corrections: &Corrections,
+    catalog: &Catalog,
+    context: &FilterContext,
     signals_config: &SignalsConfig,
 ) -> BTreeSet<AppId> {
-    let hours = effective_hours(
+    match mode {
+        RefineMode::Play => play_games(signals, catalog, context, signals_config),
+        RefineMode::Buy => buy_games(wishlist, signals, catalog, context),
+    }
+}
+
+/// The games of the library with fewer hours played for real than `min_hours`: the hours a
+/// Would try, a followed game or the wishlist give the taste don't count. Borrowed games and
+/// the games of the Families stay out.
+pub fn play_games(
+    signals: &Signals,
+    catalog: &Catalog,
+    context: &FilterContext,
+    signals_config: &SignalsConfig,
+) -> BTreeSet<AppId> {
+    let hours = played_hours(
         signals,
-        votes,
-        &corrections.played_elsewhere,
+        &context.corrections.played_elsewhere,
         signals_config,
     );
     signals
@@ -216,6 +242,26 @@ pub fn backlog_games(
                 .get(id)
                 .is_some_and(|&hours| hours < signals_config.min_hours)
         })
+        .filter(|id| !context.family_games.contains(id) && !context.refused(*id, catalog))
+        .collect()
+}
+
+/// The Would try games, and the wishlist if `wishlist`, that you don't own.
+pub fn buy_games(
+    wishlist: bool,
+    signals: &Signals,
+    catalog: &Catalog,
+    context: &FilterContext,
+) -> BTreeSet<AppId> {
+    let would_try = context
+        .votes
+        .iter()
+        .filter(|(_, vote)| vote.kind.is_yes())
+        .map(|(&id, _)| id);
+    let wished = signals.wishlist.iter().copied().filter(|_| wishlist);
+    would_try
+        .chain(wished)
+        .filter(|id| !context.owned.contains(id) && !context.refused(*id, catalog))
         .collect()
 }
 
@@ -292,31 +338,18 @@ pub fn active_filters(
     options: &FilterOptions,
     config: &Config,
     catalog: &Catalog,
-    mode: DiscoverMode,
 ) -> Result<Vec<Filter>, TagNameError> {
-    let backlog = mode == DiscoverMode::Backlog;
-    // In the backlog the game is already bought: nothing about price or reviews counts
-    let mut filters = if backlog {
-        vec![
-            Filter::Backlog,
-            Filter::FamilyGames,
-            Filter::Hidden,
-            Filter::NotForMe,
-            Filter::BannedTags,
-        ]
-    } else {
-        vec![
-            Filter::Owned,
-            Filter::WishedOrFollowed,
-            Filter::FamilyGames,
-            Filter::Hidden,
-            Filter::NotForMe,
-            Filter::BannedTags,
-            Filter::MinReviews(options.min_reviews.unwrap_or(config.relevance.min_reviews)),
-        ]
-    };
+    let mut filters = vec![
+        Filter::Owned,
+        Filter::WishedOrFollowed,
+        Filter::FamilyGames,
+        Filter::Hidden,
+        Filter::NotForMe,
+        Filter::BannedTags,
+        Filter::MinReviews(options.min_reviews.unwrap_or(config.relevance.min_reviews)),
+    ];
 
-    if let Some(max) = options.max_reviews.filter(|_| !backlog) {
+    if let Some(max) = options.max_reviews {
         filters.push(Filter::MaxReviews(max));
     }
     let min_positive_percent = options
@@ -334,9 +367,7 @@ pub fn active_filters(
     {
         filters.push(Filter::EarlyAccess);
     }
-    if !backlog {
-        filters.extend(price_filters(options));
-    }
+    filters.extend(price_filters(options));
     filters.extend(tag_filters(options, catalog)?);
 
     Ok(filters)
@@ -465,6 +496,8 @@ pub fn apply_filters(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::signals::{LibraryGame, RecentGame};
 
@@ -490,13 +523,7 @@ mod tests {
         let votes = Votes::new();
         let corrections = Corrections::default();
 
-        let context = FilterContext::new(
-            &signals,
-            &Families::default(),
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
 
         assert_eq!(
             context.owned,
@@ -520,13 +547,7 @@ mod tests {
             ..Corrections::default()
         };
 
-        let context = FilterContext::new(
-            &signals,
-            &Families::default(),
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
 
         assert_eq!(context.owned, BTreeSet::from([AppId(5)]));
     }
@@ -658,8 +679,7 @@ mod tests {
         };
         let config = Config::default();
 
-        let filters =
-            active_filters(&options, &config, &catalog_with_tags(), DiscoverMode::New).unwrap();
+        let filters = active_filters(&options, &config, &catalog_with_tags()).unwrap();
 
         assert_eq!(
             filters,
@@ -683,108 +703,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_backlog_keeps_the_filters_about_what_you_want_to_play() {
-        let options = FilterOptions {
-            min_reviews: Some(500),
-            max_reviews: Some(5000),
-            min_positive_percent: Some(80),
-            without_voted: true,
-            without_early_access: Some(true),
-            min_price_cents: Some(500),
-            max_price_cents: Some(2000),
-            only_discounted: true,
-            min_discount_percent: Some(30),
-            tags: vec!["Roguelike".to_string()],
-            without_tags: vec!["Horror".to_string()],
-        };
-
-        let filters = active_filters(
-            &options,
-            &Config::default(),
-            &catalog_with_tags(),
-            DiscoverMode::Backlog,
-        )
-        .unwrap();
-
-        assert_eq!(
-            filters,
-            vec![
-                Filter::Backlog,
-                Filter::FamilyGames,
-                Filter::Hidden,
-                Filter::NotForMe,
-                Filter::BannedTags,
-                Filter::MinPositivePercent(80),
-                Filter::Voted,
-                Filter::EarlyAccess,
-                Filter::RequiredTags(vec![TagId(1)]),
-                Filter::ExcludedTags(vec![TagId(2)]),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_backlog_ignores_the_minimum_reviews_of_the_config() {
-        let filters = active_filters(
-            &FilterOptions::default(),
-            &Config::default(),
-            &catalog_with_tags(),
-            DiscoverMode::Backlog,
-        )
-        .unwrap();
-
-        assert!(
-            !filters
-                .iter()
-                .any(|filter| matches!(filter, Filter::MinReviews(_)))
-        );
-    }
-
     fn library_game(id: u32, hours: f64) -> crate::signals::LibraryGame {
         crate::signals::LibraryGame {
             id: AppId(id),
             total_hours: hours,
             last_played: None,
         }
-    }
-
-    #[test]
-    fn the_backlog_is_the_library_under_the_minimum_effective_hours() {
-        use crate::votes::Vote;
-
-        let signals = Signals {
-            read_at: Timestamp(0),
-            // 1: untouched; 2: 5 h; 3: 0 h but played elsewhere; 4: 1 h with a Would try;
-            // 5: 1 h but followed; 6: borrowed; 7: 1.5 h
-            library: vec![
-                library_game(1, 0.0),
-                library_game(2, 5.0),
-                library_game(3, 0.0),
-                library_game(4, 1.0),
-                library_game(5, 1.0),
-                library_game(7, 1.5),
-            ],
-            borrowed: vec![library_game(6, 0.5)],
-            recent: vec![],
-            wishlist: vec![],
-            followed: vec![AppId(5)],
-        };
-        let votes = Votes::from([(AppId(4), Vote::new(VoteKind::WouldTry, "2026-11-01"))]);
-        let corrections = Corrections {
-            played_elsewhere: BTreeSet::from([AppId(3)]),
-            ..Corrections::default()
-        };
-
-        let context = FilterContext::new(
-            &signals,
-            &Families::default(),
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
-
-        assert_eq!(context.backlog, BTreeSet::from([AppId(1), AppId(7)]));
     }
 
     #[test]
@@ -800,13 +724,7 @@ mod tests {
         let votes = Votes::new();
         let corrections = Corrections::default();
 
-        let context = FilterContext::new(
-            &signals,
-            &Families::default(),
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
 
         assert_eq!(
             context.wished_or_followed,
@@ -842,13 +760,7 @@ mod tests {
         };
         let votes = Votes::new();
         let corrections = Corrections::default();
-        let context = FilterContext::new(
-            &signals,
-            &Families::default(),
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
         let filters = [
             Filter::Hidden,
             Filter::MinReviews(50),
@@ -863,5 +775,161 @@ mod tests {
             first_failed(&game, &filters[..1], &context, Timestamp(0)),
             None
         );
+    }
+
+    fn tagged_catalog(banned: u32) -> Catalog {
+        use crate::{
+            catalog::Freshness,
+            currency::Currency,
+            game::{GameTag, Reviews},
+            region::Region,
+        };
+
+        let game = |id: u32, tag: u32| Game {
+            id: AppId(id),
+            name: format!("game {id}"),
+            price: Price {
+                original_cents: 999,
+                discount: None,
+            },
+            reviews: Reviews {
+                total: 100,
+                positive: 90,
+            },
+            is_early_access: false,
+            tags: vec![GameTag {
+                id: TagId(tag),
+                weight: 1.0,
+            }],
+            developers: Vec::new(),
+            franchises: Vec::new(),
+        };
+        Catalog::new(
+            (1..=20)
+                .map(|id| game(id, if id == banned { 2 } else { 1 }))
+                .collect(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        )
+    }
+
+    fn banning_tag_2() -> BTreeMap<TagId, Ban> {
+        BTreeMap::from([(TagId(2), Ban::Everywhere)])
+    }
+
+    #[test]
+    fn play_is_the_library_under_the_minimum_hours_played_for_real() {
+        use crate::{families::Family, votes::Vote};
+
+        let signals = Signals {
+            read_at: Timestamp(0),
+            // 1: 0.5 h with a Would try; 2: 3 h; 3: 0 h but played elsewhere; 4: borrowed;
+            // 5: in a Family; 6: hidden; 7: Not for me; 8: banned tag; 9: 1 h, followed and
+            // in the wishlist; 30: 0 h, out of the Catalog
+            library: vec![
+                library_game(1, 0.5),
+                library_game(2, 3.0),
+                library_game(3, 0.0),
+                library_game(5, 0.0),
+                library_game(6, 0.0),
+                library_game(7, 0.0),
+                library_game(8, 0.0),
+                library_game(9, 1.0),
+                library_game(30, 0.0),
+            ],
+            borrowed: vec![library_game(4, 0.0)],
+            recent: vec![],
+            wishlist: vec![AppId(9)],
+            followed: vec![AppId(9)],
+        };
+        let votes = Votes::from([
+            (AppId(1), Vote::new(VoteKind::WouldTry, "2026-11-01")),
+            (AppId(7), Vote::new(VoteKind::NotForMe, "2026-11-01")),
+        ]);
+        let corrections = Corrections {
+            played_elsewhere: BTreeSet::from([AppId(3)]),
+            hidden_games: BTreeSet::from([AppId(6)]),
+            banned_tags: banning_tag_2(),
+            ..Corrections::default()
+        };
+        let families = Families {
+            families: vec![Family {
+                name: "Racing".to_string(),
+                games: vec![AppId(5)],
+                automatic: None,
+            }],
+            held_out: vec![],
+        };
+        let config = SignalsConfig::default();
+        let context = FilterContext::new(&signals, &families, &votes, &corrections);
+
+        assert_eq!(
+            refine_games(
+                RefineMode::Play,
+                true,
+                &signals,
+                &tagged_catalog(8),
+                &context,
+                &config
+            ),
+            BTreeSet::from([AppId(1), AppId(9), AppId(30)])
+        );
+    }
+
+    #[test]
+    fn buy_is_would_try_and_wishlist_you_dont_own() {
+        use crate::votes::Vote;
+
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: vec![library_game(1, 0.0)],
+            borrowed: vec![library_game(2, 0.0)],
+            recent: vec![],
+            // 1: owned; 5: also a Would try; 6: Not for me; 7: hidden; 8: banned tag
+            wishlist: vec![AppId(1), AppId(5), AppId(6), AppId(7), AppId(8), AppId(10)],
+            followed: vec![AppId(11)],
+        };
+        let would_try = || Vote::new(VoteKind::WouldTry, "2026-11-01");
+        let votes = Votes::from([
+            (AppId(1), would_try()),
+            (AppId(2), would_try()),
+            (AppId(3), would_try()),
+            (AppId(4), would_try()),
+            (AppId(5), would_try()),
+            (AppId(6), Vote::new(VoteKind::NotForMe, "2026-11-01")),
+            (AppId(12), Vote::new(VoteKind::Later, "2026-11-01")),
+            (AppId(31), would_try()),
+        ]);
+        let corrections = Corrections {
+            played_elsewhere: BTreeSet::from([AppId(3)]),
+            hidden_games: BTreeSet::from([AppId(7)]),
+            banned_tags: banning_tag_2(),
+            ..Corrections::default()
+        };
+        let config = SignalsConfig::default();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let catalog = tagged_catalog(8);
+        let buy = |wishlist| {
+            refine_games(
+                RefineMode::Buy,
+                wishlist,
+                &signals,
+                &catalog,
+                &context,
+                &config,
+            )
+        };
+
+        assert_eq!(
+            buy(true),
+            BTreeSet::from([AppId(4), AppId(5), AppId(10), AppId(31)])
+        );
+        assert_eq!(buy(false), BTreeSet::from([AppId(4), AppId(5), AppId(31)]));
     }
 }

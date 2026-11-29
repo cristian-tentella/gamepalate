@@ -226,7 +226,6 @@ fn share_key(reviews: Reviews) -> u128 {
 mod tests {
     use super::*;
     use crate::{
-        config::SignalsConfig,
         corrections::Corrections,
         families::Families,
         game::{Discount, Price, Reviews},
@@ -451,13 +450,7 @@ mod tests {
         );
         votes.insert(AppId(3), vote(VoteKind::WouldTry, None, false));
         let families = Families::default();
-        let context = FilterContext::new(
-            &signals,
-            &families,
-            &votes,
-            &corrections,
-            &SignalsConfig::default(),
-        );
+        let context = FilterContext::new(&signals, &families, &votes, &corrections);
 
         let marks = marks(&context, NOW);
 

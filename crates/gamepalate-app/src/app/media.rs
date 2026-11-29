@@ -8,7 +8,7 @@ use gamepalate_steam::{
 
 use super::Gamepalate;
 use crate::{
-    capsules::{Capsule, capsule},
+    capsules::{Art, Capsule, capsule},
     details::GameDetails,
     images::{DecodedImage, ImageKind, LoadImageError},
     log::failed,
@@ -28,7 +28,17 @@ impl Gamepalate {
     }
 
     pub async fn capsule(&self, id: AppId) -> Result<Capsule, LoadImageError> {
-        capsule(id, &self.images, &self.capsules).await
+        capsule(id, Art::Capsule, &self.images, &self.capsules).await
+    }
+
+    /// The header of the store, reduced for a row of Refine.
+    pub async fn banner(&self, id: AppId) -> Result<Capsule, LoadImageError> {
+        capsule(id, Art::Banner, &self.images, &self.capsules).await
+    }
+
+    /// The small capsule of the store, reduced for a row of the search and Browse.
+    pub async fn small_capsule(&self, id: AppId) -> Result<Capsule, LoadImageError> {
+        capsule(id, Art::Small, &self.images, &self.capsules).await
     }
 
     pub async fn details(&self, id: AppId) -> Result<Option<GameDetails>, SteamError> {

@@ -33,8 +33,8 @@ use crate::{
     font, format,
     new_version::{NewVersions, Problem},
     screen::{
-        Discover, Library, Profile, Screen, Settings, Toasts, Votes, discover, library, profile,
-        settings, setup, votes,
+        Discover, Library, Profile, Refine, Screen, Settings, Toasts, Votes, discover, library,
+        profile, refine, settings, setup, votes,
     },
     smooth::smooth,
     style,
@@ -129,6 +129,7 @@ pub enum Start {
 pub enum Message {
     Navigate(Page),
     Discover(discover::Message),
+    Refine(refine::Message),
     Votes(votes::Message),
     Library(library::Message),
     Profile(profile::Message),
@@ -167,6 +168,7 @@ pub enum Message {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Discover,
+    Refine,
     Votes,
     Library,
     Profile,
@@ -263,6 +265,12 @@ impl App {
                 }
                 screen.cover(covered);
             }
+            Screen::Refine(screen) => {
+                if covered {
+                    screen.stop_trailer();
+                }
+                screen.cover(covered);
+            }
             Screen::Votes(screen) => {
                 if covered {
                     screen.stop_trailer();
@@ -319,6 +327,13 @@ impl App {
                 match discover {
                     Some(discover) => discover.update(message).map(Message::Discover),
                     None => Task::none(),
+                }
+            }
+            Message::Refine(message) => {
+                if let Screen::Refine(screen) = &mut self.screen {
+                    screen.update(message).map(Message::Refine)
+                } else {
+                    Task::none()
                 }
             }
             Message::Votes(message) => {
@@ -532,6 +547,7 @@ impl App {
             .map(|parked| parked.discover.place_trailers(place).map(Message::Discover));
         let screen = match &mut self.screen {
             Screen::Discover(screen) => Some(screen.place_trailers(place).map(Message::Discover)),
+            Screen::Refine(screen) => Some(screen.place_trailers(place).map(Message::Refine)),
             Screen::Votes(screen) => Some(screen.place_trailers(place).map(Message::Votes)),
             _ => None,
         };
@@ -587,6 +603,7 @@ impl App {
         let keys = !search_open && !account_open && self.game_page.is_none();
         let screen = match &self.screen {
             Screen::Discover(screen) => screen.subscription(keys).map(Message::Discover),
+            Screen::Refine(screen) => screen.subscription(keys).map(Message::Refine),
             Screen::Votes(screen) => screen.subscription(keys).map(Message::Votes),
             Screen::Library(_) => Library::subscription(keys).map(Message::Library),
             Screen::Profile(_) => Profile::subscription(keys).map(Message::Profile),
@@ -646,6 +663,7 @@ impl App {
             .push(self.gamepalate.is_some().then(|| {
                 row![
                     self.tab("Discover", Page::Discover),
+                    self.tab("Refine", Page::Refine),
                     self.tab("Votes", Page::Votes),
                     self.tab("Library", Page::Library),
                     self.tab("Profile", Page::Profile),
@@ -729,6 +747,7 @@ impl App {
                     .push(notice)
                     .into()
             }
+            Screen::Refine(screen) => screen.view(self.scale).map(Message::Refine),
             Screen::Votes(screen) => screen.view(self.scale).map(Message::Votes),
             Screen::Library(screen) => screen.view().map(Message::Library),
             Screen::Setup(screen) => screen.view().map(Message::Setup),
@@ -816,6 +835,7 @@ impl App {
     fn page(&self) -> Option<Page> {
         match &self.screen {
             Screen::Discover(_) => Some(Page::Discover),
+            Screen::Refine(_) => Some(Page::Refine),
             Screen::Votes(_) => Some(Page::Votes),
             Screen::Library(_) => Some(Page::Library),
             Screen::Profile(_) => Some(Page::Profile),
@@ -873,6 +893,11 @@ impl App {
                 };
                 self.show(Screen::Discover(discover));
                 task.map(Message::Discover)
+            }
+            Page::Refine => {
+                let (refine, task) = Refine::new(&gamepalate);
+                self.show(Screen::Refine(Box::new(refine)));
+                task.map(Message::Refine)
             }
             Page::Votes => {
                 let (votes, task) = Votes::new(&gamepalate);
@@ -976,12 +1001,14 @@ impl App {
         }
     }
 
-    /// The lists of Votes, Library and Profile are made when they open: after a change they open
-    /// again. Discover keeps its queue.
+    /// The lists of Refine, Votes, Library and Profile are made when they open: after a change
+    /// they open again. Discover keeps its queue.
     fn close_game_page(&mut self, changed: bool) -> Task<Message> {
         self.game_page = None;
         match self.page() {
-            Some(page @ (Page::Votes | Page::Library | Page::Profile)) if changed => {
+            Some(page @ (Page::Refine | Page::Votes | Page::Library | Page::Profile))
+                if changed =>
+            {
                 self.open(page)
             }
             _ => Task::none(),
@@ -1042,6 +1069,7 @@ fn under_name(page: Option<Page>, from_browse: bool) -> &'static str {
 fn page_name(page: Option<Page>) -> &'static str {
     match page {
         Some(Page::Discover) | None => "Discover",
+        Some(Page::Refine) => "Refine",
         Some(Page::Votes) => "Votes",
         Some(Page::Library) => "Library",
         Some(Page::Profile) => "Profile",
@@ -1060,9 +1088,10 @@ fn page_key(event: keyboard::Event) -> Option<Message> {
     match key.as_ref() {
         Key::Character("k" | "K") => Some(Message::Search(search::Message::Toggle)),
         Key::Character("1") => Some(Message::Navigate(Page::Discover)),
-        Key::Character("2") => Some(Message::Navigate(Page::Votes)),
-        Key::Character("3") => Some(Message::Navigate(Page::Library)),
-        Key::Character("4") => Some(Message::Navigate(Page::Profile)),
+        Key::Character("2") => Some(Message::Navigate(Page::Refine)),
+        Key::Character("3") => Some(Message::Navigate(Page::Votes)),
+        Key::Character("4") => Some(Message::Navigate(Page::Library)),
+        Key::Character("5") => Some(Message::Navigate(Page::Profile)),
         _ => None,
     }
 }
@@ -1264,17 +1293,19 @@ mod tests {
         };
 
         assert_eq!(page("1", keyboard::Modifiers::CTRL), Some(Page::Discover));
-        assert_eq!(page("2", keyboard::Modifiers::CTRL), Some(Page::Votes));
-        assert_eq!(page("3", keyboard::Modifiers::CTRL), Some(Page::Library));
-        assert_eq!(page("4", keyboard::Modifiers::CTRL), Some(Page::Profile));
+        assert_eq!(page("2", keyboard::Modifiers::CTRL), Some(Page::Refine));
+        assert_eq!(page("3", keyboard::Modifiers::CTRL), Some(Page::Votes));
+        assert_eq!(page("4", keyboard::Modifiers::CTRL), Some(Page::Library));
+        assert_eq!(page("5", keyboard::Modifiers::CTRL), Some(Page::Profile));
         assert_eq!(page("3", keyboard::Modifiers::empty()), None);
-        assert_eq!(page("5", keyboard::Modifiers::CTRL), None);
+        assert_eq!(page("6", keyboard::Modifiers::CTRL), None);
     }
 
     #[test]
     fn the_sheet_of_a_game_names_the_page_it_goes_back_to() {
         assert_eq!(page_name(Some(Page::Library)), "Library");
         assert_eq!(page_name(Some(Page::Votes)), "Votes");
+        assert_eq!(page_name(Some(Page::Refine)), "Refine");
         assert_eq!(page_name(None), "Discover");
     }
 

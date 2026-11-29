@@ -40,7 +40,7 @@ const VOTE_WIDTH: f32 = 172.0;
 const VOTE_SPACING: f32 = 8.0;
 const BACKLOG_WIDTH: f32 = 160.0;
 const COMPACT_BACKLOG_WIDTH: f32 = 140.0;
-const GROUP_SPACING: f32 = 12.0;
+pub const GROUP_SPACING: f32 = 12.0;
 /// What Save takes in the row of the votes: its square and the space before it.
 pub const SAVE_SPACE: f32 = VOTE_HEIGHT + GROUP_SPACING;
 pub const LINKS_WIDTH: f32 = 340.0;
@@ -447,56 +447,79 @@ pub fn vote_buttons<'a, Message: 'a>(
         .align_y(Center)
 }
 
-/// Play and Show in library, the two buttons that take the place of the votes in the Backlog.
-/// Both have the same width, which a narrow window makes smaller.
+/// Play, Show in library and Hide, the buttons that take the place of the votes in Play.
+/// All have the same width, which a narrow window makes smaller.
 pub fn backlog_buttons<'a, Message: Clone + 'a>(
     compact: bool,
     play: Option<Message>,
     show: Option<Message>,
+    hide: Option<Message>,
 ) -> Row<'a, Message> {
+    row![
+        action_button(compact, "Play", format::PLAY_TIP, style::primary, play),
+        action_button(
+            compact,
+            "Show in library",
+            format::SHOW_IN_LIBRARY_TIP,
+            style::outlined,
+            show
+        ),
+        action_button(compact, "Hide", format::HIDE_TIP, style::outlined, hide),
+    ]
+    .spacing(VOTE_SPACING)
+    .align_y(Center)
+}
+
+/// What Open in Steam takes in the row of the votes: its button and the space after it.
+pub const OPEN_IN_STEAM_SPACE: f32 = COMPACT_BACKLOG_WIDTH + GROUP_SPACING;
+
+/// Open in Steam, as wide as the compact buttons of Play, before the votes.
+pub fn open_in_steam_button<'a, Message: Clone + 'a>(
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    action_button(
+        true,
+        "Open in Steam",
+        format::OPEN_IN_STEAM_TIP,
+        style::primary,
+        on_press,
+    )
+}
+
+fn action_button<'a, Message: Clone + 'a>(
+    compact: bool,
+    label: &'a str,
+    tip: &'a str,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
     let (size, width) = if compact {
         (COMPACT_VOTE_SIZE, COMPACT_BACKLOG_WIDTH)
     } else {
         (font::VOTE_SIZE, BACKLOG_WIDTH)
     };
-    let action = |label: &'a str,
-                  tip: &'a str,
-                  style: fn(&iced::Theme, button::Status) -> button::Style,
-                  on_press: Option<Message>| {
-        let label = text(label)
-            .size(size)
-            .font(font::SEMIBOLD)
-            .wrapping(text::Wrapping::None)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Center)
-            .align_y(Center);
+    let label = text(label)
+        .size(size)
+        .font(font::SEMIBOLD)
+        .wrapping(text::Wrapping::None)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Center)
+        .align_y(Center);
 
-        tooltip(
-            button(label)
-                .width(width)
-                .height(VOTE_HEIGHT)
-                .padding(0)
-                .style(style)
-                .on_press_maybe(on_press),
-            container(text(tip).size(font::NOTE_SIZE))
-                .padding([6, 10])
-                .style(style::popup),
-            tooltip::Position::Top,
-        )
-    };
-
-    row![
-        action("Play", format::PLAY_TIP, style::primary, play),
-        action(
-            "Show in library",
-            format::SHOW_IN_LIBRARY_TIP,
-            style::secondary,
-            show
-        ),
-    ]
-    .spacing(VOTE_SPACING)
-    .align_y(Center)
+    tooltip(
+        button(label)
+            .width(width)
+            .height(VOTE_HEIGHT)
+            .padding(0)
+            .style(style)
+            .on_press_maybe(on_press),
+        container(text(tip).size(font::NOTE_SIZE))
+            .padding([6, 10])
+            .style(style::popup),
+        tooltip::Position::Top,
+    )
+    .into()
 }
 
 pub fn vote_width(available: f32, beside: f32) -> Length {
@@ -541,14 +564,16 @@ pub struct Body<'a, Message> {
     pub figures: Element<'a, Message>,
     /// The screenshots, at the width and height given.
     pub gallery: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
+    /// What goes under the screenshots, as wide as them: the description.
+    pub below: Vec<Element<'a, Message>>,
     /// The header image, at the width and height given.
     pub header: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
     /// What goes under the header image: the description, the facts.
     pub side: Vec<Element<'a, Message>>,
 }
 
-/// One game in `size`: the heading and the figures on top, then the screenshots with a column
-/// beside them, or above it when the room is narrow. The screenshots shrink until they fit the
+/// One game in `size`: the heading and the figures on top, then the screenshots with what goes
+/// under them and a column beside them, or above it when the room is narrow. The screenshots shrink until they fit the
 /// height.
 pub fn body<'a, Message: 'a>(
     parts: Body<'a, Message>,
@@ -561,7 +586,10 @@ pub fn body<'a, Message: 'a>(
         .extend(parts.side)
         .spacing(SIDE_SPACING)
         .width(side_width);
-    let gallery = (parts.gallery)(shot_width, shot_width * 9.0 / 16.0);
+    let gallery = column![(parts.gallery)(shot_width, shot_width * 9.0 / 16.0)]
+        .extend(parts.below)
+        .spacing(BODY_SPACING)
+        .width(shot_width);
     let top = row![container(parts.heading).width(Fill), parts.figures].spacing(BODY_GAP);
 
     let content: Element<'a, Message> = if beside {

@@ -1,12 +1,10 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
 };
 
 use gamepalate_core::{
-    best_match::best_matches,
     catalog::Catalog,
     filters::{FilterContext, FilterOptions, chosen_filters, first_failed, owned_games},
     game::{Price, Reviews},
@@ -190,22 +188,28 @@ fn votes_passing(
     options: &FilterOptions,
     now: Timestamp,
 ) -> Result<BTreeSet<AppId>, RecommendError> {
+    games_passing(inputs, inputs.votes.keys().copied(), options, now)
+}
+
+/// The games among `games` that the chosen filters leave in, as [`votes_passing`] does.
+pub(super) fn games_passing(
+    inputs: &SearchInputs,
+    games: impl Iterator<Item = AppId>,
+    options: &FilterOptions,
+    now: Timestamp,
+) -> Result<BTreeSet<AppId>, RecommendError> {
     let filters =
         chosen_filters(options, inputs.catalog).map_err(|error| RecommendError(error.into()))?;
     if filters.is_empty() {
-        return Ok(inputs.votes.keys().copied().collect());
+        return Ok(games.collect());
     }
     let context = FilterContext::new(
         inputs.signals,
         inputs.families,
         inputs.votes,
         inputs.corrections,
-        &inputs.config.signals,
     );
-    Ok(inputs
-        .votes
-        .keys()
-        .copied()
+    Ok(games
         .filter(|&id| {
             inputs
                 .catalog
@@ -332,31 +336,6 @@ impl Gamepalate {
         })
         .inspect_err(failed("could not filter the votes"))
     }
-
-    /// Kept until the revision changes: reopening Votes does not compute them again.
-    pub fn best_matches(&self) -> HashMap<AppId, f64> {
-        self.with_inputs(|inputs| {
-            // Read with the inputs locked: a change takes their lock before its revision goes up
-            let revision = self.revision();
-            kept(&self.best_matches, revision, || best_matches(inputs))
-        })
-    }
-}
-
-fn kept(
-    cache: &Mutex<Option<(u64, HashMap<AppId, f64>)>>,
-    revision: u64,
-    compute: impl FnOnce() -> HashMap<AppId, f64>,
-) -> HashMap<AppId, f64> {
-    let lock = || cache.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((kept_revision, matches)) = &*lock()
-        && *kept_revision == revision
-    {
-        return matches.clone();
-    }
-    let matches = compute();
-    *lock() = Some((revision, matches.clone()));
-    matches
 }
 
 #[cfg(test)]
@@ -406,40 +385,6 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains(
             "620 = { vote = \"would_try\", date = \"2026-10-30\", at = 1762500000000, bet = true } # Portal 2"
         ));
-    }
-
-    fn matches(score: f64) -> HashMap<AppId, f64> {
-        HashMap::from([(AppId(620), score)])
-    }
-
-    #[test]
-    fn the_best_matches_are_kept_while_the_revision_stays() {
-        let cache = Mutex::new(None);
-        let mut computed = 0;
-
-        let first = kept(&cache, 0, || {
-            computed += 1;
-            matches(1.0)
-        });
-        let second = kept(&cache, 0, || {
-            computed += 1;
-            matches(2.0)
-        });
-
-        assert_eq!(computed, 1);
-        assert_eq!(first, matches(1.0));
-        assert_eq!(second, matches(1.0));
-    }
-
-    #[test]
-    fn the_best_matches_are_computed_again_after_a_vote() {
-        let cache = Mutex::new(None);
-        kept(&cache, 0, || matches(1.0));
-
-        let after_vote = kept(&cache, 1, || matches(2.0));
-
-        assert_eq!(after_vote, matches(2.0));
-        assert_eq!(kept(&cache, 1, || matches(3.0)), matches(2.0));
     }
 
     const NOW: i64 = 1_794_835_200_000;
@@ -1069,6 +1014,43 @@ mod tests {
         let ids = passing(&votes, &catalog, &options).unwrap();
 
         assert_eq!(ids, BTreeSet::from([AppId(1)]));
+    }
+
+    #[test]
+    fn the_games_given_pass_the_filters_even_unvoted() {
+        let catalog = catalog(vec![game(1, 1000, None), game(2, 3000, None)]);
+        let signals = owned_signals();
+        let corrections = Corrections::default();
+        let families = Families::default();
+        let off_catalog = OffCatalogGames::new();
+        let config = Config::default();
+        let votes = Votes::new();
+        let inputs = SearchInputs {
+            catalog: &catalog,
+            game_vectors: &[],
+            signals: &signals,
+            votes: &votes,
+            corrections: &corrections,
+            families: &families,
+            off_catalog: &off_catalog,
+            config: &config,
+        };
+        let options = FilterOptions {
+            max_price_cents: Some(2000),
+            ..FilterOptions::default()
+        };
+        let games = [AppId(1), AppId(2), AppId(99)];
+
+        let all = games_passing(
+            &inputs,
+            games.into_iter(),
+            &FilterOptions::default(),
+            Timestamp(20),
+        );
+        let cheap = games_passing(&inputs, games.into_iter(), &options, Timestamp(20));
+
+        assert_eq!(all.unwrap(), BTreeSet::from(games));
+        assert_eq!(cheap.unwrap(), BTreeSet::from([AppId(1)]));
     }
 
     #[test]

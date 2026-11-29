@@ -668,7 +668,7 @@ impl Search {
         Task::batch(started.into_iter().map(|id| {
             let gamepalate = Arc::clone(gamepalate);
             Task::perform(
-                async move { gamepalate.capsule(id).await.ok().map(handle) },
+                async move { gamepalate.small_capsule(id).await.ok().map(handle) },
                 move |handle| Message::CapsuleLoaded(id, handle),
             )
         }))
