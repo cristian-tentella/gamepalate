@@ -6,9 +6,9 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, BuyOrder, BuySettings, Currency, DiscoverMode, FilterOptions, Gamepalate, PlayOrder,
-    PlaySettings, Price, RefineGame, RefineMode, RefineSettings, RefineShow, Reviews,
-    SearchOptions, TrailerPlace, Vote, VoteKind,
+    AppId, BuyOrder, BuySettings, Currency, FilterOptions, Gamepalate, PlayOrder, PlaySettings,
+    Price, RefineGame, RefineMode, RefineSettings, RefineShow, Reviews, SearchOptions,
+    TrailerPlace, Vote, VoteKind,
 };
 use iced::{
     Center, ContentFit, Element, Event, Fill, Size, Subscription, Task, event,
@@ -364,10 +364,7 @@ impl Refine {
     pub fn view(&self, scale: f32) -> Element<'_, Message> {
         let panel = self.panel_open.then(|| {
             (
-                self.side()
-                    .panel
-                    .view(DiscoverMode::New)
-                    .map(Message::Filters),
+                self.side().panel.view().map(Message::Filters),
                 Message::CloseFilters,
             )
         });

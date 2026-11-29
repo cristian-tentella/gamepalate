@@ -40,7 +40,6 @@ fn candidates(inputs: &SearchInputs, mode: RefineMode, wishlist: bool) -> BTreeS
         inputs.families,
         inputs.votes,
         inputs.corrections,
-        &inputs.config.signals,
     );
     refine_games(
         mode,

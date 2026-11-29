@@ -11,7 +11,7 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Blame, DiscoverMode, FilterOptions, Gamepalate, ListId, RecommendError, Recommendation,
+    AppId, Blame, FilterOptions, Gamepalate, ListId, RecommendError, Recommendation,
     RecommendedGame, SaveChange, SearchOptions, TrailerPlace, VoteKind,
 };
 use iced::{
@@ -19,7 +19,7 @@ use iced::{
     keyboard::{self, Key, key::Named},
     mouse, padding,
     widget::{
-        Column, button, column, container, mouse_area, opaque, pick_list, responsive, row, rule,
+        Column, button, column, container, mouse_area, opaque, pick_list, responsive, row,
         scrollable, space, stack, text, tooltip,
     },
 };
@@ -63,8 +63,6 @@ const FILTERS_HEIGHT: f32 = 34.0;
 const BAR_SPACING: f32 = 12.0;
 const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
-const MODE_SEGMENT_HEIGHT: f32 = 26.0;
-const MODE_SEGMENT_WIDTH: f32 = 64.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
 const HINT_WIDTH: f32 = 200.0;
@@ -86,7 +84,6 @@ pub struct Discover {
     searches: u64,
     updating: bool,
     empty_because: Option<Blame>,
-    backlog_ranked: usize,
     votes_this_session: usize,
     votes_last_day: usize,
     bet_every: usize,
@@ -99,7 +96,6 @@ pub struct Discover {
     timers_started: u64,
     showcase: Showcase,
     state: State,
-    before: Option<Before>,
 }
 
 struct Flash {
@@ -111,7 +107,6 @@ struct Flash {
 pub enum Message {
     Recommended(u64, Result<Recommendation, RecommendError>),
     MoreRecommended(u64, Result<Recommendation, RecommendError>),
-    Mode(DiscoverMode),
     Source(Source),
     Sort(Sort),
     Filters(filters::Message),
@@ -123,8 +118,6 @@ pub enum Message {
     Previous,
     Later,
     LaterSaved(Result<(), String>),
-    Play,
-    ShowInLibrary,
     Vote(Pick),
     VoteSaved(Result<(), String>),
     Played,
@@ -147,30 +140,6 @@ enum State {
     Loading,
     Ready(Queue),
     Failed(String),
-}
-
-/// The games of the mode left behind while the other mode loads, so a search that fails or an
-/// undo can bring them back.
-struct Before {
-    mode: DiscoverMode,
-    queue: Queue,
-}
-
-fn park(state: &mut State, before: &mut Option<Before>, mode: DiscoverMode) {
-    if let State::Ready(queue) = std::mem::replace(state, State::Loading) {
-        *before = Some(Before { mode, queue });
-    }
-}
-
-/// Whether there are games of `mode` to show again, bringing back the ones parked.
-fn restore(state: &mut State, before: Option<Before>, mode: DiscoverMode) -> bool {
-    match before {
-        Some(before) if before.mode == mode && !matches!(state, State::Ready(_)) => {
-            *state = State::Ready(before.queue);
-            true
-        }
-        _ => matches!(state, State::Ready(_)),
-    }
 }
 
 impl Discover {
@@ -205,7 +174,6 @@ impl Discover {
             searches: 0,
             updating: changed,
             empty_because: None,
-            backlog_ranked: gamepalate.backlog_ranked(),
             votes_this_session: 0,
             votes_last_day: gamepalate.votes_in_last_day(),
             bet_every: gamepalate.bet_every(),
@@ -217,7 +185,6 @@ impl Discover {
             timers_started: 0,
             showcase: Showcase::new(gamepalate),
             state: State::Loading,
-            before: None,
         };
         let task = discover.recommend();
 
@@ -227,7 +194,6 @@ impl Discover {
     pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) {
         self.gamepalate = Arc::clone(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
-        self.backlog_ranked = gamepalate.backlog_ranked();
     }
 
     /// Votes, corrections or families changed on another page: the games start again from the
@@ -244,7 +210,6 @@ impl Discover {
         }
         self.sources = filters::sources(families);
         self.votes_last_day = self.gamepalate.votes_in_last_day();
-        self.backlog_ranked = self.gamepalate.backlog_ranked();
         self.recommend()
     }
 
@@ -253,9 +218,6 @@ impl Discover {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let Some(message) = in_mode(self.options.mode, message) else {
-            return Task::none();
-        };
         if self.showcase.is_open() {
             if matches!(message, Message::CloseFilters) {
                 return self.update(Message::Showcase(showcase::Message::Close));
@@ -290,7 +252,6 @@ impl Discover {
                     Task::none()
                 };
                 self.empty_because = recommendation.empty_because;
-                self.before = None;
                 let mut queue = Queue::new(recommendation.games, recommendation.continuation);
                 let load = queue.wants_next();
                 self.state = State::Ready(queue);
@@ -298,11 +259,8 @@ impl Discover {
             }
             Message::Recommended(_, Err(error)) => {
                 let updating = std::mem::take(&mut self.updating);
-                let before = self.before.take();
-                let previous = self
-                    .undo
-                    .take()
-                    .filter(|previous| updating && restore(&mut self.state, before, previous.mode));
+                let shown = matches!(self.state, State::Ready(_));
+                let previous = self.undo.take().filter(|_| updating && shown);
                 let Some(previous) = previous else {
                     self.state = State::Failed(error.to_string());
                     return Task::none();
@@ -360,16 +318,6 @@ impl Discover {
             }
             Message::LaterSaved(Ok(())) => {}
             Message::LaterSaved(Err(error)) => return self.show_toast(error),
-            Message::Play => {
-                if let Some(game) = self.current() {
-                    super::open(format::play_url(game.id));
-                }
-            }
-            Message::ShowInLibrary => {
-                if let Some(game) = self.current() {
-                    super::open(format::library_url(game.id));
-                }
-            }
             Message::Vote(pick) => {
                 if let (Some(game), Some(kind)) = (self.current(), pick.ballot()) {
                     let text = format::voted(&game.name, pick);
@@ -502,24 +450,10 @@ impl Discover {
                 }
             }
             Message::OpenSimilar(_) => {}
-            Message::Mode(mode) => {
-                let options = SearchOptions {
-                    mode,
-                    ..self.options.clone()
-                };
-                if options != self.options {
-                    self.panel_open = false;
-                    self.panel.show(&options);
-                }
-                return self.search_if_changed(options);
-            }
             Message::Source(source) => {
                 let options = filters::with_source(&self.options, source);
                 return self.search_if_changed(options);
             }
-            // The Backlog has no price to order by, and the order of New is not lost
-            Message::Sort(Sort(sort))
-                if self.options.mode == DiscoverMode::Backlog && sort.in_backlog() != sort => {}
             Message::Sort(Sort(sort)) => {
                 let options = SearchOptions {
                     sort,
@@ -535,10 +469,7 @@ impl Discover {
             }
             Message::CloseFilters => self.panel_open = false,
             Message::ResetFilters => {
-                let defaults = discover_options(SearchOptions {
-                    mode: self.options.mode,
-                    ..SearchOptions::default()
-                });
+                let defaults = discover_options(SearchOptions::default());
                 if defaults != self.options {
                     self.panel.show(&defaults);
                     return self.search(defaults);
@@ -682,21 +613,17 @@ impl Discover {
         .spacing(BAR_SPACING - FILTERS_PADDING)
         .align_y(Center)
         .width(Fill);
-        let line = row![self.mode_switch(), from, tail]
-            .push((self.options.mode == DiscoverMode::New).then(|| {
-                tooltip(
-                    text(format::votes_this_session(self.votes_this_session))
-                        .size(font::NOTE_SIZE)
-                        .style(style::muted)
-                        .wrapping(text::Wrapping::None),
-                    container(
-                        text(format::votes_last_day(self.votes_last_day)).size(font::NOTE_SIZE),
-                    )
+        let line = row![from, tail]
+            .push(tooltip(
+                text(format::votes_this_session(self.votes_this_session))
+                    .size(font::NOTE_SIZE)
+                    .style(style::muted)
+                    .wrapping(text::Wrapping::None),
+                container(text(format::votes_last_day(self.votes_last_day)).size(font::NOTE_SIZE))
                     .padding([6, 10])
                     .style(style::popup),
-                    tooltip::Position::Bottom,
-                )
-            }))
+                tooltip::Position::Bottom,
+            ))
             .spacing(BAR_SPACING)
             .align_y(Center);
         let filters = container(line)
@@ -705,11 +632,9 @@ impl Discover {
             .height(FILTERS_HEIGHT)
             .align_y(Center);
         let popup = self.panel_open.then(|| {
-            let panel = container(
-                scrollable(self.panel.view(self.options.mode).map(Message::Filters)).spacing(8),
-            )
-            .padding(20)
-            .style(style::popup);
+            let panel = container(scrollable(self.panel.view().map(Message::Filters)).spacing(8))
+                .padding(20)
+                .style(style::popup);
             stack![
                 opaque(
                     mouse_area(space().width(Fill).height(Fill)).on_press(Message::CloseFilters)
@@ -745,52 +670,13 @@ impl Discover {
         column![filters, style::separator(), below].into()
     }
 
-    fn mode_switch(&self) -> Element<'_, Message> {
-        let mode = self.options.mode;
-        let segments = [
-            (DiscoverMode::New, "New"),
-            (DiscoverMode::Backlog, "Backlog"),
-        ]
-        .into_iter()
-        .enumerate()
-        .fold(row![], |segments, (index, (choice, label))| {
-            let place = if index == 0 {
-                style::Segment::First
-            } else {
-                style::Segment::Last
-            };
-            let segment = button(
-                text(label)
-                    .size(font::NOTE_SIZE)
-                    .width(Fill)
-                    .height(Fill)
-                    .align_x(Center)
-                    .align_y(Center),
-            )
-            .width(MODE_SEGMENT_WIDTH)
-            .height(Fill)
-            .padding([0, 4])
-            .style(style::segment(mode == choice, place))
-            .on_press(Message::Mode(choice));
-            let seam = (index > 0).then(|| rule::vertical(1).style(style::vote_seam));
-            segments.push(seam).push(segment)
-        });
-
-        container(segments.height(Fill))
-            .height(MODE_SEGMENT_HEIGHT)
-            .padding(1)
-            .style(style::vote_group)
-            .into()
-    }
-
     fn vote_row(&self, width: f32, layout: Layout) -> Element<'_, Message> {
         let compact = width < COMPACT_WIDTH;
         let available = match layout {
             Layout::Beside(shot_width) => shot_width,
             Layout::Stacked(_) => width - game::LINKS_WIDTH,
         };
-        let backlog = self.options.mode == DiscoverMode::Backlog;
-        let save_space = if backlog { 0.0 } else { game::SAVE_SPACE };
+        let save_space = game::SAVE_SPACE;
         let vote_width = game::vote_width(
             available,
             save_space + if compact { 0.0 } else { HINT_WIDTH },
@@ -812,41 +698,33 @@ impl Discover {
             self.gamepalate.would_try_hours(),
             self.gamepalate.elsewhere_hours(),
         );
-        let votes = if backlog {
-            game::backlog_buttons(
-                compact,
-                game.is_some().then_some(Message::Play),
-                game.is_some().then_some(Message::ShowInLibrary),
-            )
-        } else {
-            game::vote_buttons(
-                |key, pick| {
-                    let message = match pick {
-                        Pick::Played => Message::Played,
-                        pick => Message::Vote(pick),
-                    };
-                    game::vote_button(
-                        key,
-                        pick,
-                        game::tip(pick, would_try_hours, elsewhere_hours),
-                        compact,
-                        vote_width,
-                        game.is_some().then_some(message),
-                        flashed == Some(pick),
-                    )
-                },
-                true,
-                Some({
-                    let lists = game.and_then(|game| self.saved.get(&game.id));
-                    self.save_menu.save(
-                        lists.is_some(),
-                        lists.unwrap_or(&NO_LISTS),
-                        game.is_some().then_some(Message::Save),
-                        Message::SaveMenu,
-                    )
-                }),
-            )
-        }
+        let votes = game::vote_buttons(
+            |key, pick| {
+                let message = match pick {
+                    Pick::Played => Message::Played,
+                    pick => Message::Vote(pick),
+                };
+                game::vote_button(
+                    key,
+                    pick,
+                    game::tip(pick, would_try_hours, elsewhere_hours),
+                    compact,
+                    vote_width,
+                    game.is_some().then_some(message),
+                    flashed == Some(pick),
+                )
+            },
+            true,
+            Some({
+                let lists = game.and_then(|game| self.saved.get(&game.id));
+                self.save_menu.save(
+                    lists.is_some(),
+                    lists.unwrap_or(&NO_LISTS),
+                    game.is_some().then_some(Message::Save),
+                    Message::SaveMenu,
+                )
+            }),
+        )
         .push(hints);
         let links = game::links(|link| game.is_some().then_some(Message::Open(link)));
         let (votes, spacing) = match layout {
@@ -924,13 +802,8 @@ impl Discover {
     }
 
     fn search(&mut self, options: SearchOptions) -> Task<Message> {
-        let leaving = self.options.mode;
-        let mode_changes = options.mode != leaving;
         self.undo = Some(std::mem::replace(&mut self.options, options));
         self.updating = true;
-        if mode_changes {
-            park(&mut self.state, &mut self.before, leaving);
-        }
         self.recommend()
     }
 
@@ -1181,11 +1054,7 @@ impl Discover {
             .spacing(8);
 
         column![
-            text(format::empty_because(
-                self.empty_because.as_ref(),
-                self.options.mode == DiscoverMode::Backlog && self.backlog_ranked == 0,
-            ))
-            .style(style::muted),
+            text(format::empty_because(self.empty_because.as_ref())).style(style::muted),
             buttons,
         ]
         .spacing(12)
@@ -1441,20 +1310,10 @@ fn after(duration: Duration, message: Message) -> Task<Message> {
     Task::perform(tokio::time::sleep(duration), move |_| message)
 }
 
-/// The Backlog has no verdicts: the number keys do nothing, and Space is still a Later.
-fn in_mode(mode: DiscoverMode, message: Message) -> Option<Message> {
-    match message {
-        Message::Vote(_) | Message::Played | Message::Save if mode == DiscoverMode::Backlog => None,
-        message => Some(message),
-    }
-}
-
 fn stopped_by_popup(message: &Message) -> bool {
     matches!(
         message,
         Message::Later
-            | Message::Play
-            | Message::ShowInLibrary
             | Message::Previous
             | Message::Vote(_)
             | Message::Played
@@ -1476,8 +1335,6 @@ fn acts_on_the_game(message: &Message) -> bool {
     matches!(
         message,
         Message::Later
-            | Message::Play
-            | Message::ShowInLibrary
             | Message::Previous
             | Message::Vote(_)
             | Message::Played
@@ -1562,7 +1419,6 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::Continuation;
     use iced::keyboard::{Location, Modifiers, key};
 
     use super::*;
@@ -1858,48 +1714,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mode_starts_empty_and_a_failed_search_brings_the_old_games_back() {
-        let mut state = State::Ready(Queue::new(Vec::new(), Continuation::default()));
-        let mut before = None;
-
-        park(&mut state, &mut before, DiscoverMode::New);
-
-        assert!(matches!(state, State::Loading));
-        assert!(before.as_ref().is_some_and(|b| b.mode == DiscoverMode::New));
-        assert!(restore(&mut state, before, DiscoverMode::New));
-        assert!(matches!(state, State::Ready(_)));
-    }
-
-    #[test]
-    fn games_of_another_mode_are_not_brought_back() {
-        let mut state = State::Ready(Queue::new(Vec::new(), Continuation::default()));
-        let mut before = None;
-        park(&mut state, &mut before, DiscoverMode::New);
-
-        assert!(!restore(&mut state, before, DiscoverMode::Backlog));
-        assert!(matches!(state, State::Loading));
-    }
-
-    #[test]
-    fn a_second_switch_while_loading_keeps_the_first_games() {
-        let mut state = State::Ready(Queue::new(Vec::new(), Continuation::default()));
-        let mut before = None;
-        park(&mut state, &mut before, DiscoverMode::New);
-
-        park(&mut state, &mut before, DiscoverMode::Backlog);
-
-        assert!(before.as_ref().is_some_and(|b| b.mode == DiscoverMode::New));
-    }
-
-    #[test]
-    fn a_search_without_a_mode_change_keeps_what_is_shown() {
-        let mut state = State::Ready(Queue::new(Vec::new(), Continuation::default()));
-
-        assert!(restore(&mut state, None, DiscoverMode::New));
-        assert!(matches!(state, State::Ready(_)));
-    }
-
-    #[test]
     fn a_vote_or_a_skip_stops_the_trailer() {
         assert!(stops_the_trailer(&Message::Later));
         assert!(stops_the_trailer(&Message::Vote(Pick::Played)));
@@ -1936,45 +1750,10 @@ mod tests {
     }
 
     #[test]
-    fn the_backlog_has_no_votes() {
-        for message in [
-            Message::Vote(Pick::Vote(VoteKind::WouldTry)),
-            Message::Vote(Pick::Vote(VoteKind::NotForMe)),
-            Message::Played,
-            Message::Save,
-        ] {
-            assert!(in_mode(DiscoverMode::Backlog, message.clone()).is_none());
-            assert!(in_mode(DiscoverMode::New, message).is_some());
-        }
-    }
+    fn space_is_a_later() {
+        let space = key_message(pressed(Key::Named(Named::Space)));
 
-    #[test]
-    fn space_is_a_later_in_both_modes() {
-        let space = || key_message(pressed(Key::Named(Named::Space))).unwrap();
-
-        for mode in [DiscoverMode::Backlog, DiscoverMode::New] {
-            assert!(matches!(in_mode(mode, space()), Some(Message::Later)));
-        }
-    }
-
-    #[test]
-    fn the_backlog_keeps_the_other_keys() {
-        for message in [
-            Message::Previous,
-            Message::Play,
-            Message::ShowInLibrary,
-            Message::Open(Link::Steam),
-        ] {
-            assert!(in_mode(DiscoverMode::Backlog, message).is_some());
-        }
-    }
-
-    #[test]
-    fn the_open_filters_and_popups_stop_play_and_show() {
-        for message in [Message::Play, Message::ShowInLibrary] {
-            assert!(acts_on_the_game(&message));
-            assert!(stopped_by_popup(&message));
-        }
+        assert!(matches!(space, Some(Message::Later)));
     }
 
     #[test]

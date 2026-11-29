@@ -447,7 +447,7 @@ pub fn vote_buttons<'a, Message: 'a>(
         .align_y(Center)
 }
 
-/// Play and Show in library, the two buttons that take the place of the votes in the Backlog.
+/// Play and Show in library, the two buttons that take the place of the votes in Play.
 /// Both have the same width, which a narrow window makes smaller.
 pub fn backlog_buttons<'a, Message: Clone + 'a>(
     compact: bool,
@@ -471,7 +471,7 @@ pub fn backlog_buttons<'a, Message: Clone + 'a>(
 /// What Open in Steam takes in the row of the votes: its button and the space after it.
 pub const OPEN_IN_STEAM_SPACE: f32 = COMPACT_BACKLOG_WIDTH + GROUP_SPACING;
 
-/// Open in Steam, as wide as the buttons of the backlog, before the votes.
+/// Open in Steam, as wide as the compact buttons of Play, before the votes.
 pub fn open_in_steam_button<'a, Message: Clone + 'a>(
     on_press: Option<Message>,
 ) -> Element<'a, Message> {

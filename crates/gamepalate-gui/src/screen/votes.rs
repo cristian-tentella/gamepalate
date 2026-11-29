@@ -6,8 +6,8 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Currency, DiscoverMode, FilterOptions, Gamepalate, ListId, Lists, Price, SaveChange,
-    SearchOptions, TrailerPlace, Vote, VoteKind, VotedGame, VotesOrder, VotesSettings, VotesShow,
+    AppId, Currency, FilterOptions, Gamepalate, ListId, Lists, Price, SaveChange, SearchOptions,
+    TrailerPlace, Vote, VoteKind, VotedGame, VotesOrder, VotesSettings, VotesShow,
 };
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
@@ -481,7 +481,7 @@ impl Votes {
     pub fn view(&self, scale: f32) -> Element<'_, Message> {
         let panel = self.panel_open.then(|| {
             (
-                self.panel.view(DiscoverMode::New).map(Message::Filters),
+                self.panel.view().map(Message::Filters),
                 Message::CloseFilters,
             )
         });

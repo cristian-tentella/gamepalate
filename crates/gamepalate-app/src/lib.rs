@@ -47,7 +47,7 @@ pub use gamepalate_core::{
     currency::{Currency, parse_price},
     effective_hours::HoursSource,
     explanation::KnownFrom,
-    filters::{Blame, DiscoverMode, FilterOptions, RefineMode},
+    filters::{Blame, FilterOptions, RefineMode},
     game::{Discount, Price, Reviews},
     ids::{AppId, SteamId, TagId},
     lists::{ListId, Lists},

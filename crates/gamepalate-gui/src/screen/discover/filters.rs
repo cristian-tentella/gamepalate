@@ -1,6 +1,6 @@
 use std::fmt;
 
-use gamepalate_app::{DiscoverMode, FilterOptions, SearchOptions, SortBy, parse_price};
+use gamepalate_app::{FilterOptions, SearchOptions, SortBy, parse_price};
 use iced::{
     Center, Element, Fill, Theme, padding,
     widget::{
@@ -51,7 +51,6 @@ impl fmt::Display for Sort {
     }
 }
 
-// The orders of the Backlog come first
 pub const SORTS: [Sort; 4] = [
     Sort(SortBy::Relevance),
     Sort(SortBy::Positive),
@@ -59,14 +58,9 @@ pub const SORTS: [Sort; 4] = [
     Sort(SortBy::Price),
 ];
 
-/// The orders the menu offers, and the one it shows. A game you own has no price to order by, so
-/// the Backlog offers the relevance and the positive reviews; the order chosen for New stays in
-/// the options until the Backlog picks another.
+/// The orders the menu offers, and the one it shows.
 pub fn sorts(options: &SearchOptions) -> (&'static [Sort], Sort) {
-    match options.mode {
-        DiscoverMode::New => (&SORTS, Sort(options.sort)),
-        DiscoverMode::Backlog => (&SORTS[..2], Sort(options.sort.in_backlog())),
-    }
+    (&SORTS, Sort(options.sort))
 }
 
 pub fn sources(families: Vec<String>) -> Vec<Source> {
@@ -114,25 +108,6 @@ pub enum Field {
     MinReviews,
     MaxReviews,
     MinPositive,
-}
-
-impl Field {
-    /// Whether the field is about buying the game: what it costs and how many bought it.
-    fn is_for_buying(self) -> bool {
-        match self {
-            Field::MaxPrice
-            | Field::MinPrice
-            | Field::MinDiscount
-            | Field::MinReviews
-            | Field::MaxReviews => true,
-            Field::MinPositive => false,
-        }
-    }
-}
-
-/// The fields of a mode that can be changed. The others stay grey, with the value they have.
-fn is_enabled(mode: DiscoverMode, field: Field) -> bool {
-    mode == DiscoverMode::New || !field.is_for_buying()
 }
 
 const FIELDS: [Field; 6] = [
@@ -297,23 +272,19 @@ impl Panel {
         Action::Stay
     }
 
-    pub fn view(&self, mode: DiscoverMode) -> Element<'_, Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let filters = &self.filters;
         let on_sale = filters.only_discounted;
-        let buying = mode == DiscoverMode::New;
 
         let price = self.line(
             "Price",
             row![
-                self.range(mode, Field::MinPrice, Field::MaxPrice, Some(&self.currency)),
-                not_in_backlog(
-                    mode,
-                    checkbox(on_sale)
-                        .label("On sale, at least")
-                        .text_size(font::BAR_SIZE)
-                        .on_toggle_maybe(buying.then_some(Message::OnSale))
-                ),
-                self.number(mode, Field::MinDiscount, buying && on_sale),
+                self.range(Field::MinPrice, Field::MaxPrice, Some(&self.currency)),
+                checkbox(on_sale)
+                    .label("On sale, at least")
+                    .text_size(font::BAR_SIZE)
+                    .on_toggle(Message::OnSale),
+                self.number(Field::MinDiscount, on_sale),
                 text("%").size(font::BAR_SIZE),
             ]
             .spacing(8)
@@ -322,17 +293,13 @@ impl Panel {
         );
 
         let range =
-            (!self.for_owned).then(|| self.range(mode, Field::MinReviews, Field::MaxReviews, None));
+            (!self.for_owned).then(|| self.range(Field::MinReviews, Field::MaxReviews, None));
         let reviews = self.line(
             "Reviews",
             row![]
                 .push(range)
                 .push(text("At least").size(font::BAR_SIZE))
-                .push(self.number(
-                    mode,
-                    Field::MinPositive,
-                    is_enabled(mode, Field::MinPositive),
-                ))
+                .push(self.number(Field::MinPositive, true))
                 .push(text("% positive").size(font::BAR_SIZE))
                 .spacing(8)
                 .align_y(Center),
@@ -449,18 +416,12 @@ impl Panel {
         .into()
     }
 
-    fn range<'a>(
-        &'a self,
-        mode: DiscoverMode,
-        min: Field,
-        max: Field,
-        unit: Option<&'a str>,
-    ) -> Element<'a, Message> {
+    fn range<'a>(&'a self, min: Field, max: Field, unit: Option<&'a str>) -> Element<'a, Message> {
         container(
             row![
-                self.number(mode, min, is_enabled(mode, min)),
+                self.number(min, true),
                 text("–").size(font::BAR_SIZE),
-                self.number(mode, max, is_enabled(mode, max))
+                self.number(max, true)
             ]
             .push(unit.map(|unit| text(unit).size(font::BAR_SIZE)))
             .spacing(6)
@@ -470,26 +431,15 @@ impl Panel {
         .into()
     }
 
-    fn number(&self, mode: DiscoverMode, field: Field, enabled: bool) -> Element<'_, Message> {
-        // A grey field doesn't apply its default either: the Backlog has no minimum of reviews
-        let placeholder = if enabled || !field.is_for_buying() {
-            self.placeholders[index(field)].as_str()
-        } else {
-            "any"
-        };
-        let input = text_input(placeholder, &self.texts[index(field)])
+    fn number(&self, field: Field, enabled: bool) -> Element<'_, Message> {
+        text_input(&self.placeholders[index(field)], &self.texts[index(field)])
             .style(style::field)
             .on_input_maybe(enabled.then_some(move |value| Message::Input(field, value)))
             .on_submit(Message::Done)
             .size(font::BAR_SIZE)
             .padding([5, 8])
-            .width(NUMBER_WIDTH);
-
-        if field.is_for_buying() {
-            not_in_backlog(mode, input)
-        } else {
-            input.into()
-        }
+            .width(NUMBER_WIDTH)
+            .into()
     }
 
     fn forget_error(&mut self, field: Field) {
@@ -501,25 +451,6 @@ impl Panel {
             self.error = None;
         }
     }
-}
-
-/// What the Backlog greys says why when the pointer rests on it.
-fn not_in_backlog<'a>(
-    mode: DiscoverMode,
-    control: impl Into<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    if mode == DiscoverMode::New {
-        return control.into();
-    }
-
-    tooltip(
-        control,
-        container(text(format::NOT_IN_BACKLOG_TIP).size(font::NOTE_SIZE))
-            .padding([6, 10])
-            .style(style::popup),
-        tooltip::Position::Bottom,
-    )
-    .into()
 }
 
 fn label(name: &str) -> Element<'_, Message> {
@@ -700,61 +631,13 @@ mod tests {
     }
 
     #[test]
-    fn the_backlog_greys_what_is_about_buying_and_keeps_the_rest() {
-        for field in FIELDS {
-            assert!(is_enabled(DiscoverMode::New, field));
-        }
-        for field in [
-            Field::MaxPrice,
-            Field::MinPrice,
-            Field::MinDiscount,
-            Field::MinReviews,
-            Field::MaxReviews,
-        ] {
-            assert!(!is_enabled(DiscoverMode::Backlog, field));
-        }
-        assert!(is_enabled(DiscoverMode::Backlog, Field::MinPositive));
-    }
-
-    #[test]
-    fn the_greyed_values_are_still_there_when_the_panel_is_done_in_the_backlog() {
-        let mut options = SearchOptions {
-            mode: DiscoverMode::Backlog,
-            sort: SortBy::Discount,
-            ..SearchOptions::default()
-        };
-        options.filters.max_price_cents = Some(1500);
-        options.filters.only_discounted = true;
-        options.filters.min_discount_percent = Some(40);
-        options.filters.min_reviews = Some(500);
-        let mut panel = panel(&options);
-        type_in(&mut panel, &options, Field::MinPositive, "85");
-
-        let changed = done(&mut panel, &options);
-
-        assert_eq!(changed.filters.min_positive_percent, Some(85));
-        assert_eq!(changed.filters.max_price_cents, Some(1500));
-        assert!(changed.filters.only_discounted);
-        assert_eq!(changed.filters.min_discount_percent, Some(40));
-        assert_eq!(changed.filters.min_reviews, Some(500));
-        assert_eq!(changed.sort, SortBy::Discount);
-        assert_eq!(changed.mode, DiscoverMode::Backlog);
-    }
-
-    #[test]
-    fn the_backlog_offers_the_relevance_and_the_positive_reviews_and_keeps_the_chosen_order() {
-        let mut options = SearchOptions {
+    fn the_menu_offers_every_order_and_shows_the_chosen_one() {
+        let options = SearchOptions {
             sort: SortBy::Price,
             ..SearchOptions::default()
         };
+
         assert_eq!(sorts(&options), (&SORTS[..], Sort(SortBy::Price)));
-
-        options.mode = DiscoverMode::Backlog;
-        assert_eq!(sorts(&options), (&SORTS[..2], Sort(SortBy::Relevance)));
-        assert_eq!(options.sort, SortBy::Price);
-
-        options.sort = SortBy::Positive;
-        assert_eq!(sorts(&options), (&SORTS[..2], Sort(SortBy::Positive)));
     }
 
     #[test]

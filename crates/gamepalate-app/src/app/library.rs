@@ -1,4 +1,5 @@
 use gamepalate_core::{
+    filters::RefineMode,
     ids::AppId,
     search::{SearchInputs, SearchOptions},
     taste::game_name,
@@ -11,8 +12,8 @@ use crate::{
     discover_place::{DiscoverPlace, discover_place},
     library::{
         FoundGame, GameCorrection, GameCorrectionError, GameView, LibraryView,
-        PlayedElsewhereError, backlog_ranked, changed_played_elsewhere, corrected_game,
-        found_games, game_correction, game_view, library_view,
+        PlayedElsewhereError, changed_played_elsewhere, corrected_game, found_games,
+        game_correction, game_view, library_view,
     },
     log::failed,
     profile::{ProfileView, profile_view},
@@ -89,11 +90,6 @@ impl Gamepalate {
         game_in(text, &self.files.catalog)
     }
 
-    /// How many games of the library under `min_hours` the Backlog can show.
-    pub fn backlog_ranked(&self) -> usize {
-        self.with_inputs(backlog_ranked)
-    }
-
     /// One game of the catalog for its page, read again after each change.
     pub fn game_view(&self, id: AppId) -> Option<GameView> {
         let now = Timestamp(jiff::Timestamp::now().as_millisecond());
@@ -101,9 +97,10 @@ impl Gamepalate {
     }
 
     /// Where a game of the catalog stands in a Discover opened now with these options: its
-    /// position, or the first filter that leaves it out.
+    /// position, or the first filter that leaves it out. A game of Play has its place there.
     pub fn discover_place(&self, id: AppId, options: &SearchOptions) -> Option<DiscoverPlace> {
+        let play_matches = self.refine_matches(RefineMode::Play);
         let now = Timestamp(jiff::Timestamp::now().as_millisecond());
-        self.with_inputs(|inputs| discover_place(id, options, inputs, now))
+        self.with_inputs(|inputs| discover_place(id, options, inputs, &play_matches, now))
     }
 }

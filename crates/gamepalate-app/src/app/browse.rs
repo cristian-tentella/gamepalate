@@ -46,7 +46,6 @@ fn browse(
         inputs.families,
         inputs.votes,
         inputs.corrections,
-        &inputs.config.signals,
     );
     let marks = marks(&context, now);
     let unmarked_passes = options.allows_unmarked();

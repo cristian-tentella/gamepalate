@@ -210,7 +210,6 @@ pub(super) fn games_passing(
         inputs.families,
         inputs.votes,
         inputs.corrections,
-        &inputs.config.signals,
     );
     Ok(games
         .filter(|&id| {

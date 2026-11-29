@@ -1,21 +1,27 @@
+use std::collections::HashMap;
+
 use gamepalate_core::{
     effective_hours::{HoursSource, hours_by_source},
-    filters::{DiscoverMode, Filter, FilterContext, active_filters, first_failed, hits_ban},
+    filters::{Filter, FilterContext, active_filters, first_failed, hits_ban, play_games},
     game::Game,
     ids::{AppId, TagId},
     search::{SearchInputs, SearchOptions, recommend},
+    taste::game_name,
     timestamp::Timestamp,
 };
 
 use crate::names::tag_name;
 
-/// Where a game stands in Discover, as if you opened it now from the start. A game of your
-/// backlog is looked for in the Backlog, any other in New.
+/// Where a game stands in Discover, as if you opened it now from the start. A game you own and
+/// haven't really played is looked for in Play of Refine instead.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DiscoverPlace {
     Shown {
         position: usize,
-        mode: DiscoverMode,
+    },
+    /// Its place in Play, in the order of Best match.
+    InPlay {
+        position: usize,
     },
     LeftOut(LeftOut),
     /// It passes the filters, but no list of yours has it.
@@ -48,6 +54,7 @@ pub(crate) fn discover_place(
     id: AppId,
     options: &SearchOptions,
     inputs: &SearchInputs,
+    play_matches: &HashMap<AppId, f64>,
     now: Timestamp,
 ) -> Option<DiscoverPlace> {
     let game = inputs.catalog.game(id)?;
@@ -56,21 +63,25 @@ pub(crate) fn discover_place(
         inputs.families,
         inputs.votes,
         inputs.corrections,
+    );
+    let play = play_games(
+        inputs.signals,
+        inputs.catalog,
+        &context,
         &inputs.config.signals,
     );
-    let mode = if context.backlog.contains(&id) {
-        DiscoverMode::Backlog
-    } else {
-        DiscoverMode::New
-    };
-    let filters = active_filters(&options.filters, inputs.config, inputs.catalog, mode).ok()?;
+    if play.contains(&id) {
+        return Some(DiscoverPlace::InPlay {
+            position: play_position(id, &play, play_matches, inputs),
+        });
+    }
+    let filters = active_filters(&options.filters, inputs.config, inputs.catalog).ok()?;
     if let Some(filter) = first_failed(game, &filters, &context, now) {
         return Some(DiscoverPlace::LeftOut(left_out(filter, game, inputs)));
     }
 
     let every_game = SearchOptions {
         limit: Some(usize::MAX),
-        mode,
         ..options.clone()
     };
     let recommendation = recommend(inputs, &every_game, now).ok()?;
@@ -83,11 +94,32 @@ pub(crate) fn discover_place(
         {
             Some(recommended) if recommended.affinity > 0.0 => DiscoverPlace::Shown {
                 position: recommended.position,
-                mode,
             },
             _ => DiscoverPlace::NoMatch,
         },
     )
+}
+
+/// The place of `id` among the games of Play, as Refine orders them by Best match: the best
+/// first, the ones without a match at the bottom, by name when even.
+fn play_position(
+    id: AppId,
+    play: &std::collections::BTreeSet<AppId>,
+    matches: &HashMap<AppId, f64>,
+    inputs: &SearchInputs,
+) -> usize {
+    let score = |id: &AppId| matches.get(id).copied().unwrap_or(f64::NEG_INFINITY);
+    let name = |id: &AppId| game_name(*id, inputs.catalog, inputs.off_catalog).to_lowercase();
+    let mut games: Vec<AppId> = play.iter().copied().collect();
+    games.sort_by(|a, b| {
+        score(b)
+            .total_cmp(&score(a))
+            .then_with(|| name(a).cmp(&name(b)))
+    });
+    games
+        .iter()
+        .position(|&game| game == id)
+        .map_or(0, |index| index + 1)
 }
 
 fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
@@ -97,8 +129,6 @@ fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
 
     match filter {
         Filter::Owned => played_hours(game.id, inputs).map_or(LeftOut::Owned, LeftOut::Played),
-        // The game is not in the backlog, so it can't be the filter that fails there
-        Filter::Backlog => LeftOut::Owned,
         Filter::WishedOrFollowed => {
             if inputs.signals.wishlist.contains(&game.id) {
                 LeftOut::Wishlist
@@ -132,7 +162,7 @@ fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
     }
 }
 
-/// The hours of Steam for a game that is past the backlog. A Would try, a wishlist, a followed
+/// The hours of Steam for a game that is past Play. A Would try, a wishlist, a followed
 /// game or one played elsewhere has no hours of yours behind it, so it has none.
 fn played_hours(id: AppId, inputs: &SearchInputs) -> Option<f64> {
     let hours = hours_by_source(
@@ -163,7 +193,7 @@ fn played_hours(id: AppId, inputs: &SearchInputs) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use gamepalate_core::{
         catalog::{Catalog, Freshness, TagName},
@@ -171,7 +201,7 @@ mod tests {
         corrections::{Ban, Corrections},
         currency::Currency,
         families::Families,
-        filters::{DiscoverMode, FilterOptions},
+        filters::FilterOptions,
         game::{GameTag, Price, Reviews},
         game_vector::{GameVector, game_vectors},
         off_catalog::OffCatalogGames,
@@ -220,6 +250,7 @@ mod tests {
         families: Families,
         off_catalog: OffCatalogGames,
         config: Config,
+        play_matches: HashMap<AppId, f64>,
     }
 
     impl Fixture {
@@ -281,6 +312,7 @@ mod tests {
                 families: Families::default(),
                 off_catalog: OffCatalogGames::new(),
                 config: Config::default(),
+                play_matches: HashMap::new(),
             }
         }
 
@@ -298,7 +330,7 @@ mod tests {
         }
 
         fn place(&self, id: u32, options: &SearchOptions) -> Option<DiscoverPlace> {
-            discover_place(AppId(id), options, &self.inputs(), NOW)
+            discover_place(AppId(id), options, &self.inputs(), &self.play_matches, NOW)
         }
     }
 
@@ -343,48 +375,46 @@ mod tests {
     }
 
     #[test]
-    fn a_game_of_the_backlog_has_its_place_in_the_backlog() {
+    fn a_game_of_play_has_its_place_in_play_by_best_match() {
         let mut fixture = Fixture::new();
-        // 6 has 40 reviews, too few for New, and a game of the backlog doesn't need them
-        fixture.signals.library.extend([unplayed(2), unplayed(6)]);
+        // 6 has 40 reviews, too few for New, and Play doesn't need them
+        fixture
+            .signals
+            .library
+            .extend([unplayed(2), unplayed(3), unplayed(6)]);
+        fixture.play_matches = HashMap::from([(AppId(2), 0.3), (AppId(6), 0.8)]);
         let options = without_voted();
-        let in_backlog = recommend(
-            &fixture.inputs(),
-            &SearchOptions {
-                limit: Some(100),
-                mode: DiscoverMode::Backlog,
-                ..options.clone()
-            },
-            NOW,
-        )
-        .unwrap();
-
-        assert_eq!(in_backlog.games.len(), 2);
-        for recommended in &in_backlog.games {
-            assert_eq!(
-                fixture.place(recommended.id.0, &options),
-                Some(DiscoverPlace::Shown {
-                    position: recommended.position,
-                    mode: DiscoverMode::Backlog
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn a_game_of_the_backlog_is_left_out_by_the_filters_of_the_backlog() {
-        let mut fixture = Fixture::new();
-        fixture.signals.library.push(unplayed(2));
-        fixture.corrections.hidden_games = BTreeSet::from([AppId(2)]);
 
         assert_eq!(
-            fixture.place(2, &without_voted()),
-            Some(DiscoverPlace::LeftOut(LeftOut::Hidden))
+            fixture.place(6, &options),
+            Some(DiscoverPlace::InPlay { position: 1 })
+        );
+        assert_eq!(
+            fixture.place(2, &options),
+            Some(DiscoverPlace::InPlay { position: 2 })
+        );
+        // Without a match it goes to the bottom
+        assert_eq!(
+            fixture.place(3, &options),
+            Some(DiscoverPlace::InPlay { position: 3 })
         );
     }
 
     #[test]
-    fn a_game_played_a_little_is_out_of_the_backlog_with_its_hours() {
+    fn a_hidden_game_of_the_library_is_not_in_play() {
+        let mut fixture = Fixture::new();
+        fixture.signals.library.push(unplayed(2));
+        fixture.corrections.hidden_games = BTreeSet::from([AppId(2)]);
+        // Out of Play, and Discover leaves out what you own first
+
+        assert_eq!(
+            fixture.place(2, &without_voted()),
+            Some(DiscoverPlace::LeftOut(LeftOut::Owned))
+        );
+    }
+
+    #[test]
+    fn a_game_played_a_little_is_out_of_play_with_its_hours() {
         let mut fixture = Fixture::new();
         fixture.signals.library.push(LibraryGame {
             id: AppId(2),
@@ -399,18 +429,27 @@ mod tests {
     }
 
     #[test]
-    fn a_game_played_elsewhere_or_with_a_would_try_has_no_hours_of_yours() {
+    fn a_game_played_elsewhere_has_no_hours_of_yours() {
         let mut fixture = Fixture::new();
-        fixture.signals.library.extend([unplayed(2), unplayed(3)]);
+        fixture.signals.library.push(unplayed(2));
         fixture.corrections.played_elsewhere = BTreeSet::from([AppId(2)]);
+
+        assert_eq!(
+            fixture.place(2, &without_voted()),
+            Some(DiscoverPlace::LeftOut(LeftOut::Owned))
+        );
+    }
+
+    #[test]
+    fn a_would_try_you_own_and_have_not_played_is_in_play() {
+        let mut fixture = Fixture::new();
+        fixture.signals.library.push(unplayed(3));
         fixture.votes = Votes::from([(AppId(3), Vote::new(VoteKind::WouldTry, "2026-11-01"))]);
 
-        for id in [2, 3] {
-            assert_eq!(
-                fixture.place(id, &without_voted()),
-                Some(DiscoverPlace::LeftOut(LeftOut::Owned))
-            );
-        }
+        assert_eq!(
+            fixture.place(3, &without_voted()),
+            Some(DiscoverPlace::InPlay { position: 1 })
+        );
     }
 
     #[test]
@@ -488,7 +527,6 @@ mod tests {
                 fixture.place(recommended.id.0, &options),
                 Some(DiscoverPlace::Shown {
                     position: recommended.position,
-                    mode: DiscoverMode::New
                 })
             );
         }

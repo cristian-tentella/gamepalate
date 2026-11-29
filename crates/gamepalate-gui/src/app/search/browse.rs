@@ -1,8 +1,8 @@
 use std::{ops::Range, sync::Arc};
 
 use gamepalate_app::{
-    AppId, BrowseOptions, BrowseOrder, BrowseRow, Choice, Currency, DiscoverMode, FilterOptions,
-    GameStanding, Gamepalate, Price, Reviews, SearchOptions,
+    AppId, BrowseOptions, BrowseOrder, BrowseRow, Choice, Currency, FilterOptions, GameStanding,
+    Gamepalate, Price, Reviews, SearchOptions,
 };
 use iced::{
     Center, ContentFit, Element, Fill, Length, Right, Size, Task, never, padding,
@@ -710,7 +710,7 @@ impl Browse {
         let panel = container(
             scrollable(
                 panel
-                    .view(DiscoverMode::New)
+                    .view()
                     .map(|message| SearchMessage::Browse(Message::Filters(message))),
             )
             .spacing(8),
