@@ -16,6 +16,7 @@ use crate::{font, style};
 
 pub mod discover;
 pub(crate) mod game;
+mod game_list;
 pub mod library;
 mod list_edit;
 pub mod profile;

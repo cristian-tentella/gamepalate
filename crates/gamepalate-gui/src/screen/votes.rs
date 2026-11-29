@@ -2,7 +2,6 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
-    ops::Range,
     sync::Arc,
 };
 
@@ -13,13 +12,10 @@ use gamepalate_app::{
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
     keyboard::{self, Key, key::Named},
-    never, padding,
+    never,
     widget::{
-        Id, button, checkbox, column, container, mouse_area, opaque, operation, pick_list,
-        responsive, rich_text, row, rule, scrollable,
-        scrollable::{AbsoluteOffset, Viewport},
-        sensor, space, span, stack, text,
-        text::Wrapping,
+        Id, button, checkbox, column, container, mouse_area, operation, pick_list, responsive,
+        rich_text, row, rule, scrollable::Viewport, sensor, space, span, text, text::Wrapping,
         text_input, tooltip,
     },
 };
@@ -27,7 +23,8 @@ use iced::{
 use super::{
     Toasts,
     discover::filters::{self, Action, Panel},
-    game::{self, Link, Pick, VOTE_HEIGHT},
+    game::{self, Link, Pick},
+    game_list::{self, GameList, Layout, PageKey, Step},
     list_edit::{self, ListEdit},
     save_menu::{self, SaveMenu},
     sentence,
@@ -53,14 +50,9 @@ const ORDERS: [Order; 4] = [
 ];
 const LIST: Id = Id::new("votes-list");
 const SEARCH: Id = Id::new("votes-search");
-const LIST_WIDTH: f32 = 340.0;
-const LIST_PADDING: f32 = 12.0;
 // The summary of the filters fits the list on one line.
 const SUMMARY_CHARS: usize = 46;
 const ROW_HEIGHT: f32 = 32.0;
-const SCROLLBAR_GAP: f32 = 12.0;
-/// The height of the window before the first `Scrolled` tells the real one.
-const FIRST_HEIGHT: f32 = 1_500.0;
 const SIGN_SIZE: f32 = 11.0;
 const SIGN_WIDTH: f32 = 18.0;
 const NO_VOTES: &str = "No votes yet. Vote in Discover with keys 1–3.";
@@ -85,10 +77,7 @@ pub struct Votes {
     search: String,
     matches: Option<HashMap<AppId, f64>>,
     matching: u64,
-    rows: Vec<Line>,
-    // Always on a game, when there is one.
-    selected: usize,
-    viewport: Option<(f32, f32)>,
+    list: GameList<Line>,
     toasts: Toasts,
     played: Option<AppId>,
     showcase: Showcase,
@@ -123,12 +112,16 @@ enum Section {
     NoList,
 }
 
-impl Line {
+impl game_list::Line for Line {
     fn game(self) -> Option<AppId> {
         match self {
             Line::Game(id, _) => Some(id),
             Line::Title(_) | Line::Empty(_) => None,
         }
+    }
+
+    fn is_title(self) -> bool {
+        matches!(self, Line::Title(_))
     }
 }
 
@@ -213,16 +206,14 @@ impl Votes {
             search: String::new(),
             matches: None,
             matching: 0,
-            rows: Vec::new(),
-            selected: 0,
-            viewport: None,
+            list: GameList::new(LIST, ROW_HEIGHT),
             toasts: Toasts::default(),
             played: None,
             showcase: Showcase::new(gamepalate),
             save_menu: SaveMenu::new(gamepalate),
             list_edit: ListEdit::default(),
         };
-        votes.rows = votes.shown_rows();
+        votes.list.set_lines(votes.shown_rows());
         let toast = error.map_or_else(Task::none, |error| votes.show_toast(error));
         let task = Task::batch([votes.load(), votes.find_matches(), toast]);
 
@@ -235,21 +226,8 @@ impl Votes {
             return (votes, task);
         };
         votes.filter = filter;
-        votes.rows = votes.shown_rows();
-        votes.selected = votes
-            .rows
-            .iter()
-            .position(|line| line.game() == Some(id))
-            .unwrap_or_else(|| first_game(&votes.rows));
-        let top = line_top(&votes.rows, votes.selected) as f32 * ROW_HEIGHT;
-        votes.viewport = Some((top, FIRST_HEIGHT));
-        let scroll = operation::scroll_to(
-            LIST,
-            AbsoluteOffset {
-                x: None,
-                y: Some(top),
-            },
-        );
+        let lines = votes.shown_rows();
+        let scroll = votes.list.open_on(lines, id);
         let load = votes.load();
 
         (votes, Task::batch([task, load, scroll]))
@@ -312,15 +290,10 @@ impl Votes {
                 return self.refresh();
             }
             Message::FocusSearch => return operation::focus(SEARCH),
-            Message::Select(index) => self.selected = index,
-            Message::Previous => {
-                self.selected = previous_game(&self.rows, self.selected);
-                return self.reveal();
-            }
-            Message::Next => return self.next(),
-            Message::Scrolled(viewport) => {
-                self.viewport = Some((viewport.absolute_offset().y, viewport.bounds().height));
-            }
+            Message::Select(index) => self.list.select(index),
+            Message::Previous => return self.list.previous(),
+            Message::Next => return self.list.next(),
+            Message::Scrolled(viewport) => self.list.scrolled(viewport),
             Message::Vote(pick) => {
                 if let (Some(game), Some(kind)) = (self.current(), pick.ballot()) {
                     let text = format::voted(&game.name, pick);
@@ -334,7 +307,7 @@ impl Votes {
                         },
                         Message::VoteSaved,
                     );
-                    return Task::batch([save, self.show_toast(text), self.next()]);
+                    return Task::batch([save, self.show_toast(text), self.list.next()]);
                 }
             }
             Message::Save => {
@@ -532,49 +505,32 @@ impl Votes {
     }
 
     pub fn view(&self, scale: f32) -> Element<'_, Message> {
-        let toast = self.toasts.view(Message::Undo);
-        let card = container(self.card(scale))
-            .padding(16)
-            .width(Fill)
-            .height(Fill)
-            .clip(true);
-        let votes =
-            container(container(responsive(|size| self.vote_row(size.width))).height(VOTE_HEIGHT))
-                .padding([10, 20])
-                .width(Fill);
-
-        let popup = self.panel_open.then(|| {
-            let panel = container(
-                scrollable(self.panel.view(DiscoverMode::New).map(Message::Filters)).spacing(8),
+        let panel = self.panel_open.then(|| {
+            (
+                self.panel.view(DiscoverMode::New).map(Message::Filters),
+                Message::CloseFilters,
             )
-            .padding(20)
-            .style(style::popup);
-            stack![
-                opaque(
-                    mouse_area(space().width(Fill).height(Fill)).on_press(Message::CloseFilters)
-                ),
-                container(opaque(panel)).padding(
-                    padding::top(LIST_PADDING + self.tools_height + 8.0).left(LIST_PADDING)
-                ),
-            ]
         });
+        let (tools, list) = self.list();
 
-        stack![row![
-            container(self.list()).width(LIST_WIDTH).height(Fill),
-            rule::vertical(1).style(rule::weak),
-            column![stack![card].push(toast), style::separator(), votes],
-        ]]
-        .push(popup)
-        .push(self.showcase.zoom().map(|zoom| zoom.map(Message::Showcase)))
-        .push(
-            self.current()
-                .and_then(|game| self.showcase.popup(&game.name))
-                .map(|popup| popup.map(Message::Showcase)),
+        game_list::view(
+            Layout {
+                tools,
+                list,
+                card: self.card(scale),
+                buttons: Box::new(|width| self.vote_row(width)),
+                toast: self.toasts.view(Message::Undo),
+                panel,
+                tools_height: self.tools_height,
+            },
+            &self.showcase,
+            self.current().map(|game| game.name.as_str()),
+            Message::Showcase,
         )
-        .into()
     }
 
-    fn list(&self) -> Element<'_, Message> {
+    /// The tools above the list, and the list.
+    fn list(&self) -> (Element<'_, Message>, Element<'_, Message>) {
         let searching = !self.search.trim().is_empty();
         let segment = |index: usize| -> Element<'_, Message> {
             let filter = FILTERS[index];
@@ -662,7 +618,7 @@ impl Votes {
                     line(short),
                     container(text(summary).size(font::NOTE_SIZE))
                         .padding([6, 10])
-                        .max_width(LIST_WIDTH)
+                        .max_width(game_list::LIST_WIDTH)
                         .style(style::popup),
                     tooltip::Position::Bottom,
                 )
@@ -681,7 +637,7 @@ impl Votes {
             });
 
         let sorting = self.order == Order::BestMatch && self.matches.is_none();
-        let has_games = self.rows.iter().any(|line| line.game().is_some());
+        let has_games = self.list.has_games();
         // Without games Saved can still have the sections of its empty lists, under the note.
         let note = (sorting || !has_games).then(|| {
             let note = if sorting {
@@ -711,24 +667,9 @@ impl Votes {
             )
             .padding(16)
         });
-        let lines = (!sorting && !self.rows.is_empty()).then(|| {
-            let (offset, height) = self.viewport.unwrap_or((0.0, FIRST_HEIGHT));
-            let count = self.rows.len();
-            let range = shown(offset, height, count);
-            let above = rows_height(range.start);
-            let below = rows_height(count - range.end);
-            let built = range.clone().filter_map(|index| self.line(index));
-            scrollable(
-                container(
-                    column![space().height(above)]
-                        .extend(built)
-                        .push(space().height(below)),
-                )
-                .padding(padding::right(SCROLLBAR_GAP)),
-            )
-            .id(LIST)
-            .on_scroll(Message::Scrolled)
-            .height(Fill)
+        let lines = (!sorting && !self.list.lines().is_empty()).then(|| {
+            self.list
+                .view(|index, line| self.line(index, line), Message::Scrolled)
         });
         let body = column![].push(note).push(lines);
 
@@ -736,19 +677,17 @@ impl Votes {
             .on_show(Message::ToolsMeasured)
             .on_resize(Message::ToolsMeasured);
 
-        column![
+        (
             column![measured]
                 .push(active)
                 .push(summary)
                 .spacing(10)
-                .padding(LIST_PADDING),
-            style::separator(),
-            body,
-        ]
-        .into()
+                .into(),
+            body.into(),
+        )
     }
 
-    fn line(&self, index: usize) -> Option<Element<'_, Message>> {
+    fn line(&self, index: usize, line: Line) -> Option<Element<'_, Message>> {
         let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
         let fixed = |content: Element<'static, Message>| {
             container(content)
@@ -758,15 +697,16 @@ impl Votes {
                 .center_y(ROW_HEIGHT)
                 .clip(true)
         };
-        match self.rows.get(index)? {
-            Line::Game(id, _) => self.games.get(id).map(|game| self.list_row(index, game)),
-            &Line::Title(section) => {
+        match line {
+            Line::Game(id, _) => self.games.get(&id).map(|game| self.list_row(index, game)),
+            Line::Title(section) => {
                 let name = match section {
                     Section::List(list) => self.lists().get(&list)?.as_str(),
                     Section::NoList | Section::Whole => NO_LIST,
                 };
                 let games = self
-                    .rows
+                    .list
+                    .lines()
                     .iter()
                     .filter(|line| matches!(line, Line::Game(_, of) if *of == section))
                     .count();
@@ -791,7 +731,7 @@ impl Votes {
                 })
             }
             Line::Empty(list) => {
-                let name = self.lists().get(list)?;
+                let name = self.lists().get(&list)?;
                 Some(
                     fixed(
                         note(format!("No games in {name}"))
@@ -866,7 +806,7 @@ impl Votes {
         .width(Fill)
         .height(ROW_HEIGHT)
         .padding([0, 12])
-        .style(style::list_row(index == self.selected))
+        .style(style::list_row(index == self.list.selected()))
         .on_press(Message::Select(index))
         .into()
     }
@@ -885,13 +825,6 @@ impl Votes {
 
     fn details<'a>(&'a self, game: &'a VotedGame, size: Size, scale: f32) -> Element<'a, Message> {
         let today = jiff::Zoned::now().date();
-        let price = match &game.price {
-            Some(price) => game::price_row(price, self.gamepalate.currency(), game::PRICE_GAP),
-            None => text("Not on sale on Steam")
-                .size(font::INFO_SIZE)
-                .style(style::muted)
-                .into(),
-        };
         let voted = rich_text![
             span("Voted "),
             span(format::pick(Pick::of(&game.vote))).font(font::SEMIBOLD),
@@ -900,47 +833,22 @@ impl Votes {
         .size(font::BAR_SIZE)
         .style(style::muted)
         .on_link_click(never);
-        let showcase = &self.showcase;
-        let bet = game.vote.bet.then(|| self.gamepalate.bet_every());
-        let links: Element<'a, Message> =
-            game::link_buttons(font::NOTE_SIZE, |link| Some(Message::Open(link))).into();
 
-        game::body(
-            game::Body {
-                heading: column![game::title(&game.name), voted].spacing(4).into(),
-                figures: row![]
-                    .push(game.reviews.as_ref().map(|reviews| {
-                        game::reviews(reviews, Message::Showcase(showcase::Message::ToggleReviews))
-                    }))
-                    .push(price)
-                    .spacing(28)
-                    .into(),
-                gallery: Box::new(move |width, height| {
-                    showcase
-                        .gallery(game.id, width, height, scale)
-                        .map(Message::Showcase)
-                }),
-                header: Box::new(move |width, height| {
-                    game::with_bet(
-                        showcase
-                            .header(game.id, width, height)
-                            .map(Message::Showcase),
-                        bet,
-                    )
-                }),
-                side: [
-                    showcase.facts(game.id, &showcase.specific_tags()),
-                    showcase.description(game.id),
-                    showcase.more(game.id, true),
-                ]
-                .into_iter()
-                .flatten()
-                .map(|part| part.map(Message::Showcase))
-                .chain([links])
-                .collect(),
+        game_list::page(
+            &self.showcase,
+            game_list::Page {
+                id: game.id,
+                name: &game.name,
+                under_name: Some(voted.into()),
+                reviews: game.reviews.as_ref(),
+                price: game.price.as_ref(),
+                currency: self.gamepalate.currency(),
+                bet_every: game.vote.bet.then(|| self.gamepalate.bet_every()),
             },
             size,
-            showcase::max_screenshot_width(scale),
+            scale,
+            Message::Showcase,
+            Message::Open,
         )
     }
 
@@ -1007,37 +915,17 @@ impl Votes {
     }
 
     fn current(&self) -> Option<&VotedGame> {
-        self.rows
-            .get(self.selected)
-            .and_then(|line| line.game())
-            .and_then(|id| self.games.get(&id))
-    }
-
-    fn next(&mut self) -> Task<Message> {
-        self.selected = next_game(&self.rows, self.selected);
-        self.reveal()
+        self.list.current().and_then(|id| self.games.get(&id))
     }
 
     fn refresh(&mut self) -> Task<Message> {
-        let selected = self.rows.get(self.selected).copied();
-        self.rows = self.shown_rows();
-        self.selected = kept_selection(&self.rows, selected, self.selected);
-
-        self.reveal()
+        let lines = self.shown_rows();
+        self.list.refresh(lines)
     }
 
     fn restart(&mut self) -> Task<Message> {
-        self.rows = self.shown_rows();
-        self.selected = first_game(&self.rows);
-        self.viewport = Some(scrolled_to(self.viewport, 0.0));
-
-        operation::scroll_to(
-            LIST,
-            AbsoluteOffset {
-                x: None,
-                y: Some(0.0),
-            },
-        )
+        let lines = self.shown_rows();
+        self.list.restart(lines)
     }
 
     fn shown(&self) -> Shown<'_> {
@@ -1132,46 +1020,13 @@ impl Votes {
         })
     }
 
-    fn reveal(&mut self) -> Task<Message> {
-        let Some((offset, height)) = self.viewport else {
-            return Task::none();
-        };
-
-        let top = line_top(&self.rows, self.selected);
-        match scroll_target(top, self.selected, offset, height) {
-            Some(y) => {
-                self.viewport = Some(scrolled_to(self.viewport, y));
-                operation::scroll_to(
-                    LIST,
-                    AbsoluteOffset {
-                        x: None,
-                        y: Some(y),
-                    },
-                )
-            }
-            None => Task::none(),
-        }
-    }
-
     fn load(&mut self) -> Task<Message> {
         let has_reviews = self
             .current()
             .and_then(|game| game.reviews.as_ref())
             .is_some_and(|reviews| reviews.total > 0);
-        self.showcase
-            .follow(self.current().map(|game| game.id), has_reviews);
-        let ids: Vec<AppId> = self.rows.iter().filter_map(|line| line.game()).collect();
-        let selected = self.rows[..self.selected.min(self.rows.len())]
-            .iter()
-            .filter(|line| line.game().is_some())
-            .count();
-        let end = (selected + showcase::AHEAD + 1).min(ids.len());
-        let start = selected.saturating_sub(showcase::BEHIND).min(end);
-        let upcoming = &ids[selected.min(end)..end];
-        let nearby = &ids[start..end];
-
-        self.showcase
-            .load(upcoming, nearby, &[])
+        self.list
+            .load(&mut self.showcase, has_reviews)
             .map(Message::Showcase)
     }
 
@@ -1383,22 +1238,6 @@ fn in_segment(filter: Filter, shown: Shown, game: &VotedGame) -> bool {
     filter.keeps(&game.vote) && shown.keeps(game)
 }
 
-/// Where the selection goes once the lines change: on the same line if it is still there, then
-/// on the same game in another section, otherwise on the game that took its place.
-fn kept_selection(lines: &[Line], selected: Option<Line>, index: usize) -> usize {
-    let game = selected.and_then(Line::game);
-    selected
-        .and_then(|selected| lines.iter().position(|&line| line == selected))
-        .or_else(|| game.and_then(|id| lines.iter().position(|line| line.game() == Some(id))))
-        .unwrap_or_else(|| {
-            let index = index.min(lines.len().saturating_sub(1));
-            let after = lines[index..].iter().position(|line| line.game().is_some());
-            after
-                .map(|after| index + after)
-                .unwrap_or_else(|| previous_game(lines, index))
-        })
-}
-
 /// The lines of the list. With `lists`, Saved shows a section for each list, in their order,
 /// and then the games in none: a game in two lists has a line in each. A list without games
 /// keeps its title, so it can be renamed or deleted; one whose games are all hidden does not.
@@ -1447,39 +1286,6 @@ fn games_in(games: &BTreeMap<AppId, VotedGame>, list: ListId) -> usize {
 
 fn section_title(name: &str, games: usize) -> String {
     format!("{name} · {}", format::count(games as u32))
-}
-
-fn first_game(lines: &[Line]) -> usize {
-    lines
-        .iter()
-        .position(|line| line.game().is_some())
-        .unwrap_or(0)
-}
-
-/// The game after `index`; the last one stays.
-fn next_game(lines: &[Line], index: usize) -> usize {
-    lines
-        .iter()
-        .enumerate()
-        .skip(index + 1)
-        .find(|(_, line)| line.game().is_some())
-        .map_or(index, |(next, _)| next)
-}
-
-/// The game before `index`; the first one stays.
-fn previous_game(lines: &[Line], index: usize) -> usize {
-    lines[..index.min(lines.len())]
-        .iter()
-        .rposition(|line| line.game().is_some())
-        .unwrap_or(index)
-}
-
-/// The first line to bring into view with the line at `index`: the title right above it too.
-fn line_top(lines: &[Line], index: usize) -> usize {
-    match index.checked_sub(1).and_then(|above| lines.get(above)) {
-        Some(Line::Title(_)) => index - 1,
-        _ => index,
-    }
 }
 
 fn rows(
@@ -1587,46 +1393,6 @@ fn empty_text(
     }
 }
 
-/// The rows from the first in sight to the last, both cut at `count`.
-fn visible(offset: f32, height: f32, count: usize) -> Range<usize> {
-    let start = (offset.max(0.0) / ROW_HEIGHT).floor() as usize;
-    let end = ((offset.max(0.0) + height.max(0.0)) / ROW_HEIGHT).ceil() as usize;
-
-    start.min(count)..end.min(count)
-}
-
-/// The rows a view builds: those in sight, and a screen more above and below.
-fn shown(offset: f32, height: f32, count: usize) -> Range<usize> {
-    let visible = visible(offset, height, count);
-    let screen = (height.max(0.0) / ROW_HEIGHT).ceil() as usize;
-
-    visible.start.saturating_sub(screen)..(visible.end + screen).min(count)
-}
-
-/// The viewport once the list is sent to `offset`: iced reports it only later, and until then
-/// the rows built are those of the new place.
-fn scrolled_to(viewport: Option<(f32, f32)>, offset: f32) -> (f32, f32) {
-    (offset, viewport.map_or(FIRST_HEIGHT, |(_, height)| height))
-}
-
-fn rows_height(rows: usize) -> f32 {
-    rows as f32 * ROW_HEIGHT
-}
-
-/// Where to scroll so the lines from `first` to `index` are in sight, if they are not.
-fn scroll_target(first: usize, index: usize, offset: f32, height: f32) -> Option<f32> {
-    let top = first as f32 * ROW_HEIGHT;
-    let bottom = (index + 1) as f32 * ROW_HEIGHT;
-
-    if top < offset {
-        Some(top)
-    } else if bottom > offset + height {
-        Some(bottom - height)
-    } else {
-        None
-    }
-}
-
 /// A game you have cannot be saved, and S leaves it alone.
 fn may_save(game: &VotedGame) -> bool {
     !game.owned
@@ -1634,8 +1400,10 @@ fn may_save(game: &VotedGame) -> bool {
 
 fn scrolled_by_popup(message: Message, popup_open: bool) -> Message {
     match message {
-        Message::Previous if popup_open => Message::Showcase(showcase::Message::ScrollUp),
-        Message::Next if popup_open => Message::Showcase(showcase::Message::ScrollDown),
+        Message::Previous if popup_open => {
+            Message::Showcase(game_list::popup_scroll(Step::Previous))
+        }
+        Message::Next if popup_open => Message::Showcase(game_list::popup_scroll(Step::Next)),
         message => message,
     }
 }
@@ -1669,18 +1437,7 @@ fn acts_on_the_page(message: &Message) -> bool {
             | Message::Save
             | Message::Open(_)
             | Message::FocusSearch
-            | Message::Showcase(
-                showcase::Message::NextScreenshot
-                    | showcase::Message::PreviousScreenshot
-                    | showcase::Message::ToggleAbout
-                    | showcase::Message::ToggleTags
-                    | showcase::Message::ToggleReviews
-                    | showcase::Message::ScrollUp
-                    | showcase::Message::ScrollDown
-                    | showcase::Message::PlayOrPause
-                    | showcase::Message::SwitchMute
-            )
-    )
+    ) || matches!(message, Message::Showcase(message) if game_list::acts_on_the_page(message))
 }
 
 // A field of the filters keeps Esc for itself, so Esc is heard here whatever took it.
@@ -1708,38 +1465,18 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         };
     }
 
+    if let Some(key) = game_list::page_key(&key) {
+        return Some(match key {
+            PageKey::Step(Step::Previous) => Message::Previous,
+            PageKey::Step(Step::Next) => Message::Next,
+            PageKey::Showcase(message) => Message::Showcase(message),
+        });
+    }
+
     match key {
-        Key::Named(Named::Escape) => Some(Message::Showcase(showcase::Message::Close)),
-        Key::Named(Named::ArrowUp) => Some(Message::Previous),
-        Key::Named(Named::ArrowDown) => Some(Message::Next),
         Key::Character(character) if character.as_str() == "/" => Some(Message::FocusSearch),
-        Key::Named(Named::ArrowRight) => Some(Message::Showcase(showcase::Message::NextScreenshot)),
-        Key::Named(Named::ArrowLeft) => {
-            Some(Message::Showcase(showcase::Message::PreviousScreenshot))
-        }
         Key::Character(character) if character.eq_ignore_ascii_case("f") => {
             Some(Message::ToggleFilters)
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("p") => {
-            Some(Message::Showcase(showcase::Message::PlayOrPause))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("m") => {
-            Some(Message::Showcase(showcase::Message::SwitchMute))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("d") => {
-            Some(Message::Showcase(showcase::Message::ToggleAbout))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("t") => {
-            Some(Message::Showcase(showcase::Message::ToggleTags))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("r") => {
-            Some(Message::Showcase(showcase::Message::ToggleReviews))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("k") => {
-            Some(Message::Showcase(showcase::Message::ScrollUp))
-        }
-        Key::Character(character) if character.eq_ignore_ascii_case("j") => {
-            Some(Message::Showcase(showcase::Message::ScrollDown))
         }
         Key::Character(character) if game::save_key(&character) => Some(Message::Save),
         Key::Character(character) => game::pick_key(&character)
@@ -1756,6 +1493,10 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 mod tests {
     use gamepalate_app::{Discount, Price};
     use iced::keyboard::{Location, Modifiers, key};
+
+    use crate::screen::game_list::{
+        first_game, kept_selection, line_top, next_game, previous_game,
+    };
 
     use super::*;
 
@@ -1893,21 +1634,10 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_stays_on_its_game_when_the_rows_change() {
+    fn the_selection_stays_on_its_line_among_the_sections() {
         let four = Some(game(4, Section::Whole));
 
         assert_eq!(kept_selection(&whole(&[1, 4]), four, 2), 1);
-    }
-
-    #[test]
-    fn a_selected_game_that_left_the_list_gives_its_place_to_the_next() {
-        let one = Some(game(1, Section::Whole));
-        let four = Some(game(4, Section::Whole));
-
-        assert_eq!(kept_selection(&whole(&[2, 4]), one, 1), 1);
-        assert_eq!(kept_selection(&whole(&[2, 1]), four, 2), 1);
-        assert_eq!(kept_selection(&[], four, 2), 0);
-        assert_eq!(kept_selection(&whole(&[2, 1]), None, 0), 0);
     }
 
     #[test]
@@ -2611,47 +2341,6 @@ mod tests {
             empty_text(false, would_try, true, true, ""),
             "No Would try votes match the filters"
         );
-    }
-
-    #[test]
-    fn scrolls_only_to_bring_the_row_into_view() {
-        assert_eq!(scroll_target(2, 2, 0.0, 320.0), None);
-        assert_eq!(scroll_target(2, 2, 100.0, 320.0), Some(64.0));
-        assert_eq!(scroll_target(12, 12, 0.0, 320.0), Some(96.0));
-        // With the title above it, the line needs one row more
-        assert_eq!(scroll_target(3, 4, 100.0, 320.0), Some(96.0));
-    }
-
-    #[test]
-    fn builds_only_the_rows_near_the_window() {
-        // 320 px is ten rows: a screen of ten more above and below.
-        assert_eq!(shown(0.0, 320.0, 689), 0..20);
-        assert_eq!(shown(3_200.0, 320.0, 689), 90..120);
-        assert_eq!(shown(3_216.0, 320.0, 689), 90..121);
-        assert_eq!(shown(rows_height(689) - 320.0, 320.0, 689), 669..689);
-        assert_eq!(shown(0.0, 320.0, 4), 0..4);
-        assert_eq!(shown(0.0, 320.0, 0), 0..0);
-    }
-
-    #[test]
-    fn a_list_sent_to_the_top_builds_the_top_rows_at_once() {
-        let (offset, height) = scrolled_to(Some((3_216.0, 320.0)), 0.0);
-        assert_eq!((offset, height), (0.0, 320.0));
-        assert_eq!(shown(offset, height, 689).start, 0);
-        assert_eq!(scrolled_to(None, 64.0), (64.0, FIRST_HEIGHT));
-    }
-
-    #[test]
-    fn the_spaces_and_the_rows_make_the_whole_list() {
-        for (offset, count) in [(0.0, 689), (3_216.0, 689), (21_728.0, 689), (0.0, 4)] {
-            let range = shown(offset, 320.0, count);
-            let total = rows_height(range.start)
-                + rows_height(range.len())
-                + rows_height(count - range.end);
-
-            assert_eq!(total, rows_height(count));
-        }
-        assert_eq!(rows_height(689), 689.0 * ROW_HEIGHT);
     }
 
     #[test]
