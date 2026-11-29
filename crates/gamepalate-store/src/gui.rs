@@ -642,7 +642,7 @@ mode = \"buy\"
 mode = \"later\"
 [refine.play]
 order = \"relevance\"
-             [refine.buy]
+[refine.buy]
 order = \"price\"
 wishlist = false",
         )
