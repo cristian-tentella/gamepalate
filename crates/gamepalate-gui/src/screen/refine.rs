@@ -59,6 +59,8 @@ pub struct Refine {
     capsules: Images<image::Allocation, AppId>,
     toasts: Toasts,
     played: Option<AppId>,
+    /// The game hidden last in Play, which Undo shows again.
+    hidden: Option<AppId>,
     showcase: Showcase,
 }
 
@@ -103,6 +105,8 @@ pub enum Message {
     Undone(Result<(), String>),
     Play,
     ShowInLibrary,
+    Hide,
+    HideSaved(AppId, String, Result<bool, String>),
     OpenInSteam,
     SettingsSaved(Result<(), String>),
     Open(Link),
@@ -141,6 +145,7 @@ impl Refine {
             capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             toasts: Toasts::default(),
             played: None,
+            hidden: None,
             showcase: Showcase::new(gamepalate),
         };
         let errors: Vec<String> = refine.reload();
@@ -269,6 +274,42 @@ impl Refine {
                 return Task::batch([toast, self.list.next(), self.find_matches()]);
             }
             Message::PlayedSaved(_, _, Err(error)) => return self.show_toast(error),
+            Message::Hide => {
+                if let Some(game) = self.current() {
+                    let (id, name) = (game.id, game.name.clone());
+                    let gamepalate = Arc::clone(&self.gamepalate);
+                    return Task::perform(
+                        async move {
+                            gamepalate
+                                .hide_game(id, true)
+                                .map_err(|error| sentence(&error.to_string()))
+                        },
+                        move |result| Message::HideSaved(id, name.clone(), result),
+                    );
+                }
+            }
+            Message::HideSaved(id, name, Ok(before)) => {
+                self.hidden = (!before).then_some(id);
+                let toast =
+                    self.toasts
+                        .show(format::hidden_text(&name), !before, Message::HideToast);
+                return Task::batch([toast, self.list.next(), self.find_matches()]);
+            }
+            Message::HideSaved(_, _, Err(error)) => return self.show_toast(error),
+            Message::Undo if self.mode == RefineMode::Play => {
+                if let Some(id) = self.hidden.take() {
+                    let gamepalate = Arc::clone(&self.gamepalate);
+                    return Task::perform(
+                        async move {
+                            gamepalate
+                                .hide_game(id, false)
+                                .map(|_| ())
+                                .map_err(|error| sentence(&error.to_string()))
+                        },
+                        Message::Undone,
+                    );
+                }
+            }
             Message::Undo => {
                 if let Some(id) = self.played.take() {
                     let gamepalate = Arc::clone(&self.gamepalate);
@@ -467,7 +508,8 @@ impl Refine {
             RefineMode::Buy if self.wishlist => ("Buy", "Your Would try and wishlist"),
             RefineMode::Buy => ("Buy", "Your Would try"),
         };
-        let count = format::count(self.side_of(mode).count() as u32);
+        let side = self.side_of(mode);
+        let count = shown_count(side.count(), side.games.len());
 
         button(
             row![
@@ -573,7 +615,7 @@ impl Refine {
         )
     }
 
-    /// Play and Show in library in Play; Open in Steam and the votes in Buy.
+    /// Play, Show in library and Hide in Play; Open in Steam and the votes in Buy.
     fn buttons(&self, width: f32) -> Element<'_, Message> {
         let game = self.current();
         let on_game = |message: Message| game.is_some().then_some(message);
@@ -582,6 +624,7 @@ impl Refine {
                 true,
                 on_game(Message::Play),
                 on_game(Message::ShowInLibrary),
+                on_game(Message::Hide),
             )
             .into(),
             RefineMode::Buy => {
@@ -989,6 +1032,19 @@ fn voted(game: &mut RefineGame, kind: VoteKind, today: &str) {
     }
 }
 
+/// How many games a mode shows, and of how many when the filters leave some out.
+fn shown_count(shown: usize, all: usize) -> String {
+    if shown < all {
+        format!(
+            "{} of {}",
+            format::count(shown as u32),
+            format::count(all as u32)
+        )
+    } else {
+        format::count(all as u32)
+    }
+}
+
 fn empty_text(mode: RefineMode) -> &'static str {
     match mode {
         RefineMode::Play => NO_PLAY,
@@ -998,7 +1054,7 @@ fn empty_text(mode: RefineMode) -> &'static str {
 
 /// The messages that vote, which Play has none of.
 fn votes(message: &Message) -> bool {
-    matches!(message, Message::Vote(_) | Message::Played | Message::Undo)
+    matches!(message, Message::Vote(_) | Message::Played)
 }
 
 fn scrolled_by_popup(message: Message, popup_open: bool) -> Message {
@@ -1255,9 +1311,18 @@ mod tests {
     }
 
     #[test]
+    fn the_count_says_how_many_the_filters_leave_out() {
+        assert_eq!(shown_count(240, 240), "240");
+        assert_eq!(shown_count(173, 240), "173 of 240");
+        assert_eq!(shown_count(0, 0), "0");
+    }
+
+    #[test]
     fn play_has_no_votes() {
         assert!(votes(&Message::Vote(Pick::Vote(VoteKind::WouldTry))));
         assert!(votes(&Message::Played));
+        assert!(!votes(&Message::Undo));
+        assert!(!votes(&Message::Hide));
         assert!(!votes(&Message::Play));
         assert!(!votes(&Message::Next));
     }

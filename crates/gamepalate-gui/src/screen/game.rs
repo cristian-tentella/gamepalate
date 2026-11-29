@@ -447,12 +447,13 @@ pub fn vote_buttons<'a, Message: 'a>(
         .align_y(Center)
 }
 
-/// Play and Show in library, the two buttons that take the place of the votes in Play.
-/// Both have the same width, which a narrow window makes smaller.
+/// Play, Show in library and Hide, the buttons that take the place of the votes in Play.
+/// All have the same width, which a narrow window makes smaller.
 pub fn backlog_buttons<'a, Message: Clone + 'a>(
     compact: bool,
     play: Option<Message>,
     show: Option<Message>,
+    hide: Option<Message>,
 ) -> Row<'a, Message> {
     row![
         action_button(compact, "Play", format::PLAY_TIP, style::primary, play),
@@ -463,6 +464,7 @@ pub fn backlog_buttons<'a, Message: Clone + 'a>(
             style::secondary,
             show
         ),
+        action_button(compact, "Hide", format::HIDE_TIP, style::secondary, hide),
     ]
     .spacing(VOTE_SPACING)
     .align_y(Center)

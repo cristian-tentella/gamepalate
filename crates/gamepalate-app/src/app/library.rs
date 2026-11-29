@@ -57,6 +57,20 @@ impl Gamepalate {
         Ok(before)
     }
 
+    /// Hides a game, or shows it again, with its multiplier as it was. The answer is whether it
+    /// was hidden before.
+    pub fn hide_game(&self, id: AppId, hidden: bool) -> Result<bool, GameCorrectionError> {
+        let correction = game_correction(id, &self.lock_corrections());
+        let before = self.correct_game(
+            id,
+            GameCorrection {
+                hidden,
+                ..correction
+            },
+        )?;
+        Ok(before.hidden)
+    }
+
     pub fn set_played_elsewhere(
         &self,
         id: AppId,

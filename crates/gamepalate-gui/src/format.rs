@@ -492,10 +492,15 @@ pub fn later_tip(days: i64) -> String {
 
 pub const PLAY_TIP: &str = "Starts the game in Steam, or installs it";
 pub const SHOW_IN_LIBRARY_TIP: &str = "Opens the game in your Steam library";
+pub const HIDE_TIP: &str = "Takes the game out of Play";
 pub const OPEN_IN_STEAM_TIP: &str = "Opens the store page in the Steam client";
 
 pub fn played_tip(hours: f64) -> String {
     format!("Counts as {hours} h of play, like a game in your Library")
+}
+
+pub fn hidden_text(name: &str) -> String {
+    format!("{name} is hidden")
 }
 
 pub fn elsewhere_text(name: &str, played: bool) -> String {
