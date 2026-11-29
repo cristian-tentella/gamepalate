@@ -11,7 +11,7 @@ use gamepalate_app::{
     TrailerPlace, Vote, VoteKind,
 };
 use iced::{
-    Center, ContentFit, Element, Event, Fill, Size, Subscription, Task, event,
+    Center, ContentFit, Element, Event, Fill, Right, Size, Subscription, Task, event,
     keyboard::{self, Key, key::Named},
     never,
     widget::{
@@ -49,6 +49,8 @@ const ROW_HEIGHT: f32 = 47.0;
 const CAPSULE_WIDTH: f32 = 74.0;
 const CAPSULE_HEIGHT: f32 = 35.0;
 const CAPSULE_RADIUS: f32 = 4.0;
+/// Two lines of a name in a row, the most it takes before it is cut.
+const NAME_HEIGHT: f32 = 2.0 * 1.3 * font::BAR_SIZE;
 /// Capsules are small, and scrolling back should not load them again.
 const CAPSULES_KEPT: usize = 200;
 const NO_PLAY: &str = "No games you haven't played";
@@ -522,20 +524,23 @@ impl Refine {
                 .into(),
         };
         let name = container(
-            text(&game.name)
+            text(row_name(&game.name))
                 .size(font::BAR_SIZE)
-                .wrapping(Wrapping::None),
+                .wrapping(Wrapping::WordOrGlyph),
         )
         .width(Fill)
+        .max_height(NAME_HEIGHT)
         .clip(true);
         let price = (self.mode == RefineMode::Buy).then(|| {
-            let discount = game
-                .price
-                .and_then(|price| price.discount)
-                .map(|discount| note(format::discount(discount.percent)).style(style::accent));
-            row![note(price_text(game.price, self.gamepalate.currency()))]
+            let discount = game.price.and_then(|price| price.discount).map(|discount| {
+                container(note(format::discount(discount.percent)).font(font::SEMIBOLD))
+                    .padding([1, 6])
+                    .style(style::discount_badge)
+            });
+            column![note(price_text(game.price, self.gamepalate.currency()))]
                 .push(discount)
-                .spacing(6)
+                .spacing(3)
+                .align_x(Right)
         });
 
         Some(
@@ -1025,6 +1030,11 @@ fn voted(game: &mut RefineGame, kind: VoteKind, today: &str) {
     }
 }
 
+/// The name for a row, without the ® and ™ that take room and say nothing there.
+fn row_name(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '®' | '™')).collect()
+}
+
 fn price_text(price: Option<Price>, currency: &Currency) -> String {
     price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
 }
@@ -1124,6 +1134,14 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_row_name_drops_the_marks() {
+        assert_eq!(
+            super::row_name("The Elder Scrolls III: Morrowind® Game of the Year Edition™"),
+            "The Elder Scrolls III: Morrowind Game of the Year Edition"
+        );
+    }
+
     use gamepalate_app::Discount;
     use iced::keyboard::{Location, Modifiers, key};
 
