@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     sync::Arc,
 };
@@ -76,9 +76,10 @@ pub struct Votes {
     capsules: Images<image::Allocation, AppId>,
     save_menu: SaveMenu,
     list_edit: ListEdit,
+    places: Places,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
     /// The saved Would try votes.
     Saved,
@@ -160,17 +161,41 @@ pub enum Message {
     CapsuleAllocated(AppId, Option<image::Allocation>),
 }
 
+/// The game selected last in each segment during the session: Votes opens there again, or on
+/// the first game when that one is not in the segment any more.
+#[derive(Clone, Debug, Default)]
+pub struct Places(HashMap<Filter, AppId>);
+
+impl Places {
+    /// The game to select in `filter`, if it is still among `lines`.
+    fn place(&self, filter: Filter, lines: &[Line]) -> Option<AppId> {
+        self.0.get(&filter).copied().filter(|&id| {
+            lines
+                .iter()
+                .any(|&line| game_list::Line::game(line) == Some(id))
+        })
+    }
+}
+
 impl Votes {
-    pub fn new(gamepalate: &Arc<Gamepalate>) -> (Votes, Task<Message>) {
-        Votes::opened(gamepalate, None)
+    pub fn new(gamepalate: &Arc<Gamepalate>, places: Places) -> (Votes, Task<Message>) {
+        Votes::opened(gamepalate, None, places)
     }
 
     /// Votes on a chip of its own, without saving it.
-    pub fn filtered(gamepalate: &Arc<Gamepalate>, filter: Filter) -> (Votes, Task<Message>) {
-        Votes::opened(gamepalate, Some(filter))
+    pub fn filtered(
+        gamepalate: &Arc<Gamepalate>,
+        filter: Filter,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
+        Votes::opened(gamepalate, Some(filter), places)
     }
 
-    fn opened(gamepalate: &Arc<Gamepalate>, chosen: Option<Filter>) -> (Votes, Task<Message>) {
+    fn opened(
+        gamepalate: &Arc<Gamepalate>,
+        chosen: Option<Filter>,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
         let saved = gamepalate.gui_settings().votes;
         let (filter, chip) = opening_chip(&saved, chosen);
         let (filters, passing, error) = match passing(gamepalate, &saved.filters) {
@@ -195,24 +220,30 @@ impl Votes {
             panel_open: false,
             tools_height: 0.0,
             search: String::new(),
-            list: GameList::new(LIST, game_list::ROW_HEIGHT),
+            list: GameList::new(LIST, game_list::ROW_HEIGHT)
+                .with_title_height(game_list::TITLE_HEIGHT),
             toasts: Toasts::default(),
             played: None,
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
             capsules: Images::with_capacity(game_list::PICTURES_KEPT),
             save_menu: SaveMenu::new(gamepalate),
             list_edit: ListEdit::default(),
+            places,
         };
-        votes.list.set_lines(votes.shown_rows());
+        let reopen = votes.reopen();
         let toast = error.map_or_else(Task::none, |error| votes.show_toast(error));
-        let task = Task::batch([votes.load(), toast]);
+        let task = Task::batch([reopen, votes.load(), toast]);
 
         (votes, task)
     }
 
-    pub fn showing(gamepalate: &Arc<Gamepalate>, id: AppId) -> (Votes, Task<Message>) {
-        let (mut votes, task) = Votes::new(gamepalate);
-        let Some(filter) = votes.games.get(&id).map(|game| Filter::of(&game.vote)) else {
+    pub fn showing(
+        gamepalate: &Arc<Gamepalate>,
+        id: AppId,
+        places: Places,
+    ) -> (Votes, Task<Message>) {
+        let (mut votes, task) = Votes::new(gamepalate, places);
+        let Some(filter) = votes.games.get(&id).map(segment_of) else {
             return (votes, task);
         };
         votes.filter = filter;
@@ -247,10 +278,11 @@ impl Votes {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Filter(filter) => {
+                self.places = self.places();
                 self.filter = filter;
                 self.chip = self.filter.into();
                 self.search.clear();
-                return Task::batch([self.refresh(), self.save_settings()]);
+                return Task::batch([self.reopen(), self.save_settings()]);
             }
             Message::Order(order) => {
                 self.order = order;
@@ -654,12 +686,12 @@ impl Votes {
 
     fn line(&self, index: usize, line: Line) -> Option<Element<'_, Message>> {
         let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
-        let fixed = |content: Element<'static, Message>| {
+        let fixed = |content: Element<'static, Message>, height: f32| {
             container(content)
                 .width(Fill)
-                .height(game_list::ROW_HEIGHT)
+                .height(height)
                 .padding([0, 12])
-                .center_y(game_list::ROW_HEIGHT)
+                .center_y(height)
                 .clip(true)
         };
         match line {
@@ -681,6 +713,7 @@ impl Votes {
                         .font(font::SEMIBOLD)
                         .wrapping(Wrapping::None)
                         .into(),
+                    game_list::TITLE_HEIGHT,
                 );
                 Some(match section {
                     Section::List(list) => self.list_edit.title(
@@ -702,6 +735,7 @@ impl Votes {
                         note(format!("No games in {name}"))
                             .style(style::muted)
                             .into(),
+                        game_list::ROW_HEIGHT,
                     )
                     .into(),
                 )
@@ -726,14 +760,17 @@ impl Votes {
         });
         let later =
             (sign == Some(Sign::Later)).then(|| note("Later ·".to_string()).style(style::muted));
+        let owned = game
+            .owned
+            .then(|| note("Owned ·".to_string()).style(style::muted));
         let save = shows_saved(self.filter, &game.vote).then(|| {
             text(font::BOOKMARK)
                 .font(font::ICONS)
                 .size(font::icon(SIGN_SIZE))
                 .style(style::muted)
         });
-        let before = (later.is_some() || save.is_some())
-            .then(|| row![].push(later).push(save).spacing(4).into());
+        let before = (later.is_some() || owned.is_some() || save.is_some())
+            .then(|| row![].push(later).push(owned).push(save).spacing(4).into());
         let name = game_list::row_name(before, &game.name);
         let positive = game
             .reviews
@@ -878,6 +915,29 @@ impl Votes {
     fn restart(&mut self) -> Task<Message> {
         let lines = self.shown_rows();
         self.list.restart(lines)
+    }
+
+    /// The lines of the segment, with the selection where it was last in the segment.
+    fn reopen(&mut self) -> Task<Message> {
+        let lines = self.shown_rows();
+        match self.places.place(self.filter, &lines) {
+            Some(id) => self.list.open_on(lines, id),
+            None => self.list.restart(lines),
+        }
+    }
+
+    /// The places with the game selected now, for the next time Votes opens. A selection among
+    /// the results of a search is not the segment's.
+    pub fn places(&self) -> Places {
+        let mut places = self.places.clone();
+        if let Some(id) = self
+            .list
+            .current()
+            .filter(|_| self.search.trim().is_empty())
+        {
+            places.0.insert(self.filter, id);
+        }
+        places
     }
 
     fn shown(&self) -> Shown<'_> {
@@ -1177,8 +1237,22 @@ fn count(games: &BTreeMap<AppId, VotedGame>, filter: Filter, shown: Shown) -> us
         .count()
 }
 
+/// A game you bought after voting it leaves Saved and Would try, which are the games to buy, and
+/// stays in All.
 fn in_segment(filter: Filter, shown: Shown, game: &VotedGame) -> bool {
-    filter.keeps(&game.vote) && shown.keeps(game)
+    filter.keeps(&game.vote) && !(game.owned && to_buy(filter)) && shown.keeps(game)
+}
+
+fn to_buy(filter: Filter) -> bool {
+    matches!(filter, Filter::Saved | Filter::WouldTry)
+}
+
+/// The segment a game opens in: that of its vote, or All for a game to buy that you own.
+fn segment_of(game: &VotedGame) -> Filter {
+    match Filter::of(&game.vote) {
+        filter if game.owned && to_buy(filter) => Filter::All,
+        filter => filter,
+    }
 }
 
 /// The lines of the list. With `lists`, Saved shows a section for each list, in their order,
@@ -1605,12 +1679,10 @@ mod tests {
 
     fn with_saved() -> BTreeMap<AppId, VotedGame> {
         let mut games = games();
-        let mut owned = saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false));
-        owned.owned = true;
         games.extend(by_id(vec![
             saved(voted(7, "Tunic", VoteKind::WouldTry, "2026-10-25", true)),
             saved(voted(8, "Celeste", VoteKind::WouldTry, "2026-10-30", false)),
-            owned,
+            saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false)),
         ]));
         games.get_mut(&AppId(2)).unwrap().vote.saved = true;
         games
@@ -2088,7 +2160,21 @@ mod tests {
     }
 
     #[test]
-    fn the_owned_games_stay_in_every_chip() {
+    fn each_segment_opens_on_its_last_game_while_it_is_there() {
+        let mut places = Places::default();
+        places.0.insert(Filter::WouldTry, AppId(4));
+        let lines = [
+            Line::Game(AppId(2), Section::Whole),
+            Line::Game(AppId(4), Section::Whole),
+        ];
+
+        assert_eq!(places.place(Filter::WouldTry, &lines), Some(AppId(4)));
+        assert_eq!(places.place(Filter::All, &lines), None);
+        assert_eq!(places.place(Filter::WouldTry, &lines[..1]), None);
+    }
+
+    #[test]
+    fn the_owned_games_leave_the_games_to_buy_and_stay_in_all() {
         let games = with_owned();
 
         assert_eq!(
@@ -2099,11 +2185,35 @@ mod tests {
                 Shown::default(),
                 ""
             ),
-            ids(&[2, 1, 4])
+            ids(&[2])
         );
-        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 3);
+        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 1);
         assert_eq!(count(&games, Filter::NotForMe, Shown::default()), 1);
         assert_eq!(count(&games, Filter::All, Shown::default()), 5);
+    }
+
+    #[test]
+    fn a_saved_game_bought_leaves_saved() {
+        let mut games = with_saved();
+        games.get_mut(&AppId(6)).unwrap().owned = true;
+
+        assert_eq!(
+            rows(&games, Filter::Saved, Order::Newest, Shown::default(), ""),
+            ids(&[8, 7, 2])
+        );
+        assert_eq!(count(&games, Filter::Saved, Shown::default()), 3);
+        assert!(rows(&games, Filter::All, Order::Newest, Shown::default(), "").contains(&AppId(6)));
+    }
+
+    #[test]
+    fn an_owned_game_to_buy_opens_in_all() {
+        let mut game = saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false));
+        assert_eq!(segment_of(&game), Filter::Saved);
+        game.owned = true;
+        assert_eq!(segment_of(&game), Filter::All);
+        let mut down = voted(7, "Inside", VoteKind::NotForMe, "2026-10-05", false);
+        down.owned = true;
+        assert_eq!(segment_of(&down), Filter::NotForMe);
     }
 
     #[test]

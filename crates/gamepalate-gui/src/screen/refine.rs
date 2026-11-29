@@ -6,8 +6,9 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, BuyOrder, BuySettings, FilterOptions, Gamepalate, PlayOrder, PlaySettings, RefineGame,
-    RefineMode, RefineSettings, RefineShow, Reviews, SearchOptions, TrailerPlace, Vote, VoteKind,
+    AppId, BuyOrder, BuySettings, FilterOptions, Gamepalate, ListId, PlayOrder, PlaySettings,
+    RefineGame, RefineMode, RefineSettings, RefineShow, Reviews, SaveChange, SearchOptions,
+    TrailerPlace,
 };
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
@@ -24,6 +25,7 @@ use super::{
     game::{self, Link, Pick},
     game_list::{self, GameList, Layout, PageKey, Step},
     library::handle,
+    save_menu::{self, SaveMenu},
     sentence,
     showcase::{self, Showcase, images::Images},
 };
@@ -60,6 +62,7 @@ pub struct Refine {
     played: Option<AppId>,
     /// The game hidden last in Play, which Undo shows again.
     hidden: Option<AppId>,
+    save_menu: SaveMenu,
     showcase: Showcase,
 }
 
@@ -97,7 +100,10 @@ pub enum Message {
     Scrolled(Viewport),
     Matched(u64, RefineMode, HashMap<AppId, f64>),
     Vote(Pick),
-    VoteSaved(AppId, VoteKind, Result<(), String>),
+    VoteSaved(Result<(), String>),
+    Save,
+    SaveMenu(save_menu::Message),
+    ListCreated(AppId, Result<ListId, String>),
     Played,
     PlayedSaved(AppId, String, Result<bool, String>),
     Undo,
@@ -145,6 +151,7 @@ impl Refine {
             toasts: Toasts::default(),
             played: None,
             hidden: None,
+            save_menu: SaveMenu::new(gamepalate),
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
         };
         let errors: Vec<String> = refine.reload();
@@ -177,6 +184,7 @@ impl Refine {
             self.showcase.stop_trailer();
         }
         let task = self.handle(message);
+        self.save_menu.keep_for(self.current().map(|game| game.id));
 
         Task::batch([task, self.load(), self.load_capsules()])
     }
@@ -239,19 +247,54 @@ impl Refine {
                                 .vote(id, kind, false, false)
                                 .map_err(|error| error.to_string())
                         },
-                        move |result| Message::VoteSaved(id, kind, result),
+                        Message::VoteSaved,
                     );
                     return Task::batch([save, self.show_toast(text), self.list.next()]);
                 }
             }
-            // The list stays as it is until the mode, the order or a filter changes
-            Message::VoteSaved(id, kind, Ok(())) => {
-                if let Some(game) = self.buy.games.get_mut(&id) {
-                    voted(game, kind, &jiff::Zoned::now().date().to_string());
+            // A game voted out of Buy leaves the list at once; the others keep their place
+            Message::VoteSaved(Ok(())) => return self.changed(),
+            Message::VoteSaved(Err(error)) => return self.show_toast(error),
+            Message::Save => {
+                if let Some(id) = self.current().map(|game| game.id) {
+                    self.save_menu.open(&self.gamepalate, id);
                 }
-                return self.find_matches();
             }
-            Message::VoteSaved(_, _, Err(error)) => return self.show_toast(error),
+            Message::SaveMenu(message) => {
+                let Some(game) = self
+                    .current()
+                    .filter(|game| self.save_menu.game() == Some(game.id))
+                else {
+                    return Task::none();
+                };
+                let id = game.id;
+                let (saved, lists) = saved_of(game);
+                let (action, task) = self.save_menu.update(message, saved, &lists);
+                let task = task.map(Message::SaveMenu);
+                return match action {
+                    Some(save_menu::Action::Save(change)) => {
+                        Task::batch([task, self.change_saved(id, change)])
+                    }
+                    Some(save_menu::Action::Create(name)) => {
+                        let gamepalate = Arc::clone(&self.gamepalate);
+                        let create = Task::perform(
+                            async move {
+                                gamepalate
+                                    .create_list(&name)
+                                    .map_err(|error| sentence(&error.to_string()))
+                            },
+                            move |result| Message::ListCreated(id, result),
+                        );
+                        Task::batch([task, create])
+                    }
+                    None => task,
+                };
+            }
+            Message::ListCreated(id, Ok(list)) => {
+                self.save_menu.created(&self.gamepalate);
+                return self.change_saved(id, SaveChange::AddTo(list));
+            }
+            Message::ListCreated(_, Err(error)) => self.save_menu.refused(error),
             Message::Played => {
                 if let Some(game) = self.current() {
                     let (id, name) = (game.id, game.name.clone());
@@ -270,7 +313,8 @@ impl Refine {
                 self.played = (!before).then_some(id);
                 let text = format::elsewhere_text(&name, true);
                 let toast = self.toasts.show(text, !before, Message::HideToast);
-                return Task::batch([toast, self.list.next(), self.find_matches()]);
+                let next = self.list.next();
+                return Task::batch([toast, next, self.changed()]);
             }
             Message::PlayedSaved(_, _, Err(error)) => return self.show_toast(error),
             Message::Hide => {
@@ -292,7 +336,8 @@ impl Refine {
                 let toast =
                     self.toasts
                         .show(format::hidden_text(&name), !before, Message::HideToast);
-                return Task::batch([toast, self.list.next(), self.find_matches()]);
+                let next = self.list.next();
+                return Task::batch([toast, next, self.changed()]);
             }
             Message::HideSaved(_, _, Err(error)) => return self.show_toast(error),
             Message::Undo if self.mode == RefineMode::Play => {
@@ -325,7 +370,7 @@ impl Refine {
             }
             Message::Undone(Ok(())) => {
                 let toast = self.show_toast("Undone".to_string());
-                return Task::batch([toast, self.find_matches()]);
+                return Task::batch([toast, self.changed()]);
             }
             Message::Undone(Err(error)) => return self.show_toast(error),
             Message::Play => {
@@ -369,6 +414,9 @@ impl Refine {
         let trailer = self.showcase.subscription().map(Message::Showcase);
         if !keys {
             return trailer;
+        }
+        if self.save_menu.is_open() {
+            return Subscription::batch([save_menu::keys().map(Message::SaveMenu), trailer]);
         }
         Subscription::batch([
             keyboard::listen().filter_map(key_message),
@@ -609,7 +657,12 @@ impl Refine {
                     self.gamepalate.would_try_hours(),
                     self.gamepalate.elsewhere_hours(),
                 );
-                let vote_width = game::vote_width(width, game::OPEN_IN_STEAM_SPACE);
+                let save_space = if game.is_some() {
+                    game::SAVE_SPACE
+                } else {
+                    0.0
+                };
+                let vote_width = game::vote_width(width, game::OPEN_IN_STEAM_SPACE + save_space);
                 let votes = game::vote_buttons(
                     |key, pick| {
                         let message = match pick {
@@ -630,7 +683,11 @@ impl Refine {
                         )
                     },
                     true,
-                    None,
+                    game.map(|game| {
+                        let (saved, lists) = saved_of(game);
+                        self.save_menu
+                            .save(saved, &lists, Some(Message::Save), Message::SaveMenu)
+                    }),
                 )
                 .width(Fill);
                 row![
@@ -701,6 +758,43 @@ impl Refine {
             }
         }
         errors
+    }
+
+    /// The games again after a vote, Played, Hide, Save or Undo: a game that left the mode goes
+    /// at once, and the selection stays on its game, or on the one that took its place.
+    fn changed(&mut self) -> Task<Message> {
+        let errors = self.reload();
+        let toasts: Vec<Task<Message>> = errors
+            .into_iter()
+            .map(|error| self.show_toast(error))
+            .collect();
+        let lines = self.shown_rows();
+        let refresh = self.list.refresh(lines);
+        let matches = self.find_matches();
+
+        Task::batch(toasts.into_iter().chain([refresh, matches]))
+    }
+
+    /// Saves the change to Save on `id`. The game stays selected.
+    fn change_saved(&mut self, id: AppId, change: SaveChange) -> Task<Message> {
+        let Some(game) = self.buy.games.get(&id) else {
+            return Task::none();
+        };
+        let text = match change {
+            SaveChange::Save | SaveChange::Unsave => format::save_toast(&game.name, change.saves()),
+            SaveChange::AddTo(list) => format::list_toast(self.save_menu.name(list), true),
+            SaveChange::RemoveFrom(list) => format::list_toast(self.save_menu.name(list), false),
+        };
+        let gamepalate = Arc::clone(&self.gamepalate);
+        let save = Task::perform(
+            async move {
+                gamepalate
+                    .save(id, change, false, false)
+                    .map_err(|error| error.to_string())
+            },
+            Message::VoteSaved,
+        );
+        Task::batch([save, self.show_toast(text)])
     }
 
     /// The games again, from the first at the top: after a change of mode, order or filter.
@@ -1001,12 +1095,11 @@ fn total(reviews: Option<&Reviews>) -> u32 {
     reviews.map_or(0, |reviews| reviews.total)
 }
 
-/// The vote just saved, on the game the list still shows.
-fn voted(game: &mut RefineGame, kind: VoteKind, today: &str) {
-    match &mut game.vote {
-        Some(vote) => vote.kind = kind,
-        None => game.vote = Some(Vote::new(kind, today)),
-    }
+/// Save on a game as the list knows it: saved or not, and its lists.
+fn saved_of(game: &RefineGame) -> (bool, BTreeSet<ListId>) {
+    game.vote.as_ref().map_or((false, BTreeSet::new()), |vote| {
+        (vote.saved, vote.lists.clone())
+    })
 }
 
 /// How many games a mode shows, and of how many when the filters leave some out.
@@ -1031,7 +1124,7 @@ fn empty_text(mode: RefineMode) -> &'static str {
 
 /// The messages that vote, which Play has none of.
 fn votes(message: &Message) -> bool {
-    matches!(message, Message::Vote(_) | Message::Played)
+    matches!(message, Message::Vote(_) | Message::Played | Message::Save)
 }
 
 fn scrolled_by_popup(message: Message, popup_open: bool) -> Message {
@@ -1051,6 +1144,7 @@ fn stopped_by_popup(message: &Message) -> bool {
             | Message::Next
             | Message::Vote(_)
             | Message::Played
+            | Message::Save
             | Message::Open(_)
             | Message::ToggleFilters
     )
@@ -1058,13 +1152,18 @@ fn stopped_by_popup(message: &Message) -> bool {
 
 /// A vote moves on: the trailer stops even on the last game.
 fn stops_the_trailer(message: &Message) -> bool {
-    matches!(message, Message::Vote(_) | Message::Played)
+    matches!(message, Message::Vote(_) | Message::Played | Message::Save)
 }
 
 fn acts_on_the_page(message: &Message) -> bool {
     matches!(
         message,
-        Message::Previous | Message::Next | Message::Vote(_) | Message::Played | Message::Open(_)
+        Message::Previous
+            | Message::Next
+            | Message::Vote(_)
+            | Message::Played
+            | Message::Save
+            | Message::Open(_)
     ) || matches!(message, Message::Showcase(message) if game_list::acts_on_the_page(message))
 }
 
@@ -1116,6 +1215,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
     }
 
     match key {
+        Key::Character(character) if game::save_key(&character) => Some(Message::Save),
         Key::Character(character) => game::pick_key(&character)
             .map(|pick| match pick {
                 Pick::Played => Message::Played,
@@ -1128,7 +1228,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, Price};
+    use gamepalate_app::{Discount, Price, VoteKind};
     use iced::keyboard::{Location, Modifiers, key};
 
     use super::*;
@@ -1257,26 +1357,6 @@ mod tests {
     }
 
     #[test]
-    fn a_vote_shows_on_the_game_without_leaving_the_list() {
-        let mut unvoted = game(1, "Alpha");
-        let mut wished = RefineGame {
-            vote: Some(Vote::new(VoteKind::WouldTry, "2026-11-01")),
-            ..game(2, "Beta")
-        };
-
-        voted(&mut unvoted, VoteKind::NotForMe, "2026-11-29");
-        voted(&mut wished, VoteKind::NotForMe, "2026-11-29");
-
-        assert_eq!(
-            unvoted.vote,
-            Some(Vote::new(VoteKind::NotForMe, "2026-11-29"))
-        );
-        let vote = wished.vote.unwrap();
-        assert_eq!(vote.kind, VoteKind::NotForMe);
-        assert_eq!(vote.date, "2026-11-01");
-    }
-
-    #[test]
     fn each_mode_keeps_its_own_order_in_gui_toml() {
         for order in PLAY_ORDERS {
             assert_eq!(Order::from(PlayOrder::from(order)), order);
@@ -1309,6 +1389,7 @@ mod tests {
     fn play_has_no_votes() {
         assert!(votes(&Message::Vote(Pick::Vote(VoteKind::WouldTry))));
         assert!(votes(&Message::Played));
+        assert!(votes(&Message::Save));
         assert!(!votes(&Message::Undo));
         assert!(!votes(&Message::Hide));
         assert!(!votes(&Message::Play));
@@ -1359,7 +1440,10 @@ mod tests {
             key_message(pressed_with(character("z"), Modifiers::CTRL)),
             Some(Message::Undo)
         ));
-        assert!(key_message(pressed(character("s"))).is_none());
+        assert!(matches!(
+            key_message(pressed(character("s"))),
+            Some(Message::Save)
+        ));
     }
 
     #[test]

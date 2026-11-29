@@ -97,6 +97,8 @@ pub struct App {
     /// The game on the sheet was picked in Browse: the sheet goes back to it.
     game_from_browse: bool,
     parked: Option<Parked>,
+    /// Where the selection was in each segment of Votes, for the session.
+    votes_places: votes::Places,
 }
 
 /// Discover set aside while another page is open, to come back to it as it was.
@@ -207,6 +209,7 @@ impl App {
             game_page: None,
             game_from_browse: false,
             parked: None,
+            votes_places: votes::Places::default(),
         };
         let task = match setup::start(FirstRun::check(None)) {
             Ok(gamepalate) => {
@@ -379,7 +382,8 @@ impl App {
                 let Some(gamepalate) = self.gamepalate.clone() else {
                     return Task::none();
                 };
-                let (votes, task) = Votes::filtered(&gamepalate, filter);
+                let places = self.votes_places();
+                let (votes, task) = Votes::filtered(&gamepalate, filter, places);
                 self.show(Screen::Votes(Box::new(votes)));
                 task.map(Message::Votes)
             }
@@ -900,7 +904,8 @@ impl App {
                 task.map(Message::Refine)
             }
             Page::Votes => {
-                let (votes, task) = Votes::new(&gamepalate);
+                let places = self.votes_places();
+                let (votes, task) = Votes::new(&gamepalate, places);
                 self.show(Screen::Votes(Box::new(votes)));
                 task.map(Message::Votes)
             }
@@ -925,6 +930,7 @@ impl App {
     /// Discover is set aside, not closed, when another page takes its place: coming back to it
     /// shows the same game at once.
     fn show(&mut self, screen: Screen) {
+        self.votes_places = self.votes_places();
         let left = std::mem::replace(&mut self.screen, screen);
         if matches!(self.screen, Screen::Discover(_)) {
             self.parked = None;
@@ -935,6 +941,14 @@ impl App {
                 discover,
                 revision: Some(gamepalate.revision()),
             });
+        }
+    }
+
+    /// The places of Votes, with the selection of the Votes on the screen, if it is there.
+    fn votes_places(&self) -> votes::Places {
+        match &self.screen {
+            Screen::Votes(votes) => votes.places(),
+            _ => self.votes_places.clone(),
         }
     }
 
@@ -1024,7 +1038,8 @@ impl App {
             self.show(Screen::Library(Box::new(library)));
             return task.map(Message::Library);
         }
-        let (votes, task) = Votes::showing(&gamepalate, id);
+        let places = self.votes_places();
+        let (votes, task) = Votes::showing(&gamepalate, id, places);
         self.show(Screen::Votes(Box::new(votes)));
         task.map(Message::Votes)
     }
