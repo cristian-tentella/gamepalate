@@ -468,7 +468,7 @@ impl GamePage {
 
         game::body(
             game::Body {
-                heading: column![game::title(&game.name)]
+                heading: column![game::detail_title(&game.name)]
                     .push(status)
                     .push(place)
                     .spacing(4)
@@ -482,26 +482,38 @@ impl GamePage {
                 ]
                 .spacing(28)
                 .into(),
+                cover: Box::new(move |width, height| {
+                    showcase
+                        .header(game.id, width, height)
+                        .map(Message::Showcase)
+                }),
                 gallery: Box::new(move |width, height| {
                     showcase
                         .gallery(game.id, width, height, scale)
                         .map(Message::Showcase)
                 }),
-                header: Box::new(move |width, height| {
-                    showcase
-                        .header(game.id, width, height)
-                        .map(Message::Showcase)
+                strip: Box::new(move |width| {
+                    match showcase.strip(game.id, game::short_keys(width, false)) {
+                        Some(strip) => game::strip(
+                            width,
+                            [
+                                strip.sheets.map(Message::Showcase),
+                                strip.features.map(Message::Showcase),
+                            ],
+                            strip.chips.map(|chips| chips.map(Message::Showcase)),
+                            None,
+                        ),
+                        None => space().into(),
+                    }
                 }),
-                below: Vec::new(),
-                side: [
-                    showcase.facts(game.id, &showcase.specific_tags()),
-                    showcase.description(game.id),
-                    showcase.more(game.id, true),
-                ]
-                .into_iter()
-                .flatten()
-                .map(|part| part.map(Message::Showcase))
-                .collect(),
+                below: showcase
+                    .description(game.id)
+                    .into_iter()
+                    .map(|part| part.map(Message::Showcase))
+                    .collect(),
+                facts: showcase
+                    .facts(game.id, &showcase.specific_tags())
+                    .map(|part| part.map(Message::Showcase)),
             },
             size,
             showcase::max_screenshot_width(scale),

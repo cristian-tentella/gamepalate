@@ -27,7 +27,7 @@ use crate::{font, sideways::sideways, style, video};
 
 const SCREENSHOTS_AHEAD: usize = 2;
 const MEDIA_SPACING: f32 = 14.0;
-const THUMBNAIL_HEIGHT: f32 = 65.0;
+const THUMBNAIL_HEIGHT: f32 = 49.0;
 const THUMBNAIL_WIDTH: f32 = THUMBNAIL_HEIGHT * 16.0 / 9.0;
 /// Around each thumbnail: the ring of the one shown, 2 px of accent 2 px away from it.
 const RING_ROOM: f32 = 4.0;
@@ -38,7 +38,7 @@ const ROW_GAP: f32 = 8.0;
 const FADE_WIDTH: f32 = 40.0;
 /// How far the thumbnail shown stays from the edges of the row.
 const ROW_MARGIN: f32 = 8.0;
-const THUMBNAIL_PLAY: f32 = 27.0;
+const THUMBNAIL_PLAY: f32 = 20.0;
 const THUMBNAIL_PLAY_SHADOW: f32 = 1.5;
 pub const SCREENSHOT_WIDTH: f32 = 820.0;
 const SOURCE_WIDTH: f32 = 1920.0;
@@ -1187,7 +1187,7 @@ mod tests {
             SCREENSHOT_WIDTH
         );
         assert_eq!(
-            screenshot_width(2000.0, 643.5, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 627.5, SCREENSHOT_WIDTH, 1280.0),
             1000.0
         );
         assert_eq!(
@@ -1198,9 +1198,9 @@ mod tests {
             screenshot_width(2000.0, 1200.0, SCREENSHOT_WIDTH, 1920.0),
             1920.0
         );
-        assert_eq!(screenshot_width(2000.0, 441.0, 400.0, 1280.0), 640.0);
+        assert_eq!(screenshot_width(2000.0, 425.0, 400.0, 1280.0), 640.0);
         assert_eq!(
-            screenshot_width(2000.0, 441.0, SCREENSHOT_WIDTH, 1280.0),
+            screenshot_width(2000.0, 425.0, SCREENSHOT_WIDTH, 1280.0),
             SCREENSHOT_WIDTH
         );
     }
@@ -1601,7 +1601,7 @@ mod tests {
 
     #[test]
     fn the_row_is_as_high_as_a_thumbnail_with_its_ring() {
-        assert_eq!(ROW_HEIGHT, 73.0);
+        assert_eq!(ROW_HEIGHT, 57.0);
         assert_eq!(thumbnail_left(0), RING_ROOM);
         assert_eq!(
             thumbnail_left(2) - thumbnail_left(1) - THUMBNAIL_WIDTH,

@@ -3,7 +3,7 @@ use iced::{
     Center, Element, Fill, Length, Size, mouse, never, padding,
     widget::{
         Container, Row, button, column, container, mouse_area, rich_text, row, rule, scrollable,
-        span, stack, text, tooltip,
+        space, span, stack, text, tooltip,
     },
 };
 
@@ -57,19 +57,36 @@ const COMPACT_KEY_GROUP_SPACING: f32 = 6.0;
 const TITLE_LINE_HEIGHT: f32 = 1.1;
 const BET_INSET: f32 = 8.0;
 const BADGE_PADDING: f32 = 2.0;
-/// The column beside the screenshots, at most and at least, and its share of a narrow room.
-const SIDE_WIDTH: f32 = 340.0;
-const MIN_SIDE_WIDTH: f32 = 260.0;
-const SIDE_SHARE: f32 = 0.38;
-/// Narrower screenshots than this put the column under them.
-const MIN_BESIDE_SHOT_WIDTH: f32 = 320.0;
-/// The heading above the screenshots: the name and two lines.
-const HEADING_HEIGHT: f32 = 84.0;
+/// The name on the page of one game, smaller than in Discover so the screenshot has the room.
+const DETAIL_TITLE_SIZE: f32 = 22.0;
+/// The cover beside the name, and in a narrow room.
+const COVER_WIDTH: f32 = 132.0;
+const NARROW_COVER_WIDTH: f32 = 96.0;
+/// Narrower screenshots than this put the reviews and the price under the name.
+const NARROW_WIDTH: f32 = 520.0;
+/// The heading above the screenshots: the cover, the name and its lines, the figures; taller
+/// when the figures go under the name.
+const HEADING_HEIGHT: f32 = 70.0;
+const NARROW_HEADING_HEIGHT: f32 = 140.0;
+/// The row under the thumbnails, with the space above it, kept above the fold.
+const STRIP_HEIGHT: f32 = 30.0;
+const STRIP_SPACING: f32 = 12.0;
+/// The facts beside the description, and the narrowest screenshots that keep them there.
+const FACTS_WIDTH: f32 = 260.0;
+/// Under these widths the row under the thumbnails takes the short labels of the sheets, with
+/// the links and without; under the last one the links go on a line of their own.
+const LONG_KEYS_WITH_LINKS: f32 = 800.0;
+const LONG_KEYS: f32 = 520.0;
+const ONE_ROW_WITH_LINKS: f32 = 680.0;
+const STRIP_LINE_SPACING: f32 = 8.0;
+const MIN_FACTS_BESIDE: f32 = 600.0;
+/// The share of the page the screenshot takes, centered, unless the room is narrow.
+const SHOT_SHARE: f32 = 0.85;
 /// The screenshots shrink down to this to fit the height.
 const MIN_SHOT_WIDTH: f32 = 240.0;
 const BODY_SPACING: f32 = 18.0;
 const BODY_GAP: f32 = 24.0;
-const SIDE_SPACING: f32 = 14.0;
+const COVER_GAP: f32 = 16.0;
 const SCROLLBAR_GAP: f32 = 12.0;
 pub const PRICE_GAP: f32 = 4.0;
 const COMPACT_VOTE_SIZE: f32 = 14.0;
@@ -109,8 +126,17 @@ pub fn open(link: Link, name: &str, store_url: &str) {
 }
 
 pub fn title<'a, Message: 'a>(name: &'a str) -> Element<'a, Message> {
+    sized_title(name, font::TITLE_SIZE)
+}
+
+/// The name on the page of one game, in Votes, Refine and the game sheet.
+pub fn detail_title<'a, Message: 'a>(name: &'a str) -> Element<'a, Message> {
+    sized_title(name, DETAIL_TITLE_SIZE)
+}
+
+fn sized_title<'a, Message: 'a>(name: &'a str, size: f32) -> Element<'a, Message> {
     text(name)
-        .size(font::TITLE_SIZE)
+        .size(size)
         .font(font::SEMIBOLD)
         .line_height(TITLE_LINE_HEIGHT)
         .into()
@@ -562,77 +588,158 @@ pub struct Body<'a, Message> {
     pub heading: Element<'a, Message>,
     /// The reviews and the price, right of the heading.
     pub figures: Element<'a, Message>,
+    /// The cover beside the name, at the width and height given.
+    pub cover: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
     /// The screenshots, at the width and height given.
     pub gallery: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
-    /// What goes under the screenshots, as wide as them: the description.
+    /// The row under the thumbnails, at the width given: the sheets, the features, the links.
+    pub strip: Box<dyn FnOnce(f32) -> Element<'a, Message> + 'a>,
+    /// What goes under the row: the description.
     pub below: Vec<Element<'a, Message>>,
-    /// The header image, at the width and height given.
-    pub header: Box<dyn FnOnce(f32, f32) -> Element<'a, Message> + 'a>,
-    /// What goes under the header image: the description, the facts.
-    pub side: Vec<Element<'a, Message>>,
+    /// The year, the developers and the tags, beside the description or under it.
+    pub facts: Option<Element<'a, Message>>,
 }
 
-/// One game in `size`: the heading and the figures on top, then the screenshots with what goes
-/// under them and a column beside them, or above it when the room is narrow. The screenshots shrink until they fit the
-/// height.
+/// One game in `size`: the cover, the heading and the figures on top, then the screenshots as
+/// wide as the room, the row of keys and links, and the description with the facts. The
+/// screenshots shrink until the row under them fits the height.
 pub fn body<'a, Message: 'a>(
     parts: Body<'a, Message>,
     size: Size,
     max_shot_width: f32,
 ) -> Element<'a, Message> {
-    let (beside, shot_width, side_width) = body_layout(size, max_shot_width);
-    let header_width = side_width.min(SIDE_WIDTH);
-    let side = column![(parts.header)(header_width, header_width * 215.0 / 460.0)]
-        .extend(parts.side)
-        .spacing(SIDE_SPACING)
-        .width(side_width);
-    let gallery = column![(parts.gallery)(shot_width, shot_width * 9.0 / 16.0)]
-        .extend(parts.below)
-        .spacing(BODY_SPACING)
-        .width(shot_width);
-    let top = row![container(parts.heading).width(Fill), parts.figures].spacing(BODY_GAP);
-
-    let content: Element<'a, Message> = if beside {
-        column![top, row![gallery, side].spacing(BODY_GAP)]
-            .spacing(BODY_SPACING)
-            .width(shot_width + BODY_GAP + side_width)
-            .into()
+    let layout = body_layout(size, max_shot_width);
+    let (shot, width) = (layout.shot, layout.width);
+    let cover = (parts.cover)(layout.cover, layout.cover * 215.0 / 460.0);
+    let named = row![cover, container(parts.heading).width(Fill)]
+        .spacing(COVER_GAP)
+        .align_y(Center);
+    let top: Element<'a, Message> = if layout.narrow {
+        column![named, parts.figures].spacing(STRIP_SPACING).into()
     } else {
-        column![top, gallery, side]
+        row![named, parts.figures]
+            .spacing(BODY_GAP)
+            .align_y(Center)
+            .into()
+    };
+    let gallery = column![
+        container((parts.gallery)(shot, shot * 9.0 / 16.0)).center_x(Fill),
+        (parts.strip)(width)
+    ]
+    .spacing(STRIP_SPACING);
+    let lower: Element<'a, Message> = if layout.facts_beside {
+        row![
+            column(parts.below).spacing(BODY_SPACING).width(Fill),
+            column![].push(parts.facts).width(FACTS_WIDTH),
+        ]
+        .spacing(BODY_GAP)
+        .into()
+    } else {
+        column(parts.below)
+            .push(parts.facts)
             .spacing(BODY_SPACING)
-            .width(shot_width)
             .into()
     };
 
     scrollable(
-        container(content)
-            .center_x(Fill)
-            .padding(padding::right(SCROLLBAR_GAP)),
+        container(
+            column![top, gallery, lower]
+                .spacing(BODY_SPACING)
+                .width(width),
+        )
+        .center_x(Fill)
+        .padding(padding::right(SCROLLBAR_GAP)),
     )
     .height(Fill)
     .into()
 }
 
-/// Whether the column goes beside the screenshots, how wide the screenshots are, and how wide
-/// the column is. The column narrows and the screenshots shrink before the column goes under
-/// them, where reading it takes scrolling.
-fn body_layout(size: Size, max_shot_width: f32) -> (bool, f32, f32) {
-    let width = size.width - SCROLLBAR_GAP;
-    let side = (width * SIDE_SHARE).clamp(MIN_SIDE_WIDTH, SIDE_WIDTH);
-    let beside = width - side - BODY_GAP >= MIN_BESIDE_SHOT_WIDTH;
-    let room = if beside {
-        width - side - BODY_GAP
-    } else {
-        width
-    };
-    let shot = showcase::screenshot_width(
-        room,
-        size.height - HEADING_HEIGHT - BODY_SPACING,
-        MIN_SHOT_WIDTH,
-        max_shot_width,
-    );
+/// Whether the row under the thumbnails, `width` wide, takes the short labels of the sheets.
+pub fn short_keys(width: f32, links: bool) -> bool {
+    width
+        < if links {
+            LONG_KEYS_WITH_LINKS
+        } else {
+            LONG_KEYS
+        }
+}
 
-    (beside, shot, if beside { side } else { shot })
+/// The row under the thumbnails: the keys of the sheets and the features on the left, the links
+/// on the right, and the chips of the features under them when they are open. When the links
+/// don't fit, the row wraps.
+pub fn strip<'a, Message: 'a>(
+    width: f32,
+    keys: [Element<'a, Message>; 2],
+    chips: Option<Element<'a, Message>>,
+    links: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let line: Element<'a, Message> = match links {
+        Some(links) if width >= ONE_ROW_WITH_LINKS => row(keys)
+            .push(space().width(Fill))
+            .push(links)
+            .spacing(ACTION_SPACING)
+            .height(STRIP_HEIGHT)
+            .align_y(Center)
+            .into(),
+        links => row(keys)
+            .push(links)
+            .spacing(ACTION_SPACING)
+            .align_y(Center)
+            .wrap()
+            .vertical_spacing(STRIP_LINE_SPACING)
+            .into(),
+    };
+
+    column![line].push(chips).spacing(STRIP_LINE_SPACING).into()
+}
+
+/// How one game's page fits a room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BodyLayout {
+    /// The width of the screenshots, centered on the page.
+    shot: f32,
+    /// The width of everything else on the page.
+    width: f32,
+    cover: f32,
+    /// The reviews and the price go under the name.
+    narrow: bool,
+    facts_beside: bool,
+}
+
+/// The screenshot takes [`SHOT_SHARE`] of the width, unless the height can't hold it with the
+/// heading above and the row of keys under the thumbnails; then the page narrows with it. In a
+/// narrow room it takes the whole width.
+fn body_layout(size: Size, max_shot_width: f32) -> BodyLayout {
+    let room = size.width - SCROLLBAR_GAP;
+    let shot_under = |width: f32, heading: f32| {
+        showcase::screenshot_width(
+            width,
+            size.height - heading - BODY_SPACING - STRIP_SPACING - STRIP_HEIGHT,
+            MIN_SHOT_WIDTH,
+            max_shot_width,
+        )
+    };
+    let shot = shot_under(room * SHOT_SHARE, HEADING_HEIGHT);
+    let width = room.min(shot / SHOT_SHARE);
+    let narrow = width < NARROW_WIDTH;
+    let (shot, width) = if narrow {
+        let shot = shot_under(room, NARROW_HEADING_HEIGHT);
+        (shot, shot)
+    } else {
+        (shot, width)
+    };
+
+    BodyLayout {
+        shot,
+        width,
+        cover: if narrow {
+            NARROW_COVER_WIDTH
+        } else {
+            COVER_WIDTH
+        },
+        narrow,
+        facts_beside: width >= MIN_FACTS_BESIDE,
+    }
 }
 
 #[cfg(test)]
@@ -659,40 +766,56 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_room_puts_the_whole_column_beside_the_screenshots() {
-        let (beside, shot, side) = body_layout(Size::new(1100.0, 900.0), 1200.0);
+    fn a_tall_room_gives_the_screenshot_its_share_of_the_whole_width() {
+        let layout = body_layout(Size::new(1100.0, 900.0), 1200.0);
 
-        assert!(beside);
-        assert_eq!(side, SIDE_WIDTH);
-        assert_eq!(shot, 1100.0 - SCROLLBAR_GAP - SIDE_WIDTH - BODY_GAP);
+        assert_eq!(layout.width, 1100.0 - SCROLLBAR_GAP);
+        assert_eq!(layout.shot, (1100.0 - SCROLLBAR_GAP) * SHOT_SHARE);
+        assert_eq!(layout.cover, COVER_WIDTH);
+        assert!(!layout.narrow);
+        assert!(layout.facts_beside);
     }
 
     #[test]
-    fn a_narrower_room_narrows_the_column_and_keeps_it_beside() {
-        let (beside, shot, side) = body_layout(Size::new(800.0, 900.0), 1200.0);
+    fn a_short_room_shrinks_the_screenshot_and_the_page_to_keep_the_row_of_keys_in_view() {
+        let layout = body_layout(Size::new(1100.0, 630.0), 1536.0);
+        let under = HEADING_HEIGHT + BODY_SPACING + STRIP_SPACING + STRIP_HEIGHT;
 
-        assert!(beside);
-        assert!((MIN_SIDE_WIDTH..SIDE_WIDTH).contains(&side));
-        assert_eq!(shot, 800.0 - SCROLLBAR_GAP - side - BODY_GAP);
+        assert_eq!(
+            layout.shot,
+            showcase::screenshot_width(f32::MAX, 630.0 - under, MIN_SHOT_WIDTH, 1536.0)
+        );
+        assert!(layout.shot < (1100.0 - SCROLLBAR_GAP) * SHOT_SHARE);
+        assert_eq!(layout.width, layout.shot / SHOT_SHARE);
     }
 
     #[test]
-    fn only_a_very_narrow_room_puts_the_column_under_the_screenshots() {
-        let (beside, shot, side) = body_layout(Size::new(560.0, 900.0), 1200.0);
+    fn the_screenshots_never_shrink_below_the_least_width() {
+        let layout = body_layout(Size::new(1100.0, 150.0), 1200.0);
 
-        assert!(!beside);
-        assert_eq!(shot, 560.0 - SCROLLBAR_GAP);
-        assert_eq!(side, shot);
+        assert_eq!(layout.shot, MIN_SHOT_WIDTH);
     }
 
     #[test]
-    fn the_screenshots_shrink_to_fit_a_short_room() {
-        let (_, tall, _) = body_layout(Size::new(1100.0, 900.0), 1200.0);
-        let (_, short, _) = body_layout(Size::new(1100.0, 400.0), 1200.0);
-        let (_, tiny, _) = body_layout(Size::new(1100.0, 150.0), 1200.0);
+    fn a_narrow_room_puts_the_figures_under_the_name_with_a_smaller_cover() {
+        let layout = body_layout(Size::new(480.0, 900.0), 1200.0);
 
-        assert!(short < tall);
-        assert_eq!(tiny, MIN_SHOT_WIDTH);
+        assert!(layout.narrow);
+        assert_eq!(layout.cover, NARROW_COVER_WIDTH);
+        assert_eq!(layout.shot, 480.0 - SCROLLBAR_GAP);
+        assert_eq!(layout.width, layout.shot);
+    }
+
+    #[test]
+    fn narrow_screenshots_put_the_facts_under_the_description() {
+        let wide = body_layout(Size::new(MIN_FACTS_BESIDE + SCROLLBAR_GAP, 900.0), 1200.0);
+        let narrow = body_layout(
+            Size::new(MIN_FACTS_BESIDE + SCROLLBAR_GAP - 1.0, 900.0),
+            1200.0,
+        );
+
+        assert!(wide.facts_beside);
+        assert!(!narrow.facts_beside);
     }
 
     #[test]

@@ -632,6 +632,19 @@ impl Showcase {
             .map(|details| more(id, details, open, reviews, compact))
     }
 
+    /// The row under the thumbnails: the keys of the sheets and the features, as separate
+    /// pieces, with the chips of the features when they are open.
+    pub fn strip(&self, id: AppId, compact: bool) -> Option<Strip<'_>> {
+        let open = self.features_open;
+        let reviews = self.has_reviews && self.shown == Some(id);
+
+        self.pages.details(id).map(|details| Strip {
+            sheets: sheets(reviews, compact),
+            features: features_header(open),
+            chips: open.then(|| feature_chips(id, details)),
+        })
+    }
+
     fn load_details(&mut self, upcoming: &[AppId], nearby: &[AppId]) -> Task<Message> {
         let ahead = if self.current_is_loaded() {
             DETAILS_AHEAD
@@ -714,15 +727,35 @@ fn more(
     reviews: bool,
     compact: bool,
 ) -> Element<'_, Message> {
-    let store = &details.store;
-    let sheets = game::key_group(
+    let menu = column![features_header(open)]
+        .push(open.then(|| feature_chips(id, details)))
+        .spacing(8);
+
+    column![sheets(reviews, compact)]
+        .push(menu)
+        .spacing(MORE_SPACING)
+        .into()
+}
+
+/// The pieces of the row under the thumbnails, from [`Showcase::strip`].
+pub struct Strip<'a> {
+    pub sheets: Element<'a, Message>,
+    pub features: Element<'a, Message>,
+    pub chips: Option<Element<'a, Message>>,
+}
+
+fn sheets<'a>(reviews: bool, compact: bool) -> Element<'a, Message> {
+    game::key_group(
         sheet_keys(reviews, compact)
             .into_iter()
             .map(|(key, label, message)| (key, label, Some(message)))
             .collect(),
         compact,
-    );
-    let header = button(
+    )
+}
+
+fn features_header<'a>(open: bool) -> Element<'a, Message> {
+    button(
         row![
             text("Features").size(font::BAR_SIZE),
             text(if open { OPENED } else { CLOSED })
@@ -734,21 +767,21 @@ fn more(
     )
     .padding(0)
     .style(style::list_row(false))
-    .on_press(Message::ToggleFeatures);
-    // The Steam Deck first, then the modes and the controller.
-    let chips = open.then(|| {
-        let features = format::features(&details.modes, store.controller)
-            .into_iter()
-            .map(|feature| chip(feature, style::tag));
+    .on_press(Message::ToggleFeatures)
+    .into()
+}
 
-        row(std::iter::once(deck::chip_of(id, details)).chain(features))
-            .spacing(6)
-            .wrap()
-            .vertical_spacing(6)
-    });
-    let menu = column![header].push(chips).spacing(8);
+/// The Steam Deck first, then the modes and the controller.
+fn feature_chips(id: AppId, details: &GameDetails) -> Element<'_, Message> {
+    let features = format::features(&details.modes, details.store.controller)
+        .into_iter()
+        .map(|feature| chip(feature, style::tag));
 
-    column![sheets].push(menu).spacing(MORE_SPACING).into()
+    row(std::iter::once(deck::chip_of(id, details)).chain(features))
+        .spacing(6)
+        .wrap()
+        .vertical_spacing(6)
+        .into()
 }
 
 /// One chip of Features.

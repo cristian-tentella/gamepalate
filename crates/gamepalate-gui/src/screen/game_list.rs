@@ -374,14 +374,12 @@ pub fn page<'a, M: Clone + 'a>(
             .style(style::muted)
             .into(),
     };
-    let links: Element<'a, M> =
-        game::link_buttons(font::NOTE_SIZE, |link| Some(on_link(link))).into();
     let id = game.id;
     let bet = game.bet_every;
 
     game::body(
         game::Body {
-            heading: column![game::title(game.name)]
+            heading: column![game::detail_title(game.name)]
                 .push(game.under_name)
                 .spacing(4)
                 .into(),
@@ -392,26 +390,35 @@ pub fn page<'a, M: Clone + 'a>(
                 .push(price)
                 .spacing(28)
                 .into(),
+            cover: Box::new(move |width, height| {
+                game::with_bet(showcase.header(id, width, height).map(on_showcase), bet)
+            }),
             gallery: Box::new(move |width, height| {
                 showcase.gallery(id, width, height, scale).map(on_showcase)
             }),
-            header: Box::new(move |width, height| {
-                game::with_bet(showcase.header(id, width, height).map(on_showcase), bet)
+            strip: Box::new(move |width| {
+                let links = game::link_buttons(font::NOTE_SIZE, |link| Some(on_link(link)));
+                match showcase.strip(id, game::short_keys(width, true)) {
+                    Some(strip) => game::strip(
+                        width,
+                        [
+                            strip.sheets.map(on_showcase),
+                            strip.features.map(on_showcase),
+                        ],
+                        strip.chips.map(|chips| chips.map(on_showcase)),
+                        Some(links.into()),
+                    ),
+                    None => links.into(),
+                }
             }),
             below: showcase
                 .description(id)
                 .into_iter()
                 .map(|part| part.map(on_showcase))
                 .collect(),
-            side: [
-                showcase.facts(id, &showcase.specific_tags()),
-                showcase.more(id, true),
-            ]
-            .into_iter()
-            .flatten()
-            .map(|part| part.map(on_showcase))
-            .chain([links])
-            .collect(),
+            facts: showcase
+                .facts(id, &showcase.specific_tags())
+                .map(|part| part.map(on_showcase)),
         },
         size,
         showcase::max_screenshot_width(scale),
