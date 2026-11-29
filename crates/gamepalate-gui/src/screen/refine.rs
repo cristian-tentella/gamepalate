@@ -45,7 +45,7 @@ const BUY_ORDERS: [Order; 4] = [
 const LIST: Id = Id::new("refine-list");
 // The summary of the filters fits the list on one line.
 const SUMMARY_CHARS: usize = 46;
-const ROW_HEIGHT: f32 = 47.0;
+const ROW_HEIGHT: f32 = 54.0;
 const CAPSULE_WIDTH: f32 = 74.0;
 const CAPSULE_HEIGHT: f32 = 35.0;
 const CAPSULE_RADIUS: f32 = 4.0;
