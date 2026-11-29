@@ -461,10 +461,10 @@ pub fn backlog_buttons<'a, Message: Clone + 'a>(
             compact,
             "Show in library",
             format::SHOW_IN_LIBRARY_TIP,
-            style::secondary,
+            style::outlined,
             show
         ),
-        action_button(compact, "Hide", format::HIDE_TIP, style::secondary, hide),
+        action_button(compact, "Hide", format::HIDE_TIP, style::outlined, hide),
     ]
     .spacing(VOTE_SPACING)
     .align_y(Center)

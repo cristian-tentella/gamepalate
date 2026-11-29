@@ -148,6 +148,24 @@ pub fn quiet_action(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// The edge of an action in the accent color, next to a filled one: Show in library and Hide.
+pub fn outlined(theme: &Theme, status: button::Status) -> button::Style {
+    let quiet = quiet_action(theme, status);
+    let edge = match status {
+        button::Status::Disabled => quiet.text_color,
+        _ => quiet.text_color.scale_alpha(0.6),
+    };
+
+    button::Style {
+        border: Border {
+            color: edge,
+            width: 1.0,
+            ..quiet.border
+        },
+        ..quiet
+    }
+}
+
 pub fn key_action(theme: &Theme, status: button::Status) -> button::Style {
     let text_color = match status {
         button::Status::Hovered | button::Status::Pressed => {
