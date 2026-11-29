@@ -595,7 +595,7 @@ impl Browse {
         Task::batch(self.capsules_to_load().into_iter().map(|id| {
             let gamepalate = Arc::clone(gamepalate);
             Task::perform(
-                async move { gamepalate.capsule(id).await.ok().map(handle) },
+                async move { gamepalate.small_capsule(id).await.ok().map(handle) },
                 move |handle| SearchMessage::Browse(Message::CapsuleLoaded(id, handle)),
             )
         }))
