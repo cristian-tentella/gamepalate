@@ -570,6 +570,7 @@ mod tests {
             }],
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 

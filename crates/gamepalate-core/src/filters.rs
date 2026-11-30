@@ -749,6 +749,7 @@ mod tests {
             tags: Vec::new(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         let signals = Signals {
             read_at: Timestamp(0),
@@ -803,6 +804,7 @@ mod tests {
             }],
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         Catalog::new(
             (1..=20)

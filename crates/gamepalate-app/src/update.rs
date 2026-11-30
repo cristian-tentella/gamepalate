@@ -611,7 +611,7 @@ async fn build_catalog<S: Get>(
     let currency = Currency::learn(prices.iter().map(|(cents, text)| (*cents, text.as_str())))
         .unwrap_or_else(Currency::italian);
 
-    let games = known.into_games();
+    let (games, upcoming) = known.into_games();
     let idf = match first.and_then(|first| first.tags).filter(|_| stopped) {
         Some(tags) => tags.idf_for(&games),
         None if stopped => {
@@ -626,7 +626,7 @@ async fn build_catalog<S: Get>(
         region,
     };
     Ok(BuiltCatalog {
-        catalog: Catalog::new(games, tags, idf, freshness, currency),
+        catalog: Catalog::new(games, tags, idf, freshness, currency).with_upcoming(upcoming),
         apps: ids.len(),
         asked: asked.len(),
         price_change_numbers: apps
@@ -695,7 +695,7 @@ impl BuiltCatalog {
 mod tests {
     use std::{fs, sync::Mutex};
 
-    use gamepalate_core::{catalog::idf_from, ids::TagId};
+    use gamepalate_core::{catalog::idf_from, game::ReleasePrecision, ids::TagId};
     use gamepalate_store::catalog::load_catalog;
     use serde_json::{Value, json};
 
@@ -719,6 +719,7 @@ mod tests {
         slow_first_batch: bool,
         batches: Mutex<Vec<Batch>>,
         page_size: usize,
+        upcoming: &'static [u32],
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -738,6 +739,14 @@ mod tests {
                 slow_first_batch: false,
                 batches: Mutex::new(Vec::new()),
                 page_size: usize::MAX,
+                upcoming: &[],
+            }
+        }
+
+        fn with_upcoming(apps: &[(u32, u64)], upcoming: &'static [u32]) -> FakeSteam {
+            FakeSteam {
+                upcoming,
+                ..FakeSteam::new(apps)
             }
         }
 
@@ -860,7 +869,10 @@ mod tests {
                         }
                         None => Ok(json!({ "response": { "store_items": ids
                             .iter()
-                            .map(|id| game(*id, self.formatted_price))
+                            .map(|id| match self.upcoming.contains(id) {
+                                true => upcoming_game(*id),
+                                false => game(*id, self.formatted_price),
+                            })
                             .collect::<Vec<_>>() } })),
                     }
                 }
@@ -891,6 +903,31 @@ mod tests {
                 "formatted_final_price": formatted_price,
             },
         })
+    }
+
+    fn upcoming_game(appid: u32) -> Value {
+        json!({
+            "id": appid,
+            "success": 1,
+            "name": format!("Upcoming {appid}"),
+            "type": 0,
+            "is_coming_soon": true,
+            "release": {
+                "steam_release_date": 1_900_000_000,
+                "is_coming_soon": true,
+                "coming_soon_display": "date_month",
+            },
+            "tags": [{ "tagid": 77, "weight": 100 }],
+        })
+    }
+
+    fn upcoming_ids(data_dir: &Path) -> Vec<u32> {
+        load_catalog(&data_dir.join("catalog.sqlite"))
+            .unwrap()
+            .upcoming()
+            .iter()
+            .map(|game| game.id.0)
+            .collect()
     }
 
     fn game_ids(data_dir: &Path) -> Vec<u32> {
@@ -1234,6 +1271,42 @@ mod tests {
             load_catalog(&catalog).unwrap().games(),
             load_catalog(&updated).unwrap().games()
         );
+    }
+
+    #[tokio::test]
+    async fn upcoming_games_are_kept_next_to_the_games_and_rebuilt_from_the_archive() {
+        let data = tempfile::tempdir().unwrap();
+        run_update(
+            data.path(),
+            &FakeSteam::with_upcoming(&[(1, 10), (2, 20)], &[2]),
+        )
+        .await
+        .unwrap();
+
+        let catalog = load_catalog(&data.path().join("catalog.sqlite")).unwrap();
+        assert_eq!(game_ids(data.path()), [1]);
+        assert_eq!(upcoming_ids(data.path()), [2]);
+        let upcoming = catalog.upcoming_game(AppId(2)).unwrap();
+        assert_eq!(upcoming.price, None);
+        assert_eq!(upcoming.release_date, Some(Timestamp(1_900_000_000_000)));
+        assert_eq!(upcoming.release_precision, ReleasePrecision::Month);
+        assert_eq!(catalog.idf, compute_idf(catalog.games()));
+        assert!(!catalog.idf.contains_key(&TagId(77)));
+        assert_eq!(
+            catalog.game(AppId(1)).unwrap().release_date,
+            Some(Timestamp(1_600_000_000_000))
+        );
+
+        fs::remove_file(data.path().join("catalog.sqlite")).unwrap();
+        rebuild_catalog(data.path()).await.unwrap();
+        assert_eq!(game_ids(data.path()), [1]);
+        assert_eq!(upcoming_ids(data.path()), [2]);
+
+        run_update(data.path(), &FakeSteam::new(&[(1, 10), (2, 21)]))
+            .await
+            .unwrap();
+        assert_eq!(game_ids(data.path()), [1, 2]);
+        assert!(upcoming_ids(data.path()).is_empty());
     }
 
     #[tokio::test]

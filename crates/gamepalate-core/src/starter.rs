@@ -204,6 +204,7 @@ mod tests {
             tags: Vec::new(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 

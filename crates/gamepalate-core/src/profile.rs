@@ -408,6 +408,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 

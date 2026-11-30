@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     currency::Currency,
-    game::Game,
+    game::{Game, UpcomingGame},
     ids::{AppId, TagId},
     region::Region,
     timestamp::Timestamp,
@@ -12,6 +12,7 @@ use crate::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Catalog {
     games: Vec<Game>,
+    upcoming: Vec<UpcomingGame>,
     pub tags: BTreeMap<TagId, TagName>,
     pub idf: BTreeMap<TagId, f64>,
     pub freshness: Freshness,
@@ -29,6 +30,7 @@ impl Catalog {
         games.sort_unstable_by_key(|game| game.id);
         Catalog {
             games,
+            upcoming: Vec::new(),
             tags,
             idf,
             freshness,
@@ -45,6 +47,25 @@ impl Catalog {
             .binary_search_by_key(&id, |game| game.id)
             .ok()
             .map(|i| &self.games[i])
+    }
+
+    /// The same catalog with these games still to come out, which the IDF
+    /// does not count.
+    pub fn with_upcoming(mut self, mut upcoming: Vec<UpcomingGame>) -> Catalog {
+        upcoming.sort_unstable_by_key(|game| game.id);
+        self.upcoming = upcoming;
+        self
+    }
+
+    pub fn upcoming(&self) -> &[UpcomingGame] {
+        &self.upcoming
+    }
+
+    pub fn upcoming_game(&self, id: AppId) -> Option<&UpcomingGame> {
+        self.upcoming
+            .binary_search_by_key(&id, |game| game.id)
+            .ok()
+            .map(|i| &self.upcoming[i])
     }
 }
 
@@ -160,6 +181,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 
@@ -176,6 +198,43 @@ mod tests {
 
         assert_eq!(idf[&TagId(5)], 2.0_f64.ln());
         assert_eq!(idf[&TagId(2)], (4.0_f64 / 3.0).ln());
+    }
+
+    #[test]
+    fn upcoming_games_stay_apart_and_leave_the_idf_alone() {
+        let games = vec![game_with_tags(1, &[(2, 1.0)]), game_with_tags(2, &[])];
+        let idf = compute_idf(&games);
+        let upcoming = |id: u32| UpcomingGame {
+            id: AppId(id),
+            name: String::new(),
+            price: None,
+            is_early_access: false,
+            tags: vec![GameTag {
+                id: TagId(5),
+                weight: 1.0,
+            }],
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: crate::game::ReleasePrecision::None,
+        };
+
+        let catalog = Catalog::new(
+            games,
+            BTreeMap::new(),
+            idf.clone(),
+            freshness(),
+            Currency::italian(),
+        )
+        .with_upcoming(vec![upcoming(9), upcoming(7)]);
+
+        assert_eq!(catalog.idf, idf);
+        assert_eq!(compute_idf(catalog.games()), idf);
+        let ids: Vec<AppId> = catalog.upcoming().iter().map(|game| game.id).collect();
+        assert_eq!(ids, [AppId(7), AppId(9)]);
+        assert!(catalog.upcoming_game(AppId(9)).is_some());
+        assert_eq!(catalog.game(AppId(9)), None);
+        assert_eq!(catalog.upcoming_game(AppId(1)), None);
     }
 
     #[test]

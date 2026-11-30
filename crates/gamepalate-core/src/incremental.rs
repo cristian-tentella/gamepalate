@@ -1,6 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::{game::Game, ids::AppId, store_item::StoreItem, timestamp::Timestamp};
+use crate::{
+    game::{Game, UpcomingGame},
+    ids::AppId,
+    store_item::{CatalogEntry, StoreItem},
+    timestamp::Timestamp,
+};
 
 pub fn changed_apps(
     current: impl IntoIterator<Item = (AppId, u64)>,
@@ -16,7 +21,7 @@ pub fn changed_apps(
 pub struct KnownApps {
     listed: HashSet<AppId>,
     now: Timestamp,
-    decided: HashMap<AppId, Option<Game>>,
+    decided: HashMap<AppId, Option<CatalogEntry>>,
 }
 
 impl KnownApps {
@@ -37,15 +42,24 @@ impl KnownApps {
             if !self.listed.contains(id) || self.decided.contains_key(id) {
                 continue;
             }
-            let game = found.remove(id).and_then(|item| item.into_game(self.now));
-            self.decided.insert(*id, game);
+            let entry = found.remove(id).and_then(|item| item.into_entry(self.now));
+            self.decided.insert(*id, entry);
             decided += 1;
         }
         decided
     }
 
-    pub fn into_games(self) -> Vec<Game> {
-        self.decided.into_values().flatten().collect()
+    /// The games out now and the games still to come out.
+    pub fn into_games(self) -> (Vec<Game>, Vec<UpcomingGame>) {
+        let mut games = Vec::new();
+        let mut upcoming = Vec::new();
+        for entry in self.decided.into_values().flatten() {
+            match entry {
+                CatalogEntry::Released(game) => games.push(game),
+                CatalogEntry::Upcoming(game) => upcoming.push(game),
+            }
+        }
+        (games, upcoming)
     }
 }
 
@@ -53,7 +67,7 @@ impl KnownApps {
 mod tests {
     use super::*;
     use crate::{
-        game::Reviews,
+        game::{ReleasePrecision, Reviews},
         ids::TagId,
         store_item::{ItemPrice, ItemTag},
     };
@@ -69,6 +83,7 @@ mod tests {
             is_early_access: false,
             is_coming_soon: false,
             release_date: Some(Timestamp(NOW.0 - 1)),
+            release_precision: ReleasePrecision::Day,
             price: Some(ItemPrice {
                 final_cents: 999,
                 original_cents: 999,
@@ -92,6 +107,7 @@ mod tests {
     fn names(known: KnownApps) -> Vec<(u32, String)> {
         let mut games: Vec<(u32, String)> = known
             .into_games()
+            .0
             .into_iter()
             .map(|game| (game.id.0, game.name))
             .collect();
@@ -156,8 +172,9 @@ mod tests {
 
         known.add(&[AppId(1), AppId(2)], vec![upcoming, ended]);
 
-        let games = known.into_games();
+        let (games, upcoming) = known.into_games();
         assert_eq!(games.len(), 2);
+        assert!(upcoming.is_empty());
         let ended = games.iter().find(|game| game.id == AppId(2)).unwrap();
         assert_eq!(ended.price.discount, None);
     }
@@ -169,5 +186,35 @@ mod tests {
         assert_eq!(known.add(&[AppId(1), AppId(3)], vec![item(1, "New")]), 1);
         assert_eq!(known.add(&[AppId(1), AppId(2)], vec![]), 1);
         assert_eq!(known.add(&[AppId(2)], vec![item(2, "Old")]), 0);
+    }
+
+    #[test]
+    fn upcoming_games_come_apart_from_the_games() {
+        let mut upcoming = item(2, "Upcoming");
+        upcoming.is_coming_soon = true;
+        let mut known = KnownApps::new([AppId(1), AppId(2)], NOW);
+
+        known.add(&[AppId(1), AppId(2)], vec![item(1, "Out"), upcoming]);
+
+        let (games, upcoming) = known.into_games();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, AppId(1));
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0].id, AppId(2));
+    }
+
+    #[test]
+    fn a_game_out_after_an_upcoming_answer_is_only_a_game() {
+        let mut before = item(1, "Before");
+        before.is_coming_soon = true;
+        let mut known = KnownApps::new([AppId(1)], NOW);
+
+        known.add(&[AppId(1)], vec![item(1, "Out")]);
+        known.add(&[AppId(1)], vec![before]);
+
+        let (games, upcoming) = known.into_games();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].name, "Out");
+        assert!(upcoming.is_empty());
     }
 }

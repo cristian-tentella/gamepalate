@@ -424,6 +424,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
 
         let games: Vec<Game> = played

@@ -825,6 +825,7 @@ games = [
                         .collect(),
                     developers: Vec::new(),
                     franchises: Vec::new(),
+                    release_date: None,
                 })
                 .collect();
             let catalog = Catalog::new(

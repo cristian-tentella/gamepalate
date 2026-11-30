@@ -109,6 +109,7 @@ mod tests {
             tags: Vec::new(),
             developers: developers.iter().map(|name| name.to_string()).collect(),
             franchises: franchises.iter().map(|name| name.to_string()).collect(),
+            release_date: None,
         }
     }
 

@@ -165,6 +165,7 @@ mod tests {
             tags: tags(tag_count),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         Catalog::new(
             vec![game(1, 2), game(2, 0)],

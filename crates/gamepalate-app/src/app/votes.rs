@@ -840,6 +840,7 @@ mod tests {
             tags: Vec::new(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         let catalog = catalog(vec![catalog_game.clone()]);
 
@@ -908,6 +909,7 @@ mod tests {
             tags: Vec::new(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 
