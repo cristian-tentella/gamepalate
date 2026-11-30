@@ -458,6 +458,7 @@ pub fn evaluate(inputs: &SearchInputs) -> Evaluation {
     let hours_by_source = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );
@@ -592,6 +593,7 @@ mod tests {
         let hours_by_source = hours_by_source(
             &signals,
             &votes,
+            &catalog,
             &corrections.played_elsewhere,
             &config.signals,
         );

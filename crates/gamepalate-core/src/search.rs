@@ -162,6 +162,7 @@ fn signals_search_taste(inputs: &SearchInputs) -> Taste {
     let hours = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );

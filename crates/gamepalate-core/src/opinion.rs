@@ -417,6 +417,50 @@ mod tests {
     }
 
     #[test]
+    fn a_not_for_me_on_an_upcoming_game_teaches_the_opinion_only_once_it_is_out() {
+        use crate::game::{ReleasePrecision, UpcomingGame};
+
+        let freshness = Freshness {
+            prices_updated_at: Timestamp(0),
+            tags_updated_at: Timestamp(0),
+            region: Region::ITALY,
+        };
+        let upcoming = UpcomingGame {
+            id: AppId(5),
+            name: "game 5".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        };
+        let votes = Votes::from([(AppId(5), vote(VoteKind::NotForMe))]);
+
+        let before = Catalog::new(
+            vec![game(1)],
+            BTreeMap::new(),
+            BTreeMap::new(),
+            freshness,
+            Currency::italian(),
+        )
+        .with_upcoming(vec![upcoming]);
+        assert!(training_rows(&votes, &before).is_empty());
+
+        let after = Catalog::new(
+            vec![game(1), game(5)],
+            BTreeMap::new(),
+            BTreeMap::new(),
+            freshness,
+            Currency::italian(),
+        );
+        let rows = training_rows(&votes, &after);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, 0.0);
+    }
+
+    #[test]
     fn ten_labels_of_each_kind_are_enough() {
         let enough = |would_try, not_for_me| {
             Labels {

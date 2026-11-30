@@ -219,6 +219,7 @@ fn source_label(source: HoursSource) -> &'static str {
         HoursSource::Wishlist => "Wishlist",
         HoursSource::Followed => "Followed",
         HoursSource::WouldTry => "Would try",
+        HoursSource::UpcomingWouldTry => "Would try, upcoming",
         HoursSource::Elsewhere => "Played elsewhere",
     }
 }
@@ -258,6 +259,13 @@ fn source_text(source: &SourceView, hours: &SignalsConfig) -> String {
                 each(hours.would_try_hours)
             )
         }
+        HoursSource::UpcomingWouldTry => {
+            format!(
+                "{}, {}",
+                votes_count(source.games),
+                each(hours.upcoming_would_try_hours)
+            )
+        }
         HoursSource::Elsewhere => {
             format!(
                 "{}, {}",
@@ -277,6 +285,7 @@ fn source_tooltip(source: HoursSource, hours: &SignalsConfig) -> String {
         HoursSource::Wishlist
         | HoursSource::Followed
         | HoursSource::WouldTry
+        | HoursSource::UpcomingWouldTry
         | HoursSource::Elsewhere => SETTINGS_HINT.to_string(),
     }
 }
@@ -290,7 +299,9 @@ fn source_message(source: HoursSource) -> Message {
         HoursSource::Followed => {
             Message::OpenLibrary(library::Filter::Followed, library::Sort::TasteWeight)
         }
-        HoursSource::WouldTry => Message::OpenVotes(Filter::WouldTry),
+        HoursSource::WouldTry | HoursSource::UpcomingWouldTry => {
+            Message::OpenVotes(Filter::WouldTry)
+        }
         HoursSource::Elsewhere => {
             Message::OpenLibrary(library::Filter::Elsewhere, library::Sort::TasteWeight)
         }
@@ -353,7 +364,7 @@ fn game_hours(game: &HoursGame) -> String {
         HoursSource::Played => format!("{:.0} h", game.hours),
         HoursSource::Wishlist => "wishlist".to_string(),
         HoursSource::Followed => "followed".to_string(),
-        HoursSource::WouldTry => "would try".to_string(),
+        HoursSource::WouldTry | HoursSource::UpcomingWouldTry => "would try".to_string(),
         HoursSource::Elsewhere => "elsewhere".to_string(),
     }
 }

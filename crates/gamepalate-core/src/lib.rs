@@ -32,4 +32,5 @@ pub mod tag_vector;
 pub mod taste;
 pub mod timestamp;
 pub mod turns;
+pub mod upcoming;
 pub mod votes;

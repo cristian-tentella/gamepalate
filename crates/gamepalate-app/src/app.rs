@@ -9,7 +9,7 @@ mod refine;
 mod votes;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -22,6 +22,7 @@ use gamepalate_core::{
     corrections::Corrections,
     families::Families,
     filters::TagNameError,
+    game::UpcomingGame,
     game_vector::{GameVector, game_vectors},
     ids::AppId,
     lists::Lists,
@@ -30,6 +31,7 @@ use gamepalate_core::{
         recommend_from,
     },
     timestamp::Timestamp,
+    upcoming::{UpcomingList, UpcomingOptions, upcoming},
     votes::Votes,
 };
 use gamepalate_steam::{
@@ -167,6 +169,41 @@ impl Gamepalate {
         })
         .map_err(RecommendError)
         .inspect_err(failed("could not recommend"))
+    }
+
+    /// The first page of the upcoming games for Discover.
+    pub fn upcoming(&self, options: &UpcomingOptions) -> Result<UpcomingList, RecommendError> {
+        self.upcoming_after(options, &HashSet::new())
+    }
+
+    /// The page of the upcoming games after `shown`, the games of the pages before.
+    pub fn upcoming_after(
+        &self,
+        options: &UpcomingOptions,
+        shown: &HashSet<AppId>,
+    ) -> Result<UpcomingList, RecommendError> {
+        self.with_inputs(|inputs| {
+            upcoming(
+                inputs,
+                options,
+                shown,
+                Timestamp(jiff::Timestamp::now().as_millisecond()),
+            )
+        })
+        .map_err(RecommendError)
+        .inspect_err(failed("could not list the upcoming games"))
+    }
+
+    /// A game still to come out, with the price of today if it has one.
+    pub fn upcoming_game(&self, id: AppId) -> Option<UpcomingGame> {
+        let now = Timestamp(jiff::Timestamp::now().as_millisecond());
+        self.files
+            .catalog
+            .upcoming_game(id)
+            .map(|game| UpcomingGame {
+                price: game.price.map(|price| price.as_of(now)),
+                ..game.clone()
+            })
     }
 
     /// Goes up at every change of the votes, lists, corrections or families: what a page made of them

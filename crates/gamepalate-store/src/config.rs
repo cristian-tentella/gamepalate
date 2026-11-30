@@ -73,6 +73,7 @@ struct SignalsSection {
     wishlist_cap: Option<f64>,
     followed_hours: Option<f64>,
     would_try_hours: Option<f64>,
+    upcoming_would_try_hours: Option<f64>,
     elsewhere_hours: Option<f64>,
     steam_client_hours: Option<bool>,
     steam_client_accounts: Option<bool>,
@@ -297,6 +298,12 @@ fn parse_config(text: &str) -> Result<Config, ConfigError> {
             "signals.would_try_hours",
             file.signals.would_try_hours,
             base.signals.would_try_hours,
+            Range::AtLeast(0.0),
+        )?,
+        upcoming_would_try_hours: number(
+            "signals.upcoming_would_try_hours",
+            file.signals.upcoming_would_try_hours,
+            base.signals.upcoming_would_try_hours,
             Range::AtLeast(0.0),
         )?,
         elsewhere_hours: number(
@@ -872,6 +879,20 @@ steam_client_hours = true
         assert_eq!(config.relevance.votes_weight, 0.0);
         assert_eq!(config.results.min_positive_percent, 0);
         assert_eq!(config.results.bet_every, 5);
+    }
+
+    #[test]
+    fn upcoming_would_try_hours_has_a_default_and_can_be_set() {
+        assert_eq!(
+            parse_with("").unwrap().signals.upcoming_would_try_hours,
+            3.0
+        );
+        let config = parse_with(
+            "[signals]
+            upcoming_would_try_hours = 4",
+        )
+        .unwrap();
+        assert_eq!(config.signals.upcoming_would_try_hours, 4.0);
     }
 
     #[test]

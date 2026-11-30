@@ -103,6 +103,7 @@ impl Profile {
             HoursSource::Followed,
             HoursSource::Wishlist,
             HoursSource::WouldTry,
+            HoursSource::UpcomingWouldTry,
             HoursSource::Elsewhere,
         ]
         .into_iter()
@@ -305,6 +306,7 @@ pub fn profile(inputs: &SearchInputs, limit: usize) -> Option<Profile> {
     let hours_by_source = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );
@@ -520,6 +522,7 @@ mod tests {
                 (HoursSource::Followed, rounded(followed / total)),
                 (HoursSource::Wishlist, rounded(wishlist / total)),
                 (HoursSource::WouldTry, rounded(wishlist / total)),
+                (HoursSource::UpcomingWouldTry, 0.0),
                 (HoursSource::Elsewhere, 0.0),
             ]
         );

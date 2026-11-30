@@ -192,6 +192,7 @@ pub async fn off_catalog<S: Get>(
     let hours = effective_hours(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );

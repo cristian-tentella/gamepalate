@@ -1481,7 +1481,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, Price};
+    use gamepalate_app::{Discount, Price, ReleasePrecision};
     use iced::keyboard::{Location, Modifiers, key};
 
     use crate::screen::game_list::{
@@ -1527,6 +1527,9 @@ mod tests {
             reviews: None,
             store_url: String::new(),
             owned: false,
+            release_date: None,
+            release_precision: ReleasePrecision::Day,
+            upcoming: false,
         }
     }
 

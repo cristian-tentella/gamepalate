@@ -19,6 +19,7 @@ pub fn run(files: &DataFiles) {
     let hours = effective_hours(
         &files.signals,
         &files.votes,
+        &files.catalog,
         &corrections.played_elsewhere,
         &files.config.signals,
     );

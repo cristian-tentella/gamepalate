@@ -7,7 +7,7 @@ use std::{
 use gamepalate_core::{
     catalog::Catalog,
     filters::{FilterContext, FilterOptions, chosen_filters, first_failed, owned_games},
-    game::{Price, Reviews},
+    game::{Price, ReleasePrecision, Reviews},
     ids::AppId,
     lists::{ListId, Lists},
     off_catalog::OffCatalogGames,
@@ -31,6 +31,11 @@ pub struct VotedGame {
     pub store_url: String,
     /// In the library, borrowed, played recently or played elsewhere.
     pub owned: bool,
+    pub release_date: Option<Timestamp>,
+    /// How much of the date Steam shows: the whole day for a game already out.
+    pub release_precision: ReleasePrecision,
+    /// Still to come out: it has a date and no reviews.
+    pub upcoming: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,14 +171,24 @@ fn voted_games(
         .iter()
         .map(|(&id, vote)| {
             let game = catalog.game(id);
+            let upcoming = catalog.upcoming_game(id);
             VotedGame {
                 id,
                 name: game_name(id, catalog, off_catalog),
                 vote: vote.clone(),
-                price: game.map(|game| game.price.as_of(now)),
+                price: game
+                    .map(|game| game.price)
+                    .or_else(|| upcoming.and_then(|game| game.price))
+                    .map(|price| price.as_of(now)),
                 reviews: game.map(|game| game.reviews),
                 store_url: format!("https://store.steampowered.com/app/{}/", id.0),
                 owned: owned.contains(&id),
+                release_date: game
+                    .and_then(|game| game.release_date)
+                    .or_else(|| upcoming.and_then(|game| game.release_date)),
+                release_precision: upcoming
+                    .map_or(ReleasePrecision::Day, |game| game.release_precision),
+                upcoming: upcoming.is_some(),
             }
         })
         .collect();
@@ -891,6 +906,38 @@ mod tests {
 
         assert_eq!(games[0].name, "Skyrim");
         assert_eq!(games[0].price, None);
+    }
+
+    #[test]
+    fn a_voted_upcoming_game_has_its_date_and_precision() {
+        use gamepalate_core::game::UpcomingGame;
+
+        let votes = Votes::from([(AppId(30), Vote::new(VoteKind::WouldTry, "2026-11-30"))]);
+        let catalog = catalog(Vec::new()).with_upcoming(vec![UpcomingGame {
+            id: AppId(30),
+            name: "Coming".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: Some(Timestamp(500)),
+            release_precision: ReleasePrecision::Quarter,
+        }]);
+
+        let games = voted_games(
+            &votes,
+            &catalog,
+            &OffCatalogGames::new(),
+            &BTreeSet::new(),
+            Timestamp(0),
+        );
+
+        assert_eq!(games[0].name, "Coming");
+        assert!(games[0].upcoming);
+        assert_eq!(games[0].release_date, Some(Timestamp(500)));
+        assert_eq!(games[0].release_precision, ReleasePrecision::Quarter);
+        assert_eq!(games[0].reviews, None);
     }
 
     fn game(id: u32, original_cents: u32, discount: Option<Discount>) -> Game {

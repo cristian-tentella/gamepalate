@@ -112,6 +112,7 @@ pub(crate) fn library_view(inputs: &SearchInputs) -> LibraryView {
     let hours = hours_by_source(
         signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         config,
     );
@@ -265,6 +266,7 @@ fn library_hours(inputs: &SearchInputs) -> Hours {
     hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     )
@@ -394,6 +396,7 @@ pub fn check_game_multiplier(
     let hours = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         config,
     );

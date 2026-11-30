@@ -42,6 +42,7 @@ pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTag
     let hours = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );
@@ -279,6 +280,7 @@ mod tests {
         let hours = hours_by_source(
             &signals(&[2]),
             &Votes::new(),
+            &catalog,
             &Default::default(),
             &Config::default().signals,
         );

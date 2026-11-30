@@ -1243,6 +1243,9 @@ mod tests {
             vote: None,
             wished: false,
             added: None,
+            release_date: None,
+            upcoming: false,
+            out_now: false,
         }
     }
 

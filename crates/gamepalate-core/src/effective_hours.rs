@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{config::SignalsConfig, ids::AppId, signals::Signals, votes::Votes};
+use crate::{catalog::Catalog, config::SignalsConfig, ids::AppId, signals::Signals, votes::Votes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HoursSource {
@@ -8,16 +8,19 @@ pub enum HoursSource {
     Followed,
     Wishlist,
     WouldTry,
+    /// A Would try on a game still to come out: it weighs less until the game is out.
+    UpcomingWouldTry,
     Elsewhere,
 }
 
 pub fn effective_hours(
     signals: &Signals,
     votes: &Votes,
+    catalog: &Catalog,
     played_elsewhere: &BTreeSet<AppId>,
     signals_config: &SignalsConfig,
 ) -> BTreeMap<AppId, f64> {
-    hours_by_source(signals, votes, played_elsewhere, signals_config)
+    hours_by_source(signals, votes, catalog, played_elsewhere, signals_config)
         .into_iter()
         .map(|(id, (hours, _))| (id, hours))
         .collect()
@@ -45,9 +48,11 @@ pub fn played_hours(
         .collect()
 }
 
+/// A Would try weighs by what the game is now: still to come out, or out.
 pub fn hours_by_source(
     signals: &Signals,
     votes: &Votes,
+    catalog: &Catalog,
     played_elsewhere: &BTreeSet<AppId>,
     signals_config: &SignalsConfig,
 ) -> BTreeMap<AppId, (f64, HoursSource)> {
@@ -72,12 +77,15 @@ pub fn hours_by_source(
     }
 
     for (&id, _) in votes.iter().filter(|(_, vote)| vote.kind.is_yes()) {
-        keep_max_hours(
-            &mut hours,
-            id,
-            signals_config.would_try_hours,
-            HoursSource::WouldTry,
-        );
+        let (would_try_hours, source) = if catalog.upcoming_game(id).is_some() {
+            (
+                signals_config.upcoming_would_try_hours,
+                HoursSource::UpcomingWouldTry,
+            )
+        } else {
+            (signals_config.would_try_hours, HoursSource::WouldTry)
+        };
+        keep_max_hours(&mut hours, id, would_try_hours, source);
     }
 
     for &id in played_elsewhere {
@@ -142,10 +150,42 @@ fn keep_max_hours(
 mod tests {
     use super::*;
     use crate::{
+        catalog::Freshness,
+        currency::Currency,
+        game::{ReleasePrecision, UpcomingGame},
+        region::Region,
         signals::{LibraryGame, RecentGame},
         timestamp::Timestamp,
         votes::{Vote, VoteKind},
     };
+
+    fn no_catalog() -> Catalog {
+        Catalog::new(
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        )
+    }
+
+    fn upcoming(id: u32) -> UpcomingGame {
+        UpcomingGame {
+            id: AppId(id),
+            name: format!("upcoming {id}"),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        }
+    }
 
     fn signals() -> Signals {
         Signals {
@@ -187,6 +227,7 @@ mod tests {
         let hours = effective_hours(
             &signals(),
             &Votes::new(),
+            &no_catalog(),
             &BTreeSet::new(),
             &SignalsConfig::default(),
         );
@@ -198,6 +239,7 @@ mod tests {
         let hours = effective_hours(
             &signals(),
             &Votes::new(),
+            &no_catalog(),
             &BTreeSet::new(),
             &SignalsConfig::default(),
         );
@@ -215,6 +257,7 @@ mod tests {
         let hours = effective_hours(
             &signals(),
             &votes,
+            &no_catalog(),
             &BTreeSet::new(),
             &SignalsConfig::default(),
         );
@@ -223,11 +266,31 @@ mod tests {
     }
 
     #[test]
+    fn a_would_try_on_an_upcoming_game_weighs_less_until_it_is_out() {
+        let votes = Votes::from([(AppId(10), vote(VoteKind::WouldTry))]);
+        let upcoming_catalog = no_catalog().with_upcoming(vec![upcoming(10)]);
+        let config = SignalsConfig::default();
+
+        let hours = hours_by_source(
+            &signals(),
+            &votes,
+            &upcoming_catalog,
+            &BTreeSet::new(),
+            &config,
+        );
+        assert_eq!(hours[&AppId(10)], (3.0, HoursSource::UpcomingWouldTry));
+
+        let hours = hours_by_source(&signals(), &votes, &no_catalog(), &BTreeSet::new(), &config);
+        assert_eq!(hours[&AppId(10)], (5.0, HoursSource::WouldTry));
+    }
+
+    #[test]
     fn every_game_keeps_the_source_of_its_hours() {
         let votes = Votes::from([(AppId(2), vote(VoteKind::WouldTry))]);
         let hours = hours_by_source(
             &signals(),
             &votes,
+            &no_catalog(),
             &BTreeSet::new(),
             &SignalsConfig::default(),
         );
@@ -247,7 +310,13 @@ mod tests {
             followed_hours: 5.0,
             ..SignalsConfig::default()
         };
-        let hours = hours_by_source(&signals, &Votes::new(), &BTreeSet::new(), &config);
+        let hours = hours_by_source(
+            &signals,
+            &Votes::new(),
+            &no_catalog(),
+            &BTreeSet::new(),
+            &config,
+        );
         assert_eq!(hours[&AppId(4)], (5.0, HoursSource::Followed));
     }
 
@@ -281,6 +350,7 @@ mod tests {
         let hours = hours_by_source(
             &signals,
             &Votes::new(),
+            &no_catalog(),
             &BTreeSet::new(),
             &SignalsConfig::default(),
         );
@@ -298,6 +368,7 @@ mod tests {
         let hours = hours_by_source(
             &signals(),
             &Votes::new(),
+            &no_catalog(),
             &elsewhere(&[9]),
             &SignalsConfig::default(),
         );
@@ -309,6 +380,7 @@ mod tests {
         let hours = hours_by_source(
             &signals(),
             &Votes::new(),
+            &no_catalog(),
             &elsewhere(&[1]),
             &SignalsConfig::default(),
         );
@@ -328,6 +400,7 @@ mod tests {
         let hours = hours_by_source(
             &signals,
             &Votes::new(),
+            &no_catalog(),
             &elsewhere(&[7]),
             &SignalsConfig::default(),
         );
@@ -340,11 +413,18 @@ mod tests {
             elsewhere_hours: 3.0,
             ..SignalsConfig::default()
         };
-        let hours = hours_by_source(&signals(), &Votes::new(), &elsewhere(&[4]), &config);
+        let hours = hours_by_source(
+            &signals(),
+            &Votes::new(),
+            &no_catalog(),
+            &elsewhere(&[4]),
+            &config,
+        );
         assert_eq!(hours[&AppId(4)], (5.0, HoursSource::Wishlist));
         let hours = hours_by_source(
             &signals(),
             &Votes::new(),
+            &no_catalog(),
             &elsewhere(&[4]),
             &SignalsConfig::default(),
         );
@@ -380,6 +460,7 @@ mod tests {
             hours_by_source(
                 &signals,
                 &votes,
+                &no_catalog(),
                 &BTreeSet::new(),
                 &SignalsConfig::default()
             )[&AppId(2)],
