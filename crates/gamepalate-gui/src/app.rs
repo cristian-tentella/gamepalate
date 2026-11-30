@@ -628,7 +628,7 @@ impl App {
             None => Subscription::none(),
         };
 
-        let spin = if self.second_part() || self.ring_pulses() {
+        let spin = if self.second_part() {
             time::every(SPIN_TICK).map(|_| Message::Spin)
         } else {
             Subscription::none()

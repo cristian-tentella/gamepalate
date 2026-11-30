@@ -28,7 +28,7 @@ use super::{
 use crate::{
     font, format,
     progress::{self, Stage, Tracker},
-    ring::{self, Current, Ring},
+    ring::{self, Ring},
     screen::Screen,
     style,
 };
@@ -92,8 +92,14 @@ impl Refresh {
     }
 }
 
-/// The steps of an update, one arc each in the ring: prices and Signals, the renewal, the
-/// opening of the new catalog.
+/// How long each step takes against the others, for the percent that fills the ring. The prices
+/// and the renewal take minutes, the Signals and the opening seconds.
+const PRICES_WEIGHT: u32 = 4;
+const SIGNALS_WEIGHT: u32 = 1;
+const RENEWAL_WEIGHT: u32 = 4;
+const OPENING_WEIGHT: u32 = 1;
+
+/// The steps of an update: prices and Signals, the renewal, the opening of the new catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Steps {
     prices: bool,
@@ -110,8 +116,20 @@ impl Steps {
         }
     }
 
+    fn weights(self) -> Vec<u32> {
+        let mut weights = Vec::new();
+        if self.prices {
+            weights.extend([PRICES_WEIGHT, SIGNALS_WEIGHT]);
+        }
+        if self.renewal {
+            weights.push(RENEWAL_WEIGHT);
+        }
+        weights.push(OPENING_WEIGHT);
+        weights
+    }
+
     fn count(self) -> usize {
-        2 * usize::from(self.prices) + usize::from(self.renewal) + 1
+        self.weights().len()
     }
 
     /// The step running, from 0. The prices open the catalog before the renewal starts: that
@@ -126,27 +144,21 @@ impl Steps {
         }
     }
 
-    fn ring(self, refreshing: &Refreshing, pulse: f32) -> Ring {
-        let current = match refreshing {
-            Refreshing::Catalog(tracker) | Refreshing::Renewal(tracker) => {
-                Current::Fraction(tracker.fraction())
-            }
-            Refreshing::Signals | Refreshing::Opening => Current::Pulse(pulse),
-        };
-        Ring {
-            arcs: self.count(),
-            done: self.index(refreshing),
-            current,
-        }
-    }
-
-    /// The whole update done so far, in percent.
-    fn percent(self, refreshing: &Refreshing) -> u32 {
+    /// How much of the whole update is done, from 0 to 1, with the weights of the steps.
+    fn done(self, refreshing: &Refreshing) -> f32 {
         let fraction = match refreshing {
             Refreshing::Catalog(tracker) | Refreshing::Renewal(tracker) => tracker.fraction(),
             Refreshing::Signals | Refreshing::Opening => 0.0,
         };
-        ((self.index(refreshing) as f32 + fraction) * 100.0 / self.count() as f32).round() as u32
+        let weights = self.weights();
+        let index = self.index(refreshing);
+        let before: u32 = weights[..index].iter().sum();
+        let total: u32 = weights.iter().sum();
+        (before as f32 + weights[index] as f32 * fraction) / total as f32
+    }
+
+    fn percent(self, refreshing: &Refreshing) -> u32 {
+        (self.done(refreshing) * 100.0).round() as u32
     }
 
     fn step_text(self, refreshing: &Refreshing) -> String {
@@ -157,11 +169,6 @@ impl Steps {
             refreshing_text(refreshing)
         )
     }
-}
-
-/// How bright a pulsing arc is, from the angle of the spin: once round in a turn.
-fn pulse(spin: f32) -> f32 {
-    0.3 + 0.7 * (0.5 - 0.5 * spin.cos())
 }
 
 fn ring_status<'a>(ring: Ring, percent: u32, tip: Column<'a, Message>) -> Element<'a, Message> {
@@ -711,7 +718,7 @@ impl App {
     pub(super) fn status(&self) -> Element<'_, Message> {
         if self.new_versions.is_installing() {
             return ring_status(
-                Ring::full(),
+                Ring(1.0),
                 100,
                 column![text(INSTALLING).size(font::NOTE_SIZE)],
             );
@@ -731,22 +738,7 @@ impl App {
                 .map(|count| text(count).size(font::NOTE_SIZE).style(style::muted)),
         );
 
-        ring_status(
-            steps.ring(refreshing, pulse(self.spin)),
-            steps.percent(refreshing),
-            tip,
-        )
-    }
-
-    /// Whether an arc of the ring pulses, which needs the tick of the spin.
-    pub(super) fn ring_pulses(&self) -> bool {
-        matches!(
-            &self.refresh,
-            Refresh::Running {
-                refreshing: Refreshing::Signals | Refreshing::Opening,
-                ..
-            }
-        ) && !self.new_versions.is_installing()
+        ring_status(Ring(steps.done(refreshing)), steps.percent(refreshing), tip)
     }
 
     pub(super) fn run_refresh(&mut self, plan: Plan, start: Start) -> Task<Message> {
@@ -904,17 +896,17 @@ mod tests {
             Step::Catalog(gamepalate_app::update::Progress::Writing),
             now,
         );
-        assert_eq!(steps.percent(&refreshing), 25);
+        assert_eq!(steps.percent(&refreshing), 40);
 
         refreshing.advance(Step::Signals, now);
-        assert_eq!(steps.percent(&refreshing), 25);
+        assert_eq!(steps.percent(&refreshing), 40);
         assert_eq!(
             steps.step_text(&refreshing),
             "Step 2/4 · Reading your Signals…"
         );
 
         refreshing.advance(Step::Opening, now);
-        assert_eq!(steps.percent(&refreshing), 25);
+        assert_eq!(steps.percent(&refreshing), 40);
 
         refreshing = Refreshing::Renewal(Tracker::default());
         steps.renewing = true;
@@ -928,47 +920,26 @@ mod tests {
             Step::Renewal(gamepalate_app::update::Progress::Writing),
             now,
         );
-        assert_eq!(steps.percent(&refreshing), 75);
+        assert_eq!(steps.percent(&refreshing), 90);
 
         refreshing.advance(Step::Opening, now);
-        assert_eq!(steps.percent(&refreshing), 75);
+        assert_eq!(steps.percent(&refreshing), 90);
         assert_eq!(steps.step_text(&refreshing), "Step 4/4 · Loading…");
     }
 
     #[test]
-    fn the_ring_fills_the_steps_done_and_pulses_the_ones_without_a_fraction() {
+    fn the_ring_fills_with_the_weights_of_the_steps() {
         let steps = Steps::of(PRICES);
+        let mut tracker = Tracker::default();
+        tracker.advance(gamepalate_app::update::Progress::Writing, Instant::now());
 
+        assert!((steps.done(&Refreshing::Catalog(tracker)) - 4.0 / 6.0).abs() < 1e-5);
+        assert!((steps.done(&Refreshing::Signals) - 4.0 / 6.0).abs() < 1e-5);
+        assert!((steps.done(&Refreshing::Opening) - 5.0 / 6.0).abs() < 1e-5);
         assert_eq!(
-            steps.ring(&Refreshing::Signals, 0.5),
-            Ring {
-                arcs: 3,
-                done: 1,
-                current: Current::Pulse(0.5),
-            }
+            Steps::of(RENEWAL).done(&Refreshing::Renewal(Tracker::default())),
+            0.0
         );
-        assert_eq!(
-            steps.ring(&Refreshing::Opening, 0.5),
-            Ring {
-                arcs: 3,
-                done: 2,
-                current: Current::Pulse(0.5),
-            }
-        );
-        assert_eq!(
-            Steps::of(RENEWAL).ring(&Refreshing::Renewal(Tracker::default()), 0.5),
-            Ring {
-                arcs: 2,
-                done: 0,
-                current: Current::Fraction(0.0),
-            }
-        );
-    }
-
-    #[test]
-    fn the_pulse_stays_visible() {
-        assert!((pulse(0.0) - 0.3).abs() < 1e-5);
-        assert!((pulse(std::f32::consts::PI) - 1.0).abs() < 1e-5);
     }
 
     #[test]
