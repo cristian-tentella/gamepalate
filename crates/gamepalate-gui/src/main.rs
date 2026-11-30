@@ -5,6 +5,7 @@ mod font;
 mod format;
 mod new_version;
 mod progress;
+mod ring;
 mod screen;
 mod sideways;
 mod smooth;

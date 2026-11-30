@@ -154,6 +154,8 @@ pub enum Message {
     Refreshing(Step),
     Entered(Arc<Gamepalate>),
     Refreshed(Start, Result<Option<Arc<Gamepalate>>, String>),
+    RenewalSkipped,
+    RefreshStopped,
     CancelRefresh,
     DismissRefreshError,
     Spin,
@@ -523,6 +525,8 @@ impl App {
             | Message::Refreshing(_)
             | Message::Entered(_)
             | Message::Refreshed(..)
+            | Message::RenewalSkipped
+            | Message::RefreshStopped
             | Message::CancelRefresh
             | Message::DismissRefreshError
             | Message::Spin
@@ -624,7 +628,7 @@ impl App {
             None => Subscription::none(),
         };
 
-        let spin = if self.second_part() {
+        let spin = if self.second_part() || self.ring_pulses() {
             time::every(SPIN_TICK).map(|_| Message::Spin)
         } else {
             Subscription::none()
@@ -760,7 +764,7 @@ impl App {
                 .view(
                     choice(&self.theme),
                     &self.new_versions,
-                    matches!(self.refresh, Refresh::Running(..)),
+                    matches!(self.refresh, Refresh::Running { .. }),
                 )
                 .map(Message::Settings),
             Screen::Starting => column![].into(),

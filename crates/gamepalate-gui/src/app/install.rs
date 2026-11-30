@@ -11,7 +11,7 @@ use iced::{
     stream,
 };
 
-use super::{App, Message, Start};
+use super::{App, Message, Start, refresh::Install};
 use crate::{new_version, screen::Screen};
 
 impl App {
@@ -38,9 +38,11 @@ impl App {
                     Screen::Settings(screen) => screen.leave().discard(),
                     _ => Task::none(),
                 };
-                saving
-                    .chain(self.save_window())
-                    .chain(Task::done(Message::InstallNewVersion))
+                let install = match self.refresh.stop_for_install() {
+                    Install::Now => Task::done(Message::InstallNewVersion),
+                    Install::AfterTheUpdate => Task::none(),
+                };
+                saving.chain(self.save_window()).chain(install)
             }
             Message::NewVersionDownloaded(Err(problem)) => {
                 self.new_versions.failed(problem);

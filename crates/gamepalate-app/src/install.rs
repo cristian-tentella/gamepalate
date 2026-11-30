@@ -207,7 +207,7 @@ pub struct Downloaded {
     target: Target,
     version: Version,
     files: Vec<(&'static str, PathBuf)>,
-    lock: UpdateLock,
+    data_dir: PathBuf,
 }
 
 #[derive(Debug)]
@@ -263,10 +263,6 @@ pub async fn download<F: Fetch>(
     data_dir: &Path,
     mut progress: impl FnMut(Progress),
 ) -> Result<Downloaded, InstallError> {
-    let lock = UpdateLock::take(data_dir).map_err(|error| match error {
-        LockError::Taken => InstallError::UpdateRunning,
-        LockError::Io(source) => InstallError::Lock(source),
-    })?;
     let files: Vec<(&'static str, PathBuf)> = target
         .installation
         .files(&target.exe)
@@ -283,7 +279,7 @@ pub async fn download<F: Fetch>(
             target: target.clone(),
             version,
             files,
-            lock,
+            data_dir: data_dir.to_path_buf(),
         }),
         Err(error) => {
             target.discard(&files);
@@ -311,14 +307,27 @@ impl Downloaded {
         self.version
     }
 
+    /// The update lock is taken here and not for the download, so that the catalog can update
+    /// while the new version comes in.
     pub fn install(self, launcher: &impl Launch, restart: bool) -> Result<Installed, InstallError> {
+        let lock = UpdateLock::take(&self.data_dir).map_err(|error| match error {
+            LockError::Taken => InstallError::UpdateRunning,
+            LockError::Io(source) => InstallError::Lock(source),
+        });
+        let lock = match lock {
+            Ok(lock) => lock,
+            Err(error) => {
+                self.target.discard(&self.files);
+                return Err(error);
+            }
+        };
         let installed = match self.target.installation {
             Installation::WindowsSetup => self.run_setup(launcher, restart),
             Installation::WindowsPortable => self.swap_exes(launcher, restart),
             Installation::LinuxPortable => self.unpack(launcher, restart),
         };
         installed.inspect_err(failed("could not install the new version"))?;
-        Ok(Installed { _lock: self.lock })
+        Ok(Installed { _lock: lock })
     }
 
     fn run_setup(&self, launcher: &impl Launch, restart: bool) -> Result<(), InstallError> {
@@ -917,17 +926,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_running_update_stops_the_download_before_it_starts() {
+    async fn a_running_update_lets_the_download_go_on_and_stops_the_install() {
         let place = portable_place();
-        let (fake, asked) = release(&NEW_FILES, &sums(&NEW_FILES));
+        let fake = honest_release(&NEW_FILES);
         let target = place.target(Installation::WindowsPortable, GUI_EXE);
-        let _held = UpdateLock::take(&place.data()).unwrap();
+        let launcher = FakeLaunch::default();
+        let held = UpdateLock::take(&place.data()).unwrap();
 
-        let error = fetched(&fake, &target, &place).await.unwrap_err();
+        let downloaded = fetched(&fake, &target, &place).await.unwrap();
+        let error = downloaded.install(&launcher, true).unwrap_err();
 
         assert!(matches!(error, InstallError::UpdateRunning));
-        assert!(asked.lock().unwrap().is_empty());
+        assert!(launcher.launched().is_empty());
         assert_eq!(place.files(), [CLI_EXE, GUI_EXE].map(String::from));
+        assert_eq!(place.read(GUI_EXE), "old gui");
+        drop(held);
     }
 
     #[tokio::test]

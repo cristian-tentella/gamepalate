@@ -18,7 +18,7 @@ use iced::{
         future::{AbortHandle, Abortable, Aborted},
     },
     stream, task,
-    widget::{button, column, container, image, progress_bar, row, space, text, tooltip},
+    widget::{Column, button, column, container, image, row, space, text, tooltip},
 };
 
 use super::{
@@ -28,6 +28,7 @@ use super::{
 use crate::{
     font, format,
     progress::{self, Stage, Tracker},
+    ring::{self, Current, Ring},
     screen::Screen,
     style,
 };
@@ -39,6 +40,7 @@ const CANCEL: char = '\u{E5CD}';
 const SECOND_PART: &str = "Downloading the rest of the catalog";
 const UNTIL_THEN: &str = "Until then Browse and search show the popular games only";
 const CLICK_TO_PAUSE: &str = "Click to pause";
+const INSTALLING: &str = "Installing the new version";
 pub(super) const SPIN_TICK: Duration = Duration::from_millis(50);
 const SPIN_TURN: Duration = Duration::from_millis(1500);
 
@@ -55,8 +57,127 @@ pub(super) struct Spinner {
 pub(super) enum Refresh {
     #[default]
     Idle,
-    Running(Refreshing, task::Handle),
+    Running {
+        refreshing: Refreshing,
+        steps: Steps,
+        handle: task::Handle,
+        abort: AbortHandle,
+    },
     Failed(String),
+}
+
+/// What a new version does once it is downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Install {
+    Now,
+    AfterTheUpdate,
+}
+
+impl Refresh {
+    /// The new version wins: an update that can stop stops, and one that writes the catalog
+    /// finishes first, since `iced::exit` would cut it halfway. Either way the install waits for
+    /// the end of the task, which lets go of the update lock.
+    pub(super) fn stop_for_install(&self) -> Install {
+        match self {
+            Refresh::Running {
+                refreshing, abort, ..
+            } => {
+                if refreshing.can_cancel() {
+                    abort.abort();
+                }
+                Install::AfterTheUpdate
+            }
+            Refresh::Idle | Refresh::Failed(_) => Install::Now,
+        }
+    }
+}
+
+/// The steps of an update, one arc each in the ring: prices and Signals, the renewal, the
+/// opening of the new catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Steps {
+    prices: bool,
+    renewal: bool,
+    renewing: bool,
+}
+
+impl Steps {
+    fn of(plan: Plan) -> Steps {
+        Steps {
+            prices: plan.prices,
+            renewal: plan.renewal,
+            renewing: !plan.prices,
+        }
+    }
+
+    fn count(self) -> usize {
+        2 * usize::from(self.prices) + usize::from(self.renewal) + 1
+    }
+
+    /// The step running, from 0. The prices open the catalog before the renewal starts: that
+    /// opening belongs to the Signals.
+    fn index(self, refreshing: &Refreshing) -> usize {
+        match refreshing {
+            Refreshing::Catalog(_) => 0,
+            Refreshing::Signals => 1,
+            Refreshing::Renewal(_) => 2 * usize::from(self.prices),
+            Refreshing::Opening if self.renewal && !self.renewing => 1,
+            Refreshing::Opening => self.count() - 1,
+        }
+    }
+
+    fn ring(self, refreshing: &Refreshing, pulse: f32) -> Ring {
+        let current = match refreshing {
+            Refreshing::Catalog(tracker) | Refreshing::Renewal(tracker) => {
+                Current::Fraction(tracker.fraction())
+            }
+            Refreshing::Signals | Refreshing::Opening => Current::Pulse(pulse),
+        };
+        Ring {
+            arcs: self.count(),
+            done: self.index(refreshing),
+            current,
+        }
+    }
+
+    /// The whole update done so far, in percent.
+    fn percent(self, refreshing: &Refreshing) -> u32 {
+        let fraction = match refreshing {
+            Refreshing::Catalog(tracker) | Refreshing::Renewal(tracker) => tracker.fraction(),
+            Refreshing::Signals | Refreshing::Opening => 0.0,
+        };
+        ((self.index(refreshing) as f32 + fraction) * 100.0 / self.count() as f32).round() as u32
+    }
+
+    fn step_text(self, refreshing: &Refreshing) -> String {
+        format!(
+            "Step {}/{} · {}",
+            self.index(refreshing) + 1,
+            self.count(),
+            refreshing_text(refreshing)
+        )
+    }
+}
+
+/// How bright a pulsing arc is, from the angle of the spin: once round in a turn.
+fn pulse(spin: f32) -> f32 {
+    0.3 + 0.7 * (0.5 - 0.5 * spin.cos())
+}
+
+fn ring_status<'a>(ring: Ring, percent: u32, tip: Column<'a, Message>) -> Element<'a, Message> {
+    tooltip(
+        row![
+            ring::ring(ring),
+            text(format!("{percent}%")).size(font::NOTE_SIZE),
+        ]
+        .spacing(6)
+        .align_y(Center),
+        container(tip.spacing(2))
+            .padding([6, 10])
+            .style(style::popup),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 #[derive(Debug)]
@@ -85,6 +206,9 @@ async fn refresh_in_two(
             .await
             .map_err(|error| progress::refresh_error_text(&error))?;
         renewal = plan.renewal_after(refreshed.prices.as_ref());
+        if plan.renewal && renewal.is_nothing() {
+            let _ = output.send(Message::RenewalSkipped).await;
+        }
         latest = refreshed.gamepalate.map(Arc::new);
         if let Some(gamepalate) = latest.as_ref().filter(|_| !renewal.is_nothing()) {
             let _ = output.send(Message::Entered(Arc::clone(gamepalate))).await;
@@ -202,7 +326,7 @@ fn refreshing_count(refreshing: &Refreshing) -> Option<String> {
 /// still the provisional one. Any other update keeps the usual ⟳.
 fn second_part_refreshing(provisional: bool, refresh: &Refresh) -> Option<&Refreshing> {
     match refresh {
-        Refresh::Running(refreshing, ..) if provisional => Some(refreshing),
+        Refresh::Running { refreshing, .. } if provisional => Some(refreshing),
         _ => None,
     }
 }
@@ -321,15 +445,15 @@ pub(super) fn refresh_button<'a>(
     dot: bool,
 ) -> Element<'a, Message> {
     let (icon, message, tip) = match refresh {
-        Refresh::Running(refreshing, ..) if refreshing.can_cancel() => (
+        Refresh::Running { refreshing, .. } if refreshing.can_cancel() => (
             CANCEL,
             Some(Message::CancelRefresh),
             "Pause the update".to_string(),
         ),
-        Refresh::Running(..) => (REFRESH, None, idle_tip),
+        Refresh::Running { .. } => (REFRESH, None, idle_tip),
         Refresh::Idle | Refresh::Failed(_) => (REFRESH, Some(Message::Refresh), idle_tip),
     };
-    let dot = dot && !matches!(refresh, Refresh::Running(..));
+    let dot = dot && !matches!(refresh, Refresh::Running { .. });
 
     with_tooltip(
         with_dot(bar_icon(icon, message), dot),
@@ -405,51 +529,44 @@ impl App {
                 }
             },
             Message::Refreshing(step) => {
-                if let Refresh::Running(refreshing, ..) = &mut self.refresh {
+                if let Refresh::Running { refreshing, .. } = &mut self.refresh {
                     refreshing.advance(step, Instant::now());
+                }
+                if self.downloaded.is_some() {
+                    self.refresh.stop_for_install();
+                }
+                Task::none()
+            }
+            Message::RenewalSkipped => {
+                if let Refresh::Running { steps, .. } = &mut self.refresh {
+                    steps.renewal = false;
                 }
                 Task::none()
             }
             Message::Entered(gamepalate) => {
-                if let Refresh::Running(refreshing, ..) = &mut self.refresh {
+                if let Refresh::Running {
+                    refreshing, steps, ..
+                } = &mut self.refresh
+                {
                     *refreshing = Refreshing::Renewal(Tracker::default());
+                    steps.renewing = true;
                 }
                 self.enter(gamepalate)
             }
-            Message::Refreshed(start, result) => {
+            Message::RefreshStopped => {
                 self.refresh = Refresh::Idle;
-                let read = self.read_archive(Start::Button);
-                let gamepalate = match result {
-                    Ok(Some(gamepalate)) => gamepalate,
-                    Ok(None) => {
-                        self.find_pending();
-                        return read;
-                    }
-                    Err(error) => {
-                        match start {
-                            Start::Button => self.refresh = Refresh::Failed(error),
-                            Start::Startup => self.startup_error = Some(error),
-                        }
-                        self.find_pending();
-                        return read;
-                    }
-                };
-                if !reopens_the_screen(start, self.provisional) {
-                    let entered = self.enter(gamepalate);
-                    return Task::batch([read, entered]);
-                }
-                let placed = self.new_gamepalate(&gamepalate);
-                self.gamepalate = Some(gamepalate);
-                self.parked = None;
                 self.find_pending();
-                let open = match self.page() {
-                    Some(page) => self.open(page),
-                    None => Task::none(),
-                };
-                Task::batch([open, read, placed])
+                let read = self.read_archive(Start::Button);
+                self.install_if_downloaded(read)
+            }
+            Message::Refreshed(start, result) => {
+                let refreshed = self.refreshed(start, result);
+                self.install_if_downloaded(refreshed)
             }
             Message::CancelRefresh => {
-                if let Refresh::Running(refreshing, handle) = &self.refresh
+                if let Refresh::Running {
+                    refreshing, handle, ..
+                } = &self.refresh
                     && refreshing.can_cancel()
                 {
                     handle.abort();
@@ -489,6 +606,52 @@ impl App {
                 Task::none()
             }
             _ => Task::none(),
+        }
+    }
+
+    fn refreshed(
+        &mut self,
+        start: Start,
+        result: Result<Option<Arc<Gamepalate>>, String>,
+    ) -> Task<Message> {
+        self.refresh = Refresh::Idle;
+        let read = self.read_archive(Start::Button);
+        let gamepalate = match result {
+            Ok(Some(gamepalate)) => gamepalate,
+            Ok(None) => {
+                self.find_pending();
+                return read;
+            }
+            Err(error) => {
+                match start {
+                    Start::Button => self.refresh = Refresh::Failed(error),
+                    Start::Startup => self.startup_error = Some(error),
+                }
+                self.find_pending();
+                return read;
+            }
+        };
+        if !reopens_the_screen(start, self.provisional) {
+            let entered = self.enter(gamepalate);
+            return Task::batch([read, entered]);
+        }
+        let placed = self.new_gamepalate(&gamepalate);
+        self.gamepalate = Some(gamepalate);
+        self.parked = None;
+        self.find_pending();
+        let open = match self.page() {
+            Some(page) => self.open(page),
+            None => Task::none(),
+        };
+        Task::batch([open, read, placed])
+    }
+
+    /// A new version waiting for the update installs as soon as it ends.
+    fn install_if_downloaded(&self, task: Task<Message>) -> Task<Message> {
+        if self.downloaded.is_some() {
+            Task::batch([task, Task::done(Message::InstallNewVersion)])
+        } else {
+            task
         }
     }
 
@@ -546,52 +709,63 @@ impl App {
     }
 
     pub(super) fn status(&self) -> Element<'_, Message> {
+        if self.new_versions.is_installing() {
+            return ring_status(
+                Ring::full(),
+                100,
+                column![text(INSTALLING).size(font::NOTE_SIZE)],
+            );
+        }
         if self.second_part() {
             return space().into();
         }
-        let refreshing = match &self.refresh {
+        let (refreshing, steps) = match &self.refresh {
             Refresh::Idle => return space().into(),
             Refresh::Failed(error) => return refresh_failed(error),
-            Refresh::Running(refreshing, ..) => refreshing,
+            Refresh::Running {
+                refreshing, steps, ..
+            } => (refreshing, *steps),
         };
-        let bar = match refreshing {
-            Refreshing::Catalog(tracker) | Refreshing::Renewal(tracker)
-                if matches!(tracker.stage(), Stage::StoreData { .. } | Stage::Writing) =>
-            {
-                Some(
-                    progress_bar(0.0..=1.0, tracker.fraction())
-                        .girth(4)
-                        .length(160)
-                        .style(style::meter),
-                )
-            }
-            _ => None,
-        };
+        let tip = column![text(steps.step_text(refreshing)).size(font::NOTE_SIZE)].push(
+            refreshing_count(refreshing)
+                .map(|count| text(count).size(font::NOTE_SIZE).style(style::muted)),
+        );
 
-        row![text(refreshing_text(refreshing)).size(font::NOTE_SIZE)]
-            .push(bar)
-            .push(
-                refreshing_count(refreshing)
-                    .map(|count| text(count).size(font::NOTE_SIZE).style(style::muted)),
-            )
-            .spacing(10)
-            .align_y(Center)
-            .into()
+        ring_status(
+            steps.ring(refreshing, pulse(self.spin)),
+            steps.percent(refreshing),
+            tip,
+        )
+    }
+
+    /// Whether an arc of the ring pulses, which needs the tick of the spin.
+    pub(super) fn ring_pulses(&self) -> bool {
+        matches!(
+            &self.refresh,
+            Refresh::Running {
+                refreshing: Refreshing::Signals | Refreshing::Opening,
+                ..
+            }
+        ) && !self.new_versions.is_installing()
     }
 
     pub(super) fn run_refresh(&mut self, plan: Plan, start: Start) -> Task<Message> {
         let Some(gamepalate) = &self.gamepalate else {
             return Task::none();
         };
-        if plan.is_nothing() || matches!(self.refresh, Refresh::Running(..)) {
+        if plan.is_nothing()
+            || matches!(self.refresh, Refresh::Running { .. })
+            || self.downloaded.is_some()
+        {
             return Task::none();
         }
         let dir = gamepalate.data_dir().to_path_buf();
+        let (abort, registration) = AbortHandle::new_pair();
+        let abort_on_drop = abort.clone();
 
         let (task, handle) = Task::run(
             stream::channel(64, async move |mut output: mpsc::Sender<Message>| {
-                let (abort, registration) = AbortHandle::new_pair();
-                let _abort_on_drop = AbortOnDrop(abort);
+                let _abort_on_drop = AbortOnDrop(abort_on_drop);
                 let mut events = output.clone();
                 let runtime = tokio::runtime::Handle::current();
                 let blocking = tokio::task::spawn_blocking(move || {
@@ -602,7 +776,10 @@ impl App {
                 });
                 let result = match blocking.await {
                     Ok(Ok(result)) => result,
-                    Ok(Err(Aborted)) => return,
+                    Ok(Err(Aborted)) => {
+                        let _ = output.send(Message::RefreshStopped).await;
+                        return;
+                    }
                     Err(error) => Err(format!("The update stopped unexpectedly: {error}")),
                 };
                 let _ = output.send(Message::Refreshed(start, result)).await;
@@ -616,7 +793,12 @@ impl App {
             Refreshing::Renewal(Tracker::default())
         };
         self.startup_error = None;
-        self.refresh = Refresh::Running(refreshing, handle);
+        self.refresh = Refresh::Running {
+            refreshing,
+            steps: Steps::of(plan),
+            handle,
+            abort,
+        };
 
         task
     }
@@ -667,10 +849,170 @@ mod tests {
         Step::Catalog(gamepalate_app::update::Progress::StoreData { done, total })
     }
 
+    fn running(refreshing: Refreshing, plan: Plan) -> (Refresh, AbortHandle) {
+        let (_, handle) = Task::<Message>::none().abortable();
+        let (abort, _) = AbortHandle::new_pair();
+        let running = Refresh::Running {
+            refreshing,
+            steps: Steps::of(plan),
+            handle,
+            abort: abort.clone(),
+        };
+        (running, abort)
+    }
+
+    const PRICES: Plan = Plan {
+        prices: true,
+        renewal: false,
+    };
+    const RENEWAL: Plan = Plan {
+        prices: false,
+        renewal: true,
+    };
+
+    #[test]
+    fn the_ring_has_one_arc_for_each_step_of_the_plan() {
+        assert_eq!(Steps::of(Plan::EVERYTHING).count(), 4);
+        assert_eq!(Steps::of(PRICES).count(), 3);
+        assert_eq!(Steps::of(RENEWAL).count(), 2);
+    }
+
+    #[test]
+    fn a_renewal_done_by_the_prices_takes_its_arc_away() {
+        let mut steps = Steps::of(Plan::EVERYTHING);
+        let opening = Refreshing::Opening;
+        assert_eq!(steps.step_text(&opening), "Step 2/4 · Loading…");
+
+        steps.renewal = false;
+
+        assert_eq!(steps.count(), 3);
+        assert_eq!(steps.step_text(&opening), "Step 3/3 · Loading…");
+    }
+
+    #[test]
+    fn the_percent_is_of_the_whole_update() {
+        let mut steps = Steps::of(Plan::EVERYTHING);
+        let mut refreshing = Refreshing::Catalog(Tracker::default());
+        let now = Instant::now();
+        assert_eq!(steps.percent(&refreshing), 0);
+        assert_eq!(
+            steps.step_text(&refreshing),
+            "Step 1/4 · Reading the list of Steam games…"
+        );
+
+        refreshing.advance(
+            Step::Catalog(gamepalate_app::update::Progress::Writing),
+            now,
+        );
+        assert_eq!(steps.percent(&refreshing), 25);
+
+        refreshing.advance(Step::Signals, now);
+        assert_eq!(steps.percent(&refreshing), 25);
+        assert_eq!(
+            steps.step_text(&refreshing),
+            "Step 2/4 · Reading your Signals…"
+        );
+
+        refreshing.advance(Step::Opening, now);
+        assert_eq!(steps.percent(&refreshing), 25);
+
+        refreshing = Refreshing::Renewal(Tracker::default());
+        steps.renewing = true;
+        assert_eq!(steps.percent(&refreshing), 50);
+        assert_eq!(
+            steps.step_text(&refreshing),
+            "Step 3/4 · Renewing tags and reviews…"
+        );
+
+        refreshing.advance(
+            Step::Renewal(gamepalate_app::update::Progress::Writing),
+            now,
+        );
+        assert_eq!(steps.percent(&refreshing), 75);
+
+        refreshing.advance(Step::Opening, now);
+        assert_eq!(steps.percent(&refreshing), 75);
+        assert_eq!(steps.step_text(&refreshing), "Step 4/4 · Loading…");
+    }
+
+    #[test]
+    fn the_ring_fills_the_steps_done_and_pulses_the_ones_without_a_fraction() {
+        let steps = Steps::of(PRICES);
+
+        assert_eq!(
+            steps.ring(&Refreshing::Signals, 0.5),
+            Ring {
+                arcs: 3,
+                done: 1,
+                current: Current::Pulse(0.5),
+            }
+        );
+        assert_eq!(
+            steps.ring(&Refreshing::Opening, 0.5),
+            Ring {
+                arcs: 3,
+                done: 2,
+                current: Current::Pulse(0.5),
+            }
+        );
+        assert_eq!(
+            Steps::of(RENEWAL).ring(&Refreshing::Renewal(Tracker::default()), 0.5),
+            Ring {
+                arcs: 2,
+                done: 0,
+                current: Current::Fraction(0.0),
+            }
+        );
+    }
+
+    #[test]
+    fn the_pulse_stays_visible() {
+        assert!((pulse(0.0) - 0.3).abs() < 1e-5);
+        assert!((pulse(std::f32::consts::PI) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn without_an_update_the_new_version_installs_now() {
+        assert_eq!(Refresh::Idle.stop_for_install(), Install::Now);
+        assert_eq!(
+            Refresh::Failed("Steam is not responding".to_string()).stop_for_install(),
+            Install::Now
+        );
+    }
+
+    #[test]
+    fn an_update_that_can_stop_stops_for_the_new_version() {
+        let mut tracker = Tracker::default();
+        tracker.advance(
+            gamepalate_app::update::Progress::StoreData {
+                done: 312,
+                total: 757,
+            },
+            Instant::now(),
+        );
+        let (refresh, abort) = running(Refreshing::Catalog(tracker), Plan::EVERYTHING);
+
+        assert_eq!(refresh.stop_for_install(), Install::AfterTheUpdate);
+        assert!(abort.is_aborted());
+    }
+
+    #[test]
+    fn an_update_that_writes_the_catalog_ends_before_the_new_version() {
+        let mut tracker = Tracker::default();
+        tracker.advance(gamepalate_app::update::Progress::Writing, Instant::now());
+        let (refresh, abort) = running(Refreshing::Renewal(tracker), Plan::EVERYTHING);
+
+        assert_eq!(refresh.stop_for_install(), Install::AfterTheUpdate);
+        assert!(!abort.is_aborted());
+
+        let (refresh, abort) = running(Refreshing::Signals, Plan::EVERYTHING);
+        assert_eq!(refresh.stop_for_install(), Install::AfterTheUpdate);
+        assert!(!abort.is_aborted());
+    }
+
     #[test]
     fn only_an_update_of_the_provisional_catalog_is_the_second_part() {
-        let (_, handle) = Task::<Message>::none().abortable();
-        let running = Refresh::Running(Refreshing::Catalog(Tracker::default()), handle);
+        let (running, _) = running(Refreshing::Catalog(Tracker::default()), Plan::EVERYTHING);
 
         assert!(second_part_refreshing(true, &running).is_some());
         assert!(second_part_refreshing(false, &running).is_none());
