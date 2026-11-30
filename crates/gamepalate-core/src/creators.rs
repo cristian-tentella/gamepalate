@@ -42,12 +42,36 @@ impl LikedCreators {
         self.has_liked(game, &game.franchises, &self.franchises)
     }
 
-    fn has_liked(&self, game: &Game, names: &[String], counts: &BTreeMap<String, usize>) -> bool {
-        let own = usize::from(self.games.contains(&game.id));
+    /// The first liked developer of a game, as the game writes it.
+    pub fn liked_developer_of<'a>(&self, id: AppId, developers: &'a [String]) -> Option<&'a str> {
+        self.liked_name(id, developers, &self.developers)
+    }
 
-        normalized_names(names)
+    /// The first liked franchise of a game, as the game writes it.
+    pub fn liked_franchise_of<'a>(&self, id: AppId, franchises: &'a [String]) -> Option<&'a str> {
+        self.liked_name(id, franchises, &self.franchises)
+    }
+
+    fn has_liked(&self, game: &Game, names: &[String], counts: &BTreeMap<String, usize>) -> bool {
+        self.liked_name(game.id, names, counts).is_some()
+    }
+
+    fn liked_name<'a>(
+        &self,
+        id: AppId,
+        names: &'a [String],
+        counts: &BTreeMap<String, usize>,
+    ) -> Option<&'a str> {
+        let own = usize::from(self.games.contains(&id));
+
+        names
             .iter()
-            .any(|name| counts.get(name).is_some_and(|&count| count > own))
+            .find(|name| {
+                counts
+                    .get(&normalized_name(name))
+                    .is_some_and(|&count| count > own)
+            })
+            .map(String::as_str)
     }
 }
 
@@ -57,8 +81,6 @@ pub fn liked_creators(
     signals_config: &SignalsConfig,
     catalog: &Catalog,
 ) -> LikedCreators {
-    let mut liked = LikedCreators::default();
-
     let hours = hours_by_source(
         signals,
         &Votes::new(),
@@ -66,19 +88,63 @@ pub fn liked_creators(
         played_elsewhere,
         signals_config,
     );
-    for (&id, &(hours, _)) in &hours {
+    count_creators(
+        hours.iter().map(|(&id, &(hours, _))| (id, hours)),
+        signals_config,
+        |id| {
+            catalog
+                .game(id)
+                .map(|game| (game.developers.as_slice(), game.franchises.as_slice()))
+        },
+    )
+}
+
+/// The creators Upcoming favours: those of [`liked_creators`], and those of the games you
+/// would try, out or still to come.
+pub fn upcoming_liked_creators(
+    signals: &Signals,
+    votes: &Votes,
+    played_elsewhere: &BTreeSet<AppId>,
+    signals_config: &SignalsConfig,
+    catalog: &Catalog,
+) -> LikedCreators {
+    let hours = hours_by_source(signals, votes, catalog, played_elsewhere, signals_config);
+    count_creators(
+        hours.iter().map(|(&id, &(hours, _))| (id, hours)),
+        signals_config,
+        |id| {
+            catalog
+                .game(id)
+                .map(|game| (game.developers.as_slice(), game.franchises.as_slice()))
+                .or_else(|| {
+                    catalog
+                        .upcoming_game(id)
+                        .map(|game| (game.developers.as_slice(), game.franchises.as_slice()))
+                })
+        },
+    )
+}
+
+fn count_creators<'a>(
+    hours: impl Iterator<Item = (AppId, f64)>,
+    signals_config: &SignalsConfig,
+    creators: impl Fn(AppId) -> Option<(&'a [String], &'a [String])>,
+) -> LikedCreators {
+    let mut liked = LikedCreators::default();
+
+    for (id, hours) in hours {
         if hours < signals_config.min_hours {
             continue;
         }
-        let Some(game) = catalog.game(id) else {
+        let Some((developers, franchises)) = creators(id) else {
             continue;
         };
 
         liked.games.insert(id);
-        for name in normalized_names(&game.developers) {
+        for name in normalized_names(developers) {
             *liked.developers.entry(name).or_insert(0) += 1;
         }
-        for name in normalized_names(&game.franchises) {
+        for name in normalized_names(franchises) {
             *liked.franchises.entry(name).or_insert(0) += 1;
         }
     }
@@ -92,7 +158,7 @@ mod tests {
     use crate::{
         catalog::Freshness,
         currency::Currency,
-        game::{Price, Reviews},
+        game::{Price, ReleasePrecision, Reviews, UpcomingGame},
         region::Region,
         signals::LibraryGame,
         timestamp::Timestamp,
@@ -217,6 +283,69 @@ mod tests {
         );
         assert_eq!(liked, LikedCreators::default());
         assert!(!liked.has_liked_developer(catalog.game(AppId(10)).unwrap()));
+    }
+
+    fn upcoming(id: u32, developers: &[&str], franchises: &[&str]) -> UpcomingGame {
+        UpcomingGame {
+            id: AppId(id),
+            name: format!("upcoming {id}"),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: developers.iter().map(|name| name.to_string()).collect(),
+            franchises: franchises.iter().map(|name| name.to_string()).collect(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        }
+    }
+
+    #[test]
+    fn for_upcoming_a_would_try_likes_its_creators_out_or_still_to_come() {
+        let catalog = catalog(vec![
+            game(1, &["Out Studio"], &[]),
+            game(2, &["Disliked"], &[]),
+        ])
+        .with_upcoming(vec![
+            upcoming(3, &[], &["Coming Series"]),
+            upcoming(4, &["Wished Studio"], &[]),
+        ]);
+        let signals = signals(Vec::new(), &[4]);
+        let votes = Votes::from([
+            (AppId(1), Vote::new(VoteKind::WouldTry, "2026-11-08")),
+            (AppId(2), Vote::new(VoteKind::NotForMe, "2026-11-08")),
+            (AppId(3), Vote::new(VoteKind::WouldTry, "2026-11-08")),
+        ]);
+
+        let liked = upcoming_liked_creators(
+            &signals,
+            &votes,
+            &BTreeSet::new(),
+            &SignalsConfig::default(),
+            &catalog,
+        );
+
+        assert_eq!(
+            liked.developers.keys().collect::<Vec<_>>(),
+            ["out studio", "wished studio"]
+        );
+        assert_eq!(
+            liked.franchises.keys().collect::<Vec<_>>(),
+            ["coming series"]
+        );
+    }
+
+    #[test]
+    fn the_liked_name_is_the_one_the_game_writes_but_never_its_own() {
+        let catalog = catalog(vec![game(1, &["Liked Studio"], &[])]);
+        let liked = liked(&signals(vec![played(1, 10.0)], &[]), &catalog);
+        let names = ["Other".to_string(), "liked studio.".to_string()];
+
+        assert_eq!(
+            liked.liked_developer_of(AppId(5), &names),
+            Some("liked studio.")
+        );
+        assert_eq!(liked.liked_developer_of(AppId(1), &names), None);
+        assert_eq!(liked.liked_franchise_of(AppId(5), &names), None);
     }
 
     #[test]

@@ -194,6 +194,12 @@ impl Gamepalate {
         .inspect_err(failed("could not list the upcoming games"))
     }
 
+    /// Whether the catalog has upcoming games at all: a catalog from before 0.37.0 has none until
+    /// the next update builds it again.
+    pub fn has_upcoming_games(&self) -> bool {
+        !self.files.catalog.upcoming().is_empty()
+    }
+
     /// A game still to come out, with the price of today if it has one.
     pub fn upcoming_game(&self, id: AppId) -> Option<UpcomingGame> {
         let now = Timestamp(jiff::Timestamp::now().as_millisecond());
