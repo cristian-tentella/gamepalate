@@ -302,6 +302,19 @@ pub async fn download_release(
     download(&client, &releases_url, version, target, data_dir, progress).await
 }
 
+fn take_lock(data_dir: &Path) -> Result<UpdateLock, InstallError> {
+    UpdateLock::take(data_dir).map_err(|error| match error {
+        LockError::Taken => InstallError::UpdateRunning,
+        LockError::Io(source) => InstallError::Lock(source),
+    })
+}
+
+/// For a download that installs right after, as in the CLI: an update that is running now would
+/// make the install throw the files away, so it is better to stop before downloading them.
+pub fn no_update_running(data_dir: &Path) -> Result<(), InstallError> {
+    take_lock(data_dir).map(drop)
+}
+
 impl Downloaded {
     pub fn version(&self) -> Version {
         self.version
@@ -310,11 +323,7 @@ impl Downloaded {
     /// The update lock is taken here and not for the download, so that the catalog can update
     /// while the new version comes in.
     pub fn install(self, launcher: &impl Launch, restart: bool) -> Result<Installed, InstallError> {
-        let lock = UpdateLock::take(&self.data_dir).map_err(|error| match error {
-            LockError::Taken => InstallError::UpdateRunning,
-            LockError::Io(source) => InstallError::Lock(source),
-        });
-        let lock = match lock {
+        let lock = match take_lock(&self.data_dir) {
             Ok(lock) => lock,
             Err(error) => {
                 self.target.discard(&self.files);
@@ -923,6 +932,21 @@ mod tests {
             InstallError::Status { status, .. } if status == StatusCode::NOT_FOUND
         ));
         assert_eq!(place.files(), [CLI_EXE, GUI_EXE].map(String::from));
+    }
+
+    #[test]
+    fn no_update_running_says_whether_the_lock_is_free() {
+        let data = tempfile::tempdir().unwrap();
+        let held = UpdateLock::take(data.path()).unwrap();
+
+        assert!(matches!(
+            no_update_running(data.path()),
+            Err(InstallError::UpdateRunning)
+        ));
+        drop(held);
+
+        no_update_running(data.path()).unwrap();
+        UpdateLock::take(data.path()).unwrap();
     }
 
     #[tokio::test]
