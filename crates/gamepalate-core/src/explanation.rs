@@ -127,7 +127,12 @@ fn repeats(long: TagId, short: TagId, catalog: &Catalog) -> bool {
 }
 
 pub fn top_tag_ids(game: &Game, profile: &TagVector, catalog: &Catalog) -> Vec<TagId> {
-    let vector = tf_idf_vector(&game.tags, &catalog.idf);
+    top_tag_ids_of(&game.tags, profile, catalog)
+}
+
+/// [`top_tag_ids`] of a list of tags, for a game still to come out.
+pub fn top_tag_ids_of(tags: &[GameTag], profile: &TagVector, catalog: &Catalog) -> Vec<TagId> {
+    let vector = tf_idf_vector(tags, &catalog.idf);
     let mut contributions: Vec<_> = vector
         .iter()
         .map(|(&id, &value)| (id, value * profile.get(&id).copied().unwrap_or(0.0)))

@@ -1,7 +1,7 @@
 use gamepalate_core::{
     effective_hours::hours_by_source,
-    explanation::{specific_tags, top_tag_ids},
-    filters::hits_ban,
+    explanation::{specific_tag_names, top_tag_ids_of},
+    filters::tags_hit_ban,
     ids::{AppId, TagId},
     search::SearchInputs,
     taste::signals_taste,
@@ -37,7 +37,10 @@ pub struct UsedTag {
 
 pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTagsView> {
     let catalog = inputs.catalog;
-    let game = catalog.game(id)?;
+    let game_tags = catalog
+        .game(id)
+        .map(|game| game.tags.as_slice())
+        .or_else(|| catalog.upcoming_game(id).map(|game| game.tags.as_slice()))?;
 
     let hours = hours_by_source(
         inputs.signals,
@@ -54,7 +57,7 @@ pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTag
         &inputs.config.signals,
     );
     let used_ids = if taste.has_profile() {
-        top_tag_ids(game, &taste.profile(), catalog)
+        top_tag_ids_of(game_tags, &taste.profile(), catalog)
     } else {
         Vec::new()
     };
@@ -73,7 +76,7 @@ pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTag
         })
         .collect();
 
-    let mut sorted: Vec<_> = game.tags.iter().collect();
+    let mut sorted: Vec<_> = game_tags.iter().collect();
     sorted.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.id.cmp(&b.id)));
     let first = sorted.first().map_or(0.0, |tag| tag.weight);
     let weighted = sorted.iter().any(|tag| tag.weight != first);
@@ -90,7 +93,7 @@ pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTag
                 .corrections
                 .banned_tags
                 .get(&tag.id)
-                .is_some_and(|&ban| hits_ban(game, tag.id, ban)),
+                .is_some_and(|&ban| tags_hit_ban(game_tags, tag.id, ban)),
         })
         .collect();
 
@@ -98,7 +101,7 @@ pub(crate) fn game_tags_view(id: AppId, inputs: &SearchInputs) -> Option<GameTag
         tags,
         weighted,
         used,
-        specific: specific_tags(game, catalog),
+        specific: specific_tag_names(game_tags, catalog),
     })
 }
 
@@ -111,8 +114,9 @@ mod tests {
         config::Config,
         corrections::{Ban, Corrections},
         currency::Currency,
+        explanation::{specific_tags, top_tag_ids},
         families::Families,
-        game::{Game, GameTag, Price, Reviews},
+        game::{Game, GameTag, Price, ReleasePrecision, Reviews, UpcomingGame},
         off_catalog::OffCatalogGames,
         region::Region,
         signals::{LibraryGame, Signals},
@@ -197,7 +201,15 @@ mod tests {
         banned_tags: BTreeMap<TagId, Ban>,
         id: u32,
     ) -> Option<GameTagsView> {
-        let catalog = catalog(games);
+        view_in(&catalog(games), played, banned_tags, id)
+    }
+
+    fn view_in(
+        catalog: &Catalog,
+        played: &[u32],
+        banned_tags: BTreeMap<TagId, Ban>,
+        id: u32,
+    ) -> Option<GameTagsView> {
         let corrections = Corrections {
             banned_tags,
             ..Corrections::default()
@@ -205,7 +217,7 @@ mod tests {
         game_tags_view(
             AppId(id),
             &SearchInputs {
-                catalog: &catalog,
+                catalog,
                 game_vectors: &[],
                 signals: &signals(played),
                 votes: &Votes::new(),
@@ -231,6 +243,31 @@ mod tests {
 
     fn used_ids(view: &GameTagsView) -> Vec<u32> {
         view.used.iter().map(|tag| tag.id.0).collect()
+    }
+
+    #[test]
+    fn an_upcoming_game_has_its_tags_too() {
+        let upcoming = UpcomingGame {
+            id: AppId(9),
+            name: "upcoming 9".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: game(9, &[(2, 0.2), (1, 0.4)]).tags,
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        };
+        let catalog = catalog(catalog_games()).with_upcoming(vec![upcoming]);
+        let banned = BTreeMap::from([(TagId(2), Ban::Everywhere)]);
+
+        let view = view_in(&catalog, &[2], banned, 9).unwrap();
+
+        let ids: Vec<u32> = view.tags.iter().map(|tag| tag.id.0).collect();
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(used_ids(&view), vec![1]);
+        assert!(view.tags[1].banned);
+        assert!(view_in(&catalog, &[], BTreeMap::new(), 10).is_none());
     }
 
     #[test]
