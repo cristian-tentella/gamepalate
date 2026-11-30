@@ -1370,10 +1370,16 @@ impl Discover {
                 format::empty_because(self.empty_because.as_ref()),
                 self.undo.is_some(),
             ),
-            Side::Upcoming => (
-                "No upcoming games match your filters".to_string(),
-                self.upcoming.undo.is_some(),
-            ),
+            Side::Upcoming => {
+                let has_games = self.gamepalate.has_upcoming_games();
+                if !has_games {
+                    return text(upcoming_empty(has_games)).style(style::muted).into();
+                }
+                (
+                    upcoming_empty(has_games).to_string(),
+                    self.upcoming.undo.is_some(),
+                )
+            }
         };
         let buttons = row![small_button("Reset filters", Message::ResetFilters)]
             .push(undo.then(|| small_button("Undo last change", Message::UndoFilters)))
@@ -1425,10 +1431,16 @@ impl Discover {
     }
 
     fn why<'a>(&self, game: Shown<'a>) -> Option<Element<'a, Message>> {
-        let Shown::Released(game) = game else {
-            return None;
+        let lines = match game {
+            Shown::Released(game) => vec![format::few_reviews(&game.reviews, game.quality)?],
+            Shown::Upcoming(game) => liked_creators(
+                game.liked_developer.as_deref(),
+                game.liked_franchise.as_deref(),
+            ),
         };
-        let reviews = format::few_reviews(&game.reviews, game.quality)?;
+        if lines.is_empty() {
+            return None;
+        }
 
         Some(
             container(
@@ -1436,8 +1448,12 @@ impl Discover {
                     text("Why this game")
                         .size(font::NOTE_SIZE)
                         .style(style::muted),
-                    text(reviews).size(font::BAR_SIZE),
                 ]
+                .extend(
+                    lines
+                        .into_iter()
+                        .map(|line| text(line).size(font::BAR_SIZE).into()),
+                )
                 .spacing(4),
             )
             .padding([10, 14])
@@ -1890,6 +1906,25 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
     }
 }
 
+/// Why an upcoming game came up: the series first, then the developer.
+fn liked_creators(developer: Option<&str>, franchise: Option<&str>) -> Vec<String> {
+    franchise
+        .map(|name| format!("Series you like: {name}"))
+        .into_iter()
+        .chain(developer.map(|name| format!("Developer you like: {name}")))
+        .collect()
+}
+
+/// Why Upcoming is empty. Without any upcoming game in the catalog no filter can help, so the
+/// line says when they come instead of offering Reset filters.
+fn upcoming_empty(has_games: bool) -> &'static str {
+    if has_games {
+        "No upcoming games match your filters"
+    } else {
+        "Upcoming games appear after the next catalog update"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iced::keyboard::{Location, Modifiers, key};
@@ -2249,6 +2284,28 @@ mod tests {
     }
 
     #[test]
+    fn an_upcoming_game_says_which_creators_you_like_series_first() {
+        assert_eq!(
+            liked_creators(Some("Studio"), Some("Saga")),
+            ["Series you like: Saga", "Developer you like: Studio"]
+        );
+        assert_eq!(
+            liked_creators(Some("Studio"), None),
+            ["Developer you like: Studio"]
+        );
+        assert!(liked_creators(None, None).is_empty());
+    }
+
+    #[test]
+    fn an_upcoming_list_without_games_waits_for_the_update_not_for_the_filters() {
+        assert_eq!(
+            upcoming_empty(false),
+            "Upcoming games appear after the next catalog update"
+        );
+        assert_eq!(upcoming_empty(true), "No upcoming games match your filters");
+    }
+
+    #[test]
     fn upcoming_and_back_finds_released_on_the_game_it_left() {
         let mut queue = Queue::new(released(1..=3), Continuation::default());
         queue.advance();
@@ -2335,6 +2392,8 @@ mod tests {
             similar_to_multiplier: None,
             in_wishlist: false,
             is_early_access: false,
+            liked_developer: None,
+            liked_franchise: None,
         }
     }
 

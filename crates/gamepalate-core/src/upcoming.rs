@@ -2,6 +2,7 @@ use std::{cmp::Ordering, collections::HashSet};
 
 use crate::{
     affinity::affinities,
+    creators::{normalized_name, upcoming_liked_creators},
     explanation::{KnownFrom, known_from, similar_to, specific_tag_names},
     filters::{find_tags, owned_games, tags_hit_ban},
     game::{Price, ReleasePrecision, UpcomingGame},
@@ -13,6 +14,11 @@ use crate::{
     timestamp::Timestamp,
     votes::standing,
 };
+
+/// How much Upcoming favours a game of a developer you like, and one of a franchise you like.
+/// With no reviews to weigh, the creators are one of the few things known before the release.
+const LIKED_DEVELOPER_BOOST: f64 = 2.0;
+const LIKED_FRANCHISE_BOOST: f64 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(
@@ -63,6 +69,10 @@ pub struct RecommendedUpcoming {
     pub similar_to_multiplier: Option<f64>,
     pub in_wishlist: bool,
     pub is_early_access: bool,
+    /// The developer you like that moved the game up, as the game writes it.
+    pub liked_developer: Option<String>,
+    /// The franchise you like that moved the game up, as the game writes it.
+    pub liked_franchise: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,8 +86,12 @@ pub struct UpcomingList {
 struct Ranked<'a> {
     game: &'a UpcomingGame,
     affinity: f64,
+    /// The Affinity with the boosts of the liked creators: what Best match sorts by.
+    score: f64,
     from: usize,
     vector: &'a GameVector,
+    developer: Option<&'a str>,
+    franchise: Option<&'a str>,
 }
 
 /// The upcoming games by Affinity with the same tastes as Discover, without Quality,
@@ -129,6 +143,13 @@ pub fn upcoming(
 
     let owned = owned_games(inputs.signals, inputs.corrections);
     let corrections = inputs.corrections;
+    let liked = upcoming_liked_creators(
+        inputs.signals,
+        inputs.votes,
+        &corrections.played_elsewhere,
+        &inputs.config.signals,
+        catalog,
+    );
     let has = |game: &UpcomingGame, id: TagId| game.tags.iter().any(|tag| tag.id == id);
     let mut ranked: Vec<Ranked> = catalog
         .upcoming()
@@ -148,19 +169,46 @@ pub fn upcoming(
                 && required.iter().all(|&id| has(game, id))
                 && !excluded.iter().any(|&id| has(game, id))
         })
-        .map(|((game, vector), (affinity, from))| Ranked {
-            game,
-            affinity,
-            from,
-            vector,
+        .map(|((game, vector), (affinity, from))| {
+            let developer = liked.liked_developer_of(game.id, &game.developers);
+            // A franchise named like a liked developer is often only the studio's label
+            let liked_developers: Vec<String> = game
+                .developers
+                .iter()
+                .filter(|name| {
+                    liked
+                        .liked_developer_of(game.id, std::slice::from_ref(name))
+                        .is_some()
+                })
+                .map(|name| normalized_name(name))
+                .collect();
+            let franchise = game
+                .franchises
+                .iter()
+                .find(|name| {
+                    !liked_developers.contains(&normalized_name(name))
+                        && liked
+                            .liked_franchise_of(game.id, std::slice::from_ref(name))
+                            .is_some()
+                })
+                .map(String::as_str);
+            let boost = |liked: Option<&str>, boost: f64| if liked.is_some() { boost } else { 1.0 };
+            Ranked {
+                game,
+                affinity,
+                score: affinity
+                    * boost(developer, LIKED_DEVELOPER_BOOST)
+                    * boost(franchise, LIKED_FRANCHISE_BOOST),
+                from,
+                vector,
+                developer,
+                franchise,
+            }
         })
         .collect();
 
-    let by_affinity = |a: &Ranked, b: &Ranked| {
-        b.affinity
-            .total_cmp(&a.affinity)
-            .then(a.game.id.cmp(&b.game.id))
-    };
+    let by_affinity =
+        |a: &Ranked, b: &Ranked| b.score.total_cmp(&a.score).then(a.game.id.cmp(&b.game.id));
     match options.sort {
         UpcomingSort::BestMatch => ranked.sort_by(by_affinity),
         UpcomingSort::ReleaseDate => ranked.sort_by(|a, b| {
@@ -208,6 +256,8 @@ pub fn upcoming(
                     .copied(),
                 in_wishlist: inputs.signals.wishlist.contains(&id),
                 is_early_access: game.is_early_access,
+                liked_developer: ranked.developer.map(str::to_string),
+                liked_franchise: ranked.franchise.map(str::to_string),
             }
         })
         .collect();
@@ -295,12 +345,32 @@ mod tests {
     }
 
     fn catalog() -> Catalog {
+        catalog_of(
+            vec![game(1, 1), game(2, 2)],
+            vec![
+                coming(10, 1, Some(200)),
+                coming(11, 2, Some(100)),
+                coming(12, 1, None),
+                coming(13, 1, Some(50)),
+                coming(14, 1, Some(50)),
+                coming(15, 3, Some(50)),
+                coming(16, 1, Some(50)),
+                coming(17, 1, None),
+                UpcomingGame {
+                    is_early_access: true,
+                    ..coming(18, 1, Some(300))
+                },
+            ],
+        )
+    }
+
+    fn catalog_of(games: Vec<Game>, upcoming: Vec<UpcomingGame>) -> Catalog {
         let name = |name: &str| TagName {
             english: name.to_string(),
             italian: name.to_string(),
         };
         Catalog::new(
-            vec![game(1, 1), game(2, 2)],
+            games,
             BTreeMap::from([
                 (TagId(1), name("Puzzle")),
                 (TagId(2), name("Racing")),
@@ -314,24 +384,21 @@ mod tests {
             },
             Currency::italian(),
         )
-        .with_upcoming(vec![
-            coming(10, 1, Some(200)),
-            coming(11, 2, Some(100)),
-            coming(12, 1, None),
-            coming(13, 1, Some(50)),
-            coming(14, 1, Some(50)),
-            coming(15, 3, Some(50)),
-            coming(16, 1, Some(50)),
-            coming(17, 1, None),
-            UpcomingGame {
-                is_early_access: true,
-                ..coming(18, 1, Some(300))
-            },
-        ])
+        .with_upcoming(upcoming)
     }
 
     fn list_with(options: &UpcomingOptions, config: &Config) -> Vec<AppId> {
-        let catalog = catalog();
+        listed(catalog(), options, config)
+            .iter()
+            .map(|game| game.id)
+            .collect()
+    }
+
+    fn listed(
+        catalog: Catalog,
+        options: &UpcomingOptions,
+        config: &Config,
+    ) -> Vec<RecommendedUpcoming> {
         let vectors = game_vectors(&catalog);
         let owned = |id: u32, hours: f64| LibraryGame {
             id: AppId(id),
@@ -366,9 +433,6 @@ mod tests {
         upcoming(&inputs, options, &HashSet::new(), NOW)
             .unwrap()
             .games
-            .iter()
-            .map(|game| game.id)
-            .collect()
     }
 
     fn list(options: &UpcomingOptions) -> Vec<AppId> {
@@ -430,6 +494,65 @@ mod tests {
             list_with(&UpcomingOptions::default(), &config),
             ids(&[10, 12, 17, 11])
         );
+    }
+
+    #[test]
+    fn a_liked_developer_and_a_liked_franchise_each_double_the_affinity() {
+        let by = |developers: &[&str], franchises: &[&str], game: UpcomingGame| UpcomingGame {
+            developers: developers.iter().map(|name| name.to_string()).collect(),
+            franchises: franchises.iter().map(|name| name.to_string()).collect(),
+            ..game
+        };
+        let played = Game {
+            developers: vec!["Studio".to_string()],
+            franchises: vec!["Saga".to_string(), "Studio".to_string()],
+            ..game(1, 1)
+        };
+        let catalog = catalog_of(
+            vec![played, game(2, 2)],
+            vec![
+                coming(10, 1, Some(50)),
+                by(&["studio"], &[], coming(12, 1, Some(300))),
+                by(&["Studio"], &["Saga"], coming(19, 1, Some(200))),
+                by(&["Saga"], &["Saga"], coming(20, 1, Some(250))),
+                by(&["Studio"], &["Studio"], coming(21, 1, Some(260))),
+                by(&["Studio"], &["Studio", "Saga"], coming(22, 1, Some(50))),
+                by(&["Saga", "Studio"], &["Studio"], coming(23, 1, Some(300))),
+            ],
+        );
+
+        let games = listed(
+            catalog.clone(),
+            &UpcomingOptions::default(),
+            &Config::default(),
+        );
+
+        let order: Vec<u32> = games.iter().map(|game| game.id.0).collect();
+        assert_eq!(order, [19, 22, 12, 20, 21, 23, 10]);
+        assert_eq!(games[0].affinity, games[2].affinity);
+        assert_eq!(games[0].liked_developer.as_deref(), Some("Studio"));
+        assert_eq!(games[0].liked_franchise.as_deref(), Some("Saga"));
+        assert_eq!(games[1].liked_developer.as_deref(), Some("Studio"));
+        assert_eq!(games[1].liked_franchise.as_deref(), Some("Saga"));
+        assert_eq!(games[2].liked_developer.as_deref(), Some("studio"));
+        assert_eq!(games[2].liked_franchise, None);
+        assert_eq!(games[3].liked_developer, None);
+        assert_eq!(games[3].liked_franchise.as_deref(), Some("Saga"));
+        assert_eq!(games[4].liked_developer.as_deref(), Some("Studio"));
+        assert_eq!(games[4].liked_franchise, None);
+        assert_eq!(games[5].liked_developer.as_deref(), Some("Studio"));
+        assert_eq!(games[5].liked_franchise, None);
+        assert_eq!(games[6].liked_developer, None);
+
+        let by_date = UpcomingOptions {
+            sort: UpcomingSort::ReleaseDate,
+            ..UpcomingOptions::default()
+        };
+        let order: Vec<u32> = listed(catalog, &by_date, &Config::default())
+            .iter()
+            .map(|game| game.id.0)
+            .collect();
+        assert_eq!(order, [22, 10, 19, 20, 21, 12, 23]);
     }
 
     #[test]
