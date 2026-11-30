@@ -707,7 +707,6 @@ impl App {
                             return button;
                         }
                         refresh_button(
-                            &self.refresh,
                             refresh_tooltip(
                                 self.pending,
                                 self.renewal_due,

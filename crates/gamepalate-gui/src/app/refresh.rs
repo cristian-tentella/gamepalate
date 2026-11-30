@@ -478,26 +478,15 @@ fn refresh_failed<'a>(error: &str) -> Element<'a, Message> {
     .into()
 }
 
+/// ⟳ at rest. While an update runs the ring takes its place, or ⟳ of the second part.
 pub(super) fn refresh_button<'a>(
-    refresh: &Refresh,
     idle_tip: String,
     times: String,
     dot: bool,
 ) -> Element<'a, Message> {
-    let (icon, message, tip) = match refresh {
-        Refresh::Running { refreshing, .. } if refreshing.can_cancel() => (
-            CANCEL,
-            Some(Message::CancelRefresh),
-            "Pause the update".to_string(),
-        ),
-        Refresh::Running { .. } => (REFRESH, None, idle_tip),
-        Refresh::Idle | Refresh::Failed(_) => (REFRESH, Some(Message::Refresh), idle_tip),
-    };
-    let dot = dot && !matches!(refresh, Refresh::Running { .. });
-
     with_tooltip(
-        with_dot(bar_icon(icon, message), dot),
-        two_lines(&tip, &times),
+        with_dot(bar_icon(REFRESH, Some(Message::Refresh)), dot),
+        two_lines(&idle_tip, &times),
     )
 }
 
@@ -1070,6 +1059,27 @@ mod tests {
             None
         );
         assert_eq!(ring_button_of(&refresh, false, true), None);
+    }
+
+    #[test]
+    fn a_running_update_never_falls_back_to_the_refresh_button() {
+        for provisional in [false, true] {
+            let mut writing = Tracker::default();
+            writing.advance(gamepalate_app::update::Progress::Writing, Instant::now());
+            for refreshing in [
+                Refreshing::Catalog(Tracker::default()),
+                Refreshing::Catalog(writing),
+                Refreshing::Signals,
+                Refreshing::Renewal(Tracker::default()),
+                Refreshing::Opening,
+            ] {
+                let (refresh, _) = running(refreshing, Plan::EVERYTHING);
+                assert!(
+                    ring_button_of(&refresh, false, provisional).is_some()
+                        || second_part_refreshing(provisional, &refresh).is_some()
+                );
+            }
+        }
     }
 
     #[test]
