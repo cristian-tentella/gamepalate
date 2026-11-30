@@ -10,20 +10,20 @@ use gamepalate_app::{
     update::{ArchiveState, archive_state, wall_clock},
 };
 use iced::{
-    Center, Color, Element, Radians, Task,
+    Center, Color, Element, Fill, Radians, Task,
     advanced::graphics::text::{cosmic_text, font_system, to_attributes},
     futures::{
         SinkExt,
         channel::mpsc,
         future::{AbortHandle, Abortable, Aborted},
     },
-    stream, task,
-    widget::{Column, button, column, container, image, row, space, text, tooltip},
+    padding, stream, task,
+    widget::{Column, button, column, container, hover, image, row, space, text, tooltip},
 };
 
 use super::{
-    App, BAR_ICON_SCALE, Message, Start, badged, bar_button, bar_icon, frame::CLOSE, icon_text,
-    with_dot, with_tooltip,
+    App, BAR_ICON_SCALE, Message, Start, UNDERLINE_HEIGHT, badged, bar_button, bar_icon,
+    frame::CLOSE, icon_text, with_dot, with_tooltip,
 };
 use crate::{
     font, format,
@@ -157,10 +157,6 @@ impl Steps {
         (before as f32 + weights[index] as f32 * fraction) / total as f32
     }
 
-    fn percent(self, refreshing: &Refreshing) -> u32 {
-        (self.done(refreshing) * 100.0).round() as u32
-    }
-
     fn step_text(self, refreshing: &Refreshing) -> String {
         format!(
             "Step {}/{} · {}",
@@ -171,20 +167,57 @@ impl Steps {
     }
 }
 
-fn ring_status<'a>(ring: Ring, percent: u32, tip: Column<'a, Message>) -> Element<'a, Message> {
-    tooltip(
-        row![
-            ring::ring(ring),
-            text(format!("{percent}%")).size(font::NOTE_SIZE),
-        ]
-        .spacing(6)
-        .align_y(Center),
-        container(tip.spacing(2))
-            .padding([6, 10])
-            .style(style::popup),
-        tooltip::Position::Bottom,
-    )
-    .into()
+/// The ring in place of ⟳ while the update runs or the new version installs: how full it is, the
+/// lines of its popup, and whether a click pauses the update.
+#[derive(Debug, PartialEq)]
+struct RingButton {
+    fill: f32,
+    first: String,
+    muted: Vec<String>,
+    pauses: bool,
+}
+
+/// The rest of the first download keeps its turning ⟳, unless the new version is installing.
+fn ring_button_of(refresh: &Refresh, installing: bool, provisional: bool) -> Option<RingButton> {
+    if installing {
+        return Some(RingButton {
+            fill: 1.0,
+            first: INSTALLING.to_string(),
+            muted: Vec::new(),
+            pauses: false,
+        });
+    }
+    if second_part_refreshing(provisional, refresh).is_some() {
+        return None;
+    }
+    let Refresh::Running {
+        refreshing, steps, ..
+    } = refresh
+    else {
+        return None;
+    };
+    let pauses = refreshing.can_cancel();
+    let mut muted: Vec<String> = refreshing_count(refreshing).into_iter().collect();
+    if pauses {
+        muted.push(CLICK_TO_PAUSE.to_string());
+    }
+
+    Some(RingButton {
+        fill: steps.done(refreshing),
+        first: steps.step_text(refreshing),
+        muted,
+        pauses,
+    })
+}
+
+fn tip_lines<'a>(first: String, muted: Vec<String>) -> Column<'a, Message> {
+    column![text(first).size(font::NOTE_SIZE)]
+        .extend(
+            muted
+                .into_iter()
+                .map(|line| text(line).size(font::NOTE_SIZE).style(style::muted).into()),
+        )
+        .spacing(2)
 }
 
 #[derive(Debug)]
@@ -697,13 +730,7 @@ impl App {
         };
         let message = refreshing.can_cancel().then_some(Message::CancelRefresh);
         let (first, muted) = second_part_lines(refreshing);
-        let tip = column![text(first).size(font::NOTE_SIZE)]
-            .extend(
-                muted
-                    .into_iter()
-                    .map(|line| text(line).size(font::NOTE_SIZE).style(style::muted).into()),
-            )
-            .spacing(2);
+        let tip = tip_lines(first.to_string(), muted);
 
         Some(
             tooltip(
@@ -715,30 +742,56 @@ impl App {
         )
     }
 
-    pub(super) fn status(&self) -> Element<'_, Message> {
-        if self.new_versions.is_installing() {
-            return ring_status(
-                Ring(1.0),
-                100,
-                column![text(INSTALLING).size(font::NOTE_SIZE)],
-            );
-        }
-        if self.second_part() {
-            return space().into();
-        }
-        let (refreshing, steps) = match &self.refresh {
-            Refresh::Idle => return space().into(),
-            Refresh::Failed(error) => return refresh_failed(error),
-            Refresh::Running {
-                refreshing, steps, ..
-            } => (refreshing, *steps),
-        };
-        let tip = column![text(steps.step_text(refreshing)).size(font::NOTE_SIZE)].push(
-            refreshing_count(refreshing)
-                .map(|count| text(count).size(font::NOTE_SIZE).style(style::muted)),
+    /// The ring in place of ⟳, the size of the other icons of the bar. When a click pauses, the
+    /// button lights up on hover like the others and shows the pause icon inside the ring.
+    pub(super) fn ring_button(&self) -> Option<Element<'_, Message>> {
+        let RingButton {
+            fill,
+            first,
+            muted,
+            pauses,
+        } = ring_button_of(
+            &self.refresh,
+            self.new_versions.is_installing(),
+            self.provisional,
+        )?;
+        let button = bar_button(
+            ring::ring(Ring(fill), font::icon(14.0) * BAR_ICON_SCALE),
+            pauses.then_some(Message::CancelRefresh),
         );
+        let button: Element<'_, Message> = if pauses {
+            hover(
+                button,
+                container(
+                    text(CANCEL)
+                        .font(font::ICONS)
+                        .size(font::icon(7.0) * BAR_ICON_SCALE),
+                )
+                .center(Fill)
+                .padding(padding::bottom(UNDERLINE_HEIGHT)),
+            )
+        } else {
+            button.into()
+        };
 
-        ring_status(Ring(steps.done(refreshing)), steps.percent(refreshing), tip)
+        Some(
+            tooltip(
+                button,
+                container(tip_lines(first, muted))
+                    .padding([6, 10])
+                    .style(style::popup),
+                tooltip::Position::Bottom,
+            )
+            .into(),
+        )
+    }
+
+    /// The middle of the bar: empty, but for an update that stopped.
+    pub(super) fn status(&self) -> Element<'_, Message> {
+        match &self.refresh {
+            Refresh::Failed(error) if !self.new_versions.is_installing() => refresh_failed(error),
+            _ => space().into(),
+        }
     }
 
     pub(super) fn run_refresh(&mut self, plan: Plan, start: Start) -> Task<Message> {
@@ -853,6 +906,10 @@ mod tests {
         (running, abort)
     }
 
+    fn percent(steps: Steps, refreshing: &Refreshing) -> u32 {
+        (steps.done(refreshing) * 100.0).round() as u32
+    }
+
     const PRICES: Plan = Plan {
         prices: true,
         renewal: false,
@@ -882,11 +939,11 @@ mod tests {
     }
 
     #[test]
-    fn the_percent_is_of_the_whole_update() {
+    fn the_ring_fills_over_the_whole_update() {
         let mut steps = Steps::of(Plan::EVERYTHING);
         let mut refreshing = Refreshing::Catalog(Tracker::default());
         let now = Instant::now();
-        assert_eq!(steps.percent(&refreshing), 0);
+        assert_eq!(percent(steps, &refreshing), 0);
         assert_eq!(
             steps.step_text(&refreshing),
             "Step 1/4 · Reading the list of Steam games…"
@@ -896,21 +953,21 @@ mod tests {
             Step::Catalog(gamepalate_app::update::Progress::Writing),
             now,
         );
-        assert_eq!(steps.percent(&refreshing), 40);
+        assert_eq!(percent(steps, &refreshing), 40);
 
         refreshing.advance(Step::Signals, now);
-        assert_eq!(steps.percent(&refreshing), 40);
+        assert_eq!(percent(steps, &refreshing), 40);
         assert_eq!(
             steps.step_text(&refreshing),
             "Step 2/4 · Reading your Signals…"
         );
 
         refreshing.advance(Step::Opening, now);
-        assert_eq!(steps.percent(&refreshing), 40);
+        assert_eq!(percent(steps, &refreshing), 40);
 
         refreshing = Refreshing::Renewal(Tracker::default());
         steps.renewing = true;
-        assert_eq!(steps.percent(&refreshing), 50);
+        assert_eq!(percent(steps, &refreshing), 50);
         assert_eq!(
             steps.step_text(&refreshing),
             "Step 3/4 · Renewing tags and reviews…"
@@ -920,10 +977,10 @@ mod tests {
             Step::Renewal(gamepalate_app::update::Progress::Writing),
             now,
         );
-        assert_eq!(steps.percent(&refreshing), 90);
+        assert_eq!(percent(steps, &refreshing), 90);
 
         refreshing.advance(Step::Opening, now);
-        assert_eq!(steps.percent(&refreshing), 90);
+        assert_eq!(percent(steps, &refreshing), 90);
         assert_eq!(steps.step_text(&refreshing), "Step 4/4 · Loading…");
     }
 
@@ -940,6 +997,79 @@ mod tests {
             Steps::of(RENEWAL).done(&Refreshing::Renewal(Tracker::default())),
             0.0
         );
+    }
+
+    #[test]
+    fn a_click_on_the_ring_pauses_the_update() {
+        let mut tracker = Tracker::default();
+        tracker.advance(
+            gamepalate_app::update::Progress::StoreData {
+                done: 312,
+                total: 757,
+            },
+            Instant::now(),
+        );
+        let (refresh, _) = running(Refreshing::Catalog(tracker), Plan::EVERYTHING);
+
+        let ring = ring_button_of(&refresh, false, false).unwrap();
+        assert!(ring.pauses);
+        assert_eq!(ring.first, "Step 1/4 · Updating prices");
+        assert_eq!(ring.muted.last().map(String::as_str), Some(CLICK_TO_PAUSE));
+        assert!(!ring.first.contains('%'));
+        assert!(ring.muted.iter().all(|line| !line.contains('%')));
+    }
+
+    #[test]
+    fn a_ring_that_cannot_pause_says_nothing_about_it() {
+        let mut tracker = Tracker::default();
+        tracker.advance(gamepalate_app::update::Progress::Writing, Instant::now());
+        for refreshing in [
+            Refreshing::Renewal(tracker),
+            Refreshing::Signals,
+            Refreshing::Opening,
+        ] {
+            let (refresh, _) = running(refreshing, Plan::EVERYTHING);
+            let ring = ring_button_of(&refresh, false, false).unwrap();
+
+            assert!(!ring.pauses);
+            assert!(!ring.muted.iter().any(|line| line == CLICK_TO_PAUSE));
+        }
+    }
+
+    #[test]
+    fn the_new_version_fills_the_ring_while_it_installs() {
+        let installing = RingButton {
+            fill: 1.0,
+            first: INSTALLING.to_string(),
+            muted: Vec::new(),
+            pauses: false,
+        };
+        let (refresh, _) = running(Refreshing::Catalog(Tracker::default()), Plan::EVERYTHING);
+
+        assert_eq!(
+            ring_button_of(&Refresh::Idle, true, false),
+            Some(installing)
+        );
+        assert_eq!(
+            ring_button_of(&refresh, true, true).map(|ring| ring.pauses),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_ring_is_there_only_while_an_update_runs() {
+        let (refresh, _) = running(Refreshing::Catalog(Tracker::default()), Plan::EVERYTHING);
+
+        assert_eq!(ring_button_of(&Refresh::Idle, false, false), None);
+        assert_eq!(
+            ring_button_of(
+                &Refresh::Failed("Steam is not responding".to_string()),
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(ring_button_of(&refresh, false, true), None);
     }
 
     #[test]

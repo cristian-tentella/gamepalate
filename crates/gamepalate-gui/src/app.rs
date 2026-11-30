@@ -700,6 +700,9 @@ impl App {
                             .then(|| search_button(self.search.is_open())),
                     )
                     .push(self.gamepalate.as_deref().map(|gamepalate| {
+                        if let Some(button) = self.ring_button() {
+                            return button;
+                        }
                         if let Some(button) = self.second_part_button() {
                             return button;
                         }

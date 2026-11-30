@@ -10,7 +10,6 @@ use iced::{
 
 use crate::style;
 
-pub const SIZE: f32 = 16.0;
 const WIDTH: f32 = 3.0;
 
 /// How much of the ring is filled, from 0 to 1.
@@ -22,8 +21,9 @@ pub fn filled_end(fraction: f32) -> f32 {
     -FRAC_PI_2 + TAU * fraction.clamp(0.0, 1.0)
 }
 
-pub fn ring<'a, Message: 'a>(ring: Ring) -> Element<'a, Message> {
-    canvas::Canvas::new(ring).width(SIZE).height(SIZE).into()
+/// The ring, `size` wide and high.
+pub fn ring<'a, Message: 'a>(ring: Ring, size: f32) -> Element<'a, Message> {
+    canvas::Canvas::new(ring).width(size).height(size).into()
 }
 
 fn color(background: Background) -> Color {
