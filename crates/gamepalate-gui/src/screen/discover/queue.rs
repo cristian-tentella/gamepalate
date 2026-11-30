@@ -1,11 +1,13 @@
 use gamepalate_app::{Continuation, RecommendedGame};
 
-pub struct Queue {
-    games: Vec<RecommendedGame>,
+/// The games of one side of Discover, and where the next page goes on from: a `Continuation`
+/// for the released games, the games shown so far for the upcoming ones.
+pub struct Queue<G = RecommendedGame, C = Continuation> {
+    games: Vec<G>,
     index: usize,
     next: Next,
     // Where the next page goes on from
-    continuation: Continuation,
+    continuation: C,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,8 +18,8 @@ enum Next {
     Exhausted,
 }
 
-impl Queue {
-    pub fn new(games: Vec<RecommendedGame>, continuation: Continuation) -> Queue {
+impl<G, C> Queue<G, C> {
+    pub fn new(games: Vec<G>, continuation: C) -> Queue<G, C> {
         Queue {
             games,
             index: 0,
@@ -26,15 +28,15 @@ impl Queue {
         }
     }
 
-    pub fn current(&self) -> Option<&RecommendedGame> {
+    pub fn current(&self) -> Option<&G> {
         self.games.get(self.index)
     }
 
-    pub fn upcoming(&self, ahead: usize) -> &[RecommendedGame] {
+    pub fn upcoming(&self, ahead: usize) -> &[G] {
         self.around(0, ahead)
     }
 
-    pub fn around(&self, behind: usize, ahead: usize) -> &[RecommendedGame] {
+    pub fn around(&self, behind: usize, ahead: usize) -> &[G] {
         let start = self.index.saturating_sub(behind).min(self.games.len());
         let end = (self.index + ahead + 1).min(self.games.len());
         &self.games[start..end]
@@ -76,11 +78,11 @@ impl Queue {
         false
     }
 
-    pub fn continuation(&self) -> &Continuation {
+    pub fn continuation(&self) -> &C {
         &self.continuation
     }
 
-    pub fn receive(&mut self, games: Vec<RecommendedGame>, continuation: Continuation) {
+    pub fn receive(&mut self, games: Vec<G>, continuation: C) {
         if games.is_empty() {
             self.next = Next::Exhausted;
             return;

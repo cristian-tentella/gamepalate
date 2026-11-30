@@ -307,6 +307,8 @@ pub struct Page<'a, M> {
     /// `None` where the price doesn't matter, as for the games owned; `Some(None)` when the game
     /// is not on sale.
     pub price: Option<Option<&'a Price>>,
+    /// When a game still to come out comes out, in place of the price.
+    pub coming: Option<String>,
     pub currency: &'a Currency,
     /// How often a bet comes, for the label beside the name of a bet.
     pub bet_every: Option<usize>,
@@ -350,23 +352,41 @@ pub fn row_name<'a, M: 'a>(before: Option<Element<'a, M>>, name: &str) -> Elemen
     .into()
 }
 
-/// The price of a row, with the discount under it.
-pub fn row_price<'a, M: 'a>(price: Option<Price>, currency: &Currency) -> Element<'a, M> {
+/// The price of a row, with the discount under it; for a game still to come out, when it comes
+/// out instead.
+pub fn row_price<'a, M: 'a>(
+    price: Option<Price>,
+    coming: Option<String>,
+    currency: &Currency,
+) -> Element<'a, M> {
     let note = |line: String| text(line).size(font::NOTE_SIZE).wrapping(Wrapping::None);
-    let discount = price.and_then(|price| price.discount).map(|discount| {
-        container(note(format::discount(discount.percent)).font(font::SEMIBOLD))
-            .padding([1, 6])
-            .style(style::discount_badge)
-    });
-    column![note(price_amount(price, currency))]
+    let discount = price
+        .filter(|_| coming.is_none())
+        .and_then(|price| price.discount)
+        .map(|discount| {
+            container(note(format::discount(discount.percent)).font(font::SEMIBOLD))
+                .padding([1, 6])
+                .style(style::discount_badge)
+        });
+    column![note(row_amount(price, coming, currency))]
         .push(discount)
         .spacing(3)
         .align_x(Right)
         .into()
 }
 
-fn price_amount(price: Option<Price>, currency: &Currency) -> String {
-    price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
+fn row_amount(price: Option<Price>, coming: Option<String>, currency: &Currency) -> String {
+    coming.unwrap_or_else(|| {
+        price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
+    })
+}
+
+/// The sign beside the name of a game voted before it came out, and out for a few days.
+pub fn out_now<'a, M: 'a>() -> Element<'a, M> {
+    container(text("Out now").size(font::NOTE_SIZE).font(font::SEMIBOLD))
+        .padding([1, 6])
+        .style(style::discount_badge)
+        .into()
 }
 
 /// The name for a row, without the ® and ™ that take room and say nothing there.
@@ -392,12 +412,15 @@ pub fn page<'a, M: Clone + 'a>(
                 .push(game.under_name)
                 .spacing(4)
                 .into(),
-            figures: game::detail_figures(
-                game.reviews
-                    .map(|reviews| (reviews, on_showcase(showcase::Message::ToggleReviews))),
-                game.price,
-                game.currency,
-            ),
+            figures: match game.coming {
+                Some(coming) => game::coming(coming),
+                None => game::detail_figures(
+                    game.reviews
+                        .map(|reviews| (reviews, on_showcase(showcase::Message::ToggleReviews))),
+                    game.price,
+                    game.currency,
+                ),
+            },
             gallery: Box::new(move |width, height| {
                 showcase.gallery(id, width, height, scale).map(on_showcase)
             }),
@@ -585,9 +608,26 @@ fn scroll_target(
 
 #[cfg(test)]
 mod tests {
+    use gamepalate_app::{ReleasePrecision, Timestamp};
     use iced::keyboard::Key;
 
     use super::*;
+
+    #[test]
+    fn a_game_still_to_come_out_shows_when_in_place_of_the_price() {
+        let currency = Currency::italian();
+        let price = Some(Price {
+            original_cents: 1999,
+            discount: None,
+        });
+        let coming = format::coming(Some(Timestamp(1_804_852_800_000)), ReleasePrecision::Year);
+
+        assert_eq!(row_amount(price, Some(coming), &currency), "Coming 2027");
+        assert_eq!(
+            row_amount(None, Some("Coming soon".to_string()), &currency),
+            "Coming soon"
+        );
+    }
 
     #[test]
     fn a_game_without_a_price_shows_a_dash() {
@@ -597,9 +637,9 @@ mod tests {
             discount: None,
         };
 
-        assert_eq!(price_amount(None, &currency), "—");
+        assert_eq!(row_amount(None, None, &currency), "—");
         assert_eq!(
-            price_amount(Some(price), &currency),
+            row_amount(Some(price), None, &currency),
             format::price(&price, &currency)
         );
     }

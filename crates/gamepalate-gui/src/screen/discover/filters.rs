@@ -1,6 +1,8 @@
 use std::fmt;
 
-use gamepalate_app::{FilterOptions, SearchOptions, SortBy, parse_price};
+use gamepalate_app::{
+    FilterOptions, SearchOptions, SortBy, UpcomingOptions, UpcomingSort, parse_price,
+};
 use iced::{
     Center, Element, Fill, Theme, padding,
     widget::{
@@ -61,6 +63,51 @@ pub const SORTS: [Sort; 4] = [
 /// The orders the menu offers, and the one it shows.
 pub fn sorts(options: &SearchOptions) -> (&'static [Sort], Sort) {
     (&SORTS, Sort(options.sort))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpcomingOrder(pub UpcomingSort);
+
+impl fmt::Display for UpcomingOrder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            UpcomingSort::BestMatch => "Best match",
+            UpcomingSort::ReleaseDate => "Release date",
+        })
+    }
+}
+
+pub const UPCOMING_ORDERS: [UpcomingOrder; 2] = [
+    UpcomingOrder(UpcomingSort::BestMatch),
+    UpcomingOrder(UpcomingSort::ReleaseDate),
+];
+
+/// The options of Upcoming as the From menu, the panel and the summary of the filters read
+/// them: the tastes, the tags and early access, nothing about prices or reviews.
+pub fn upcoming_search(options: &UpcomingOptions) -> SearchOptions {
+    SearchOptions {
+        family: options.family.clone(),
+        signals_only: options.signals_only,
+        filters: FilterOptions {
+            tags: options.tags.clone(),
+            without_tags: options.without_tags.clone(),
+            without_early_access: options.without_early_access,
+            ..FilterOptions::default()
+        },
+        ..SearchOptions::default()
+    }
+}
+
+/// `options` with the tastes, the tags and early access of `search`.
+pub fn with_search(options: &UpcomingOptions, search: SearchOptions) -> UpcomingOptions {
+    UpcomingOptions {
+        family: search.family,
+        signals_only: search.signals_only,
+        tags: search.filters.tags,
+        without_tags: search.filters.without_tags,
+        without_early_access: search.filters.without_early_access,
+        ..options.clone()
+    }
 }
 
 pub fn sources(families: Vec<String>) -> Vec<Source> {
@@ -150,6 +197,7 @@ pub struct Panel {
     only_bets: bool,
     offers_bets: bool,
     for_owned: bool,
+    for_upcoming: bool,
     // Include your wishlist, when the list offers it, and as it was when the panel opened.
     wishlist: Option<bool>,
     shown_wishlist: Option<bool>,
@@ -174,6 +222,7 @@ impl Panel {
             only_bets: false,
             offers_bets: true,
             for_owned: false,
+            for_upcoming: false,
             wishlist: None,
             shown_wishlist: None,
             texts: Default::default(),
@@ -195,6 +244,14 @@ impl Panel {
     /// those fields are not there.
     pub fn for_owned(mut self) -> Panel {
         self.for_owned = true;
+        self
+    }
+
+    /// The panel of the upcoming games: they have no price, reviews or Bets yet, so only the
+    /// tags and early access are there.
+    pub fn for_upcoming(mut self) -> Panel {
+        self.for_upcoming = true;
+        self.offers_bets = false;
         self
     }
 
@@ -381,8 +438,8 @@ impl Panel {
 
         column![]
             .push(wishlist)
-            .push((!self.for_owned).then_some(price))
-            .push(reviews)
+            .push((!self.for_owned && !self.for_upcoming).then_some(price))
+            .push((!self.for_upcoming).then_some(reviews))
             .push(tags)
             .push(choices)
             .push(actions)
@@ -718,6 +775,60 @@ mod tests {
         assert!(changed.only_bets);
         assert_eq!(changed.family.as_deref(), Some("Puzzle"));
         assert_eq!(changed.sort, SortBy::Price);
+    }
+
+    #[test]
+    fn the_panel_of_upcoming_has_no_bets_only() {
+        let options = SearchOptions::default();
+        let panel = panel(&options).for_upcoming();
+
+        assert!(panel.for_upcoming);
+        assert!(!panel.offers_bets);
+    }
+
+    #[test]
+    fn the_upcoming_options_go_through_the_panel_and_keep_their_order() {
+        let options = UpcomingOptions {
+            sort: UpcomingSort::ReleaseDate,
+            tags: vec!["Metroidvania".to_string()],
+            ..UpcomingOptions::default()
+        };
+        let mut panel = panel(&upcoming_search(&options)).for_upcoming();
+        let search = upcoming_search(&options);
+        panel.update(&search, Message::RemoveTag("Metroidvania".to_string()));
+        panel.update(&search, Message::AddWithoutTag("Metroidvania".to_string()));
+        panel.update(&search, Message::EarlyAccess(true));
+
+        let changed = with_search(&options, done(&mut panel, &search));
+
+        assert_eq!(
+            changed,
+            UpcomingOptions {
+                sort: UpcomingSort::ReleaseDate,
+                without_tags: vec!["Metroidvania".to_string()],
+                without_early_access: Some(false),
+                ..UpcomingOptions::default()
+            }
+        );
+    }
+
+    #[test]
+    fn upcoming_takes_its_source_from_the_from_menu() {
+        let options = UpcomingOptions::default();
+
+        let family = with_search(
+            &options,
+            with_source(
+                &upcoming_search(&options),
+                Source::Family("Puzzle".to_string()),
+            ),
+        );
+
+        assert_eq!(family.family.as_deref(), Some("Puzzle"));
+        assert_eq!(
+            source(&upcoming_search(&family)),
+            Source::Family("Puzzle".to_string())
+        );
     }
 
     #[test]

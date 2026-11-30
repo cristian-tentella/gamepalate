@@ -1,7 +1,7 @@
 use gamepalate_app::{
     AppId, Blame, CheckResult, Controller, Currency, DeckCheck, DiscoverPlace, KnownFrom, LeftOut,
-    Price, ProtonDb, ProtonTier, Reviews, SearchOptions, SteamDeck, Timestamp, VoteKind,
-    reviews::Review, settings::KeySource,
+    Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions, SteamDeck, Timestamp,
+    VoteKind, reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -453,6 +453,23 @@ pub fn year(release: Option<Timestamp>) -> Option<String> {
     Some(release.to_zoned(TimeZone::UTC).year().to_string())
 }
 
+/// When an upcoming game comes out, as much of it as Steam tells.
+pub fn coming(release: Option<Timestamp>, precision: ReleasePrecision) -> String {
+    let release = release
+        .and_then(|release| jiff::Timestamp::from_millisecond(release.0).ok())
+        .map(|release| release.to_zoned(TimeZone::UTC));
+    match (release, precision) {
+        (Some(release), ReleasePrecision::Day) => release.strftime("Coming %-d %b %Y").to_string(),
+        (Some(release), ReleasePrecision::Month) => release.strftime("Coming %b %Y").to_string(),
+        (Some(release), ReleasePrecision::Quarter) => {
+            let quarter = (release.month() - 1) / 3 + 1;
+            format!("Coming Q{quarter} {}", release.year())
+        }
+        (Some(release), ReleasePrecision::Year) => format!("Coming {}", release.year()),
+        (None, _) | (Some(_), ReleasePrecision::None) => "Coming soon".to_string(),
+    }
+}
+
 pub fn known_from(known: &KnownFrom) -> Option<String> {
     match known {
         KnownFrom::Steam => None,
@@ -682,6 +699,27 @@ mod tests {
     #[test]
     fn the_saved_key_is_in_the_system_keyring() {
         assert_eq!(key_text(KeySource::Saved), "Saved in the system keyring");
+    }
+
+    #[test]
+    fn the_release_shows_as_much_as_steam_tells() {
+        // 12 March 2027, at noon UTC
+        let release = Some(Timestamp(1_804_852_800_000));
+
+        assert_eq!(coming(release, ReleasePrecision::Day), "Coming 12 Mar 2027");
+        assert_eq!(coming(release, ReleasePrecision::Month), "Coming Mar 2027");
+        assert_eq!(coming(release, ReleasePrecision::Quarter), "Coming Q1 2027");
+        assert_eq!(coming(release, ReleasePrecision::Year), "Coming 2027");
+        assert_eq!(coming(release, ReleasePrecision::None), "Coming soon");
+        assert_eq!(coming(None, ReleasePrecision::Day), "Coming soon");
+    }
+
+    #[test]
+    fn the_quarter_follows_the_month() {
+        // 1 October 2027, at noon UTC
+        let october = Some(Timestamp(1_822_392_000_000));
+
+        assert_eq!(coming(october, ReleasePrecision::Quarter), "Coming Q4 2027");
     }
 
     #[test]

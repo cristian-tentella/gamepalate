@@ -50,6 +50,7 @@ const KEYCAP_PADDING: f32 = 5.0;
 const KEY_SPACING: f32 = 6.0;
 const KEY_GROUP_HEIGHT: f32 = 30.0;
 const KEY_GROUP_INSET: f32 = 12.0;
+const SEGMENTED_HEIGHT: f32 = 26.0;
 const KEY_GROUP_SPACING: f32 = 8.0;
 // Tighter, for the narrow column of Votes and of a game's page.
 const COMPACT_KEY_GROUP_INSET: f32 = 10.0;
@@ -450,6 +451,44 @@ pub fn key_group<'a, Message: Clone + 'a>(
         .height(KEY_GROUP_HEIGHT)
         .padding(1)
         .style(style::vote_group)
+        .into()
+}
+
+/// Two or more choices as one small segmented group, the chosen one filled like a vote.
+pub fn segmented<'a, Message: Clone + 'a>(
+    choices: Vec<(&'a str, bool, Message)>,
+) -> Element<'a, Message> {
+    let count = choices.len();
+    let mut group = row![].height(Fill);
+    for (index, (label, chosen, message)) in choices.into_iter().enumerate() {
+        if index > 0 {
+            group = group.push(rule::vertical(1).style(style::vote_seam));
+        }
+        let label = text(label)
+            .size(font::NOTE_SIZE)
+            .wrapping(text::Wrapping::None);
+        group = group.push(
+            button(container(label).center_y(Fill))
+                .height(Fill)
+                .padding(padding::left(KEY_GROUP_INSET).right(KEY_GROUP_INSET))
+                .style(style::vote(chosen, segment_at(index, count)))
+                .on_press(message),
+        );
+    }
+
+    container(group)
+        .height(SEGMENTED_HEIGHT)
+        .padding(1)
+        .style(style::vote_group)
+        .into()
+}
+
+/// When an upcoming game comes out, in the place and the size of a price.
+pub fn coming<'a, Message: 'a>(line: String) -> Element<'a, Message> {
+    text(line)
+        .size(font::AMOUNT_SIZE)
+        .font(font::SEMIBOLD)
+        .line_height(font::PRICE_LINE_HEIGHT)
         .into()
 }
 
