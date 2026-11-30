@@ -765,7 +765,7 @@ impl App {
                 container(
                     text(CANCEL)
                         .font(font::ICONS)
-                        .size(font::icon(7.0) * BAR_ICON_SCALE),
+                        .size(font::icon(11.0) * BAR_ICON_SCALE),
                 )
                 .center(Fill)
                 .padding(padding::bottom(UNDERLINE_HEIGHT)),
