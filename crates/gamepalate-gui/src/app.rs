@@ -154,6 +154,8 @@ pub enum Message {
     Refreshing(Step),
     Entered(Arc<Gamepalate>),
     Refreshed(Start, Result<Option<Arc<Gamepalate>>, String>),
+    RenewalSkipped,
+    RefreshStopped,
     CancelRefresh,
     DismissRefreshError,
     Spin,
@@ -523,6 +525,8 @@ impl App {
             | Message::Refreshing(_)
             | Message::Entered(_)
             | Message::Refreshed(..)
+            | Message::RenewalSkipped
+            | Message::RefreshStopped
             | Message::CancelRefresh
             | Message::DismissRefreshError
             | Message::Spin
@@ -696,11 +700,13 @@ impl App {
                             .then(|| search_button(self.search.is_open())),
                     )
                     .push(self.gamepalate.as_deref().map(|gamepalate| {
+                        if let Some(button) = self.ring_button() {
+                            return button;
+                        }
                         if let Some(button) = self.second_part_button() {
                             return button;
                         }
                         refresh_button(
-                            &self.refresh,
                             refresh_tooltip(
                                 self.pending,
                                 self.renewal_due,
@@ -760,7 +766,7 @@ impl App {
                 .view(
                     choice(&self.theme),
                     &self.new_versions,
-                    matches!(self.refresh, Refresh::Running(..)),
+                    matches!(self.refresh, Refresh::Running { .. }),
                 )
                 .map(Message::Settings),
             Screen::Starting => column![].into(),

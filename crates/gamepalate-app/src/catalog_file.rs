@@ -478,7 +478,7 @@ mod tests {
     use gamepalate_core::{
         catalog::{Catalog, Freshness},
         currency::Currency,
-        game::{Game, Price, Reviews},
+        game::{Game, Price, ReleasePrecision, Reviews, UpcomingGame},
         ids::AppId,
     };
     use std::sync::Mutex;
@@ -515,6 +515,7 @@ mod tests {
                 tags: Vec::new(),
                 developers: Vec::new(),
                 franchises: Vec::new(),
+                release_date: None,
             })
             .collect();
         Catalog::new(
@@ -565,9 +566,20 @@ mod tests {
         let from = tempfile::tempdir().unwrap();
         let to = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
+        let upcoming = UpcomingGame {
+            id: AppId(9),
+            name: "Soon".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: Some(Timestamp(PRICES_AT * 2)),
+            release_precision: ReleasePrecision::Year,
+        };
         write(
             &from.path().join(CATALOG),
-            &catalog(&["Alpha", "Beta"], PRICES_AT),
+            &catalog(&["Alpha", "Beta"], PRICES_AT).with_upcoming(vec![upcoming.clone()]),
         );
 
         let zip = export_catalog(from.path(), downloads.path(), false)
@@ -586,6 +598,7 @@ mod tests {
         );
         let catalog = load_catalog(&to.path().join(CATALOG)).unwrap();
         assert_eq!(names(&catalog), ["Alpha", "Beta"]);
+        assert_eq!(catalog.upcoming(), [upcoming]);
         assert_eq!(files(downloads.path()), [zip_name(PRICES_AT, "")]);
     }
 

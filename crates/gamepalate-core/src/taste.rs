@@ -60,6 +60,7 @@ pub fn game_tags<'a>(
     catalog
         .game(id)
         .map(|game| game.tags.as_slice())
+        .or_else(|| catalog.upcoming_game(id).map(|game| game.tags.as_slice()))
         .or_else(|| off_catalog.get(&id).map(|game| game.tags.as_slice()))
 }
 
@@ -67,6 +68,7 @@ pub fn game_name(id: AppId, catalog: &Catalog, off_catalog: &OffCatalogGames) ->
     catalog
         .game(id)
         .map(|game| game.name.clone())
+        .or_else(|| catalog.upcoming_game(id).map(|game| game.name.clone()))
         .or_else(|| off_catalog.get(&id).and_then(|game| game.name.clone()))
         .unwrap_or_else(|| format!("#{}", id.0))
 }
@@ -225,6 +227,7 @@ mod tests {
             tags: tags(game_tags),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         Catalog::new(
             vec![
@@ -422,12 +425,99 @@ mod tests {
         };
         let config = SignalsConfig::default();
         let taste_of = |played_elsewhere: &BTreeSet<AppId>| {
-            let hours = hours_by_source(&signals, &Votes::new(), played_elsewhere, &config);
+            let hours = hours_by_source(
+                &signals,
+                &Votes::new(),
+                &catalog(),
+                played_elsewhere,
+                &config,
+            );
             signals_taste(&hours, &catalog(), &off_catalog(), &corrections(), &config)
         };
 
         assert!(ids(&taste_of(&BTreeSet::new())).is_empty());
         assert_eq!(ids(&taste_of(&BTreeSet::from([AppId(4)]))), [AppId(4)]);
+    }
+
+    #[test]
+    fn an_upcoming_would_try_counts_in_the_taste_with_its_own_tags() {
+        use crate::{
+            effective_hours::hours_by_source,
+            game::{ReleasePrecision, UpcomingGame},
+            signals::Signals,
+            votes::{Vote, VoteKind, Votes},
+        };
+
+        let upcoming = UpcomingGame {
+            id: AppId(30),
+            name: "upcoming 30".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: tags(&[(2, 1.0)]),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        };
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: Vec::new(),
+            borrowed: Vec::new(),
+            recent: Vec::new(),
+            wishlist: Vec::new(),
+            followed: Vec::new(),
+        };
+        let votes = Votes::from([(AppId(30), Vote::new(VoteKind::WouldTry, "2026-11-30"))]);
+        let config = SignalsConfig::default();
+        let catalog = catalog().with_upcoming(vec![upcoming]);
+
+        let hours = hours_by_source(&signals, &votes, &catalog, &BTreeSet::new(), &config);
+        let taste = signals_taste(
+            &hours,
+            &catalog,
+            &OffCatalogGames::new(),
+            &Corrections::default(),
+            &config,
+        );
+
+        assert_eq!(ids(&taste), [AppId(30)]);
+        assert_eq!(taste.games[0].weight, 3.0_f64.ln_1p());
+        assert_eq!(
+            game_name(AppId(30), &catalog, &OffCatalogGames::new()),
+            "upcoming 30"
+        );
+    }
+
+    #[test]
+    fn a_would_try_weighs_in_full_once_the_game_is_out() {
+        use crate::{
+            effective_hours::hours_by_source,
+            signals::Signals,
+            votes::{Vote, VoteKind, Votes},
+        };
+
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: Vec::new(),
+            borrowed: Vec::new(),
+            recent: Vec::new(),
+            wishlist: Vec::new(),
+            followed: Vec::new(),
+        };
+        let votes = Votes::from([(AppId(1), Vote::new(VoteKind::WouldTry, "2026-11-30"))]);
+        let config = SignalsConfig::default();
+
+        let hours = hours_by_source(&signals, &votes, &catalog(), &BTreeSet::new(), &config);
+        let taste = signals_taste(
+            &hours,
+            &catalog(),
+            &OffCatalogGames::new(),
+            &Corrections::default(),
+            &config,
+        );
+
+        assert_eq!(ids(&taste), [AppId(1)]);
+        assert_eq!(taste.games[0].weight, 5.0_f64.ln_1p());
     }
 
     #[test]

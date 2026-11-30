@@ -59,7 +59,13 @@ pub fn liked_creators(
 ) -> LikedCreators {
     let mut liked = LikedCreators::default();
 
-    let hours = hours_by_source(signals, &Votes::new(), played_elsewhere, signals_config);
+    let hours = hours_by_source(
+        signals,
+        &Votes::new(),
+        catalog,
+        played_elsewhere,
+        signals_config,
+    );
     for (&id, &(hours, _)) in &hours {
         if hours < signals_config.min_hours {
             continue;
@@ -109,6 +115,7 @@ mod tests {
             tags: Vec::new(),
             developers: developers.iter().map(|name| name.to_string()).collect(),
             franchises: franchises.iter().map(|name| name.to_string()).collect(),
+            release_date: None,
         }
     }
 
@@ -202,6 +209,7 @@ mod tests {
             hours_by_source(
                 &signals,
                 &votes,
+                &catalog,
                 &BTreeSet::new(),
                 &SignalsConfig::default()
             )

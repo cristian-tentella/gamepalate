@@ -424,6 +424,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
 
         let games: Vec<Game> = played
@@ -479,7 +480,13 @@ mod tests {
 
     fn taste(library: &Library, corrections: &Corrections) -> Taste {
         let config = SignalsConfig::default();
-        let hours = hours_by_source(&library.signals, &Votes::new(), &BTreeSet::new(), &config);
+        let hours = hours_by_source(
+            &library.signals,
+            &Votes::new(),
+            &library.catalog,
+            &BTreeSet::new(),
+            &config,
+        );
         signals_taste(
             &hours,
             &library.catalog,
@@ -679,7 +686,13 @@ mod tests {
             },
         )]);
         let config = SignalsConfig::default();
-        let hours = hours_by_source(&library.signals, &Votes::new(), &BTreeSet::new(), &config);
+        let hours = hours_by_source(
+            &library.signals,
+            &Votes::new(),
+            &library.catalog,
+            &BTreeSet::new(),
+            &config,
+        );
         let taste = signals_taste(
             &hours,
             &library.catalog,

@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use crate::{
     catalog::Catalog,
     families::Families,
-    game::Game,
+    game::{Game, GameTag},
     ids::{AppId, TagId},
     signals::Signals,
     tag_vector::{TagVector, dot, norm, tf_idf_vector},
@@ -48,7 +48,12 @@ const NOT_REPEATED: [(TagId, TagId); 9] = [
 const SPECIFIC_TAGS: usize = 4;
 
 pub fn specific_tags(game: &Game, catalog: &Catalog) -> Vec<String> {
-    specific_tag_ids(game, catalog)
+    specific_tag_names(&game.tags, catalog)
+}
+
+/// [`specific_tags`] of a list of tags, for a game still to come out.
+pub fn specific_tag_names(tags: &[GameTag], catalog: &Catalog) -> Vec<String> {
+    specific_ids(tags, catalog)
         .into_iter()
         .map(|id| match catalog.tags.get(&id) {
             Some(name) => name.english.clone(),
@@ -61,7 +66,11 @@ pub fn specific_tags(game: &Game, catalog: &Catalog) -> Vec<String> {
 // takes the place of the shorter ones it repeats, like Turn-Based Combat
 // and Turn-Based.
 pub fn specific_tag_ids(game: &Game, catalog: &Catalog) -> Vec<TagId> {
-    let mut tags: Vec<_> = tf_idf_vector(&game.tags, &catalog.idf)
+    specific_ids(&game.tags, catalog)
+}
+
+fn specific_ids(tags: &[GameTag], catalog: &Catalog) -> Vec<TagId> {
+    let mut tags: Vec<_> = tf_idf_vector(tags, &catalog.idf)
         .into_iter()
         .filter(|(id, _)| !NOISE_TAGS.contains(id))
         .collect();
@@ -457,6 +466,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 

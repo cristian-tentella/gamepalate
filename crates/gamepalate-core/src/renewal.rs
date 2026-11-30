@@ -151,6 +151,7 @@ mod tests {
             is_early_access: false,
             is_coming_soon: false,
             release_date: Some(released),
+            release_precision: crate::game::ReleasePrecision::Day,
             price: Some(ItemPrice {
                 final_cents: 999,
                 original_cents: 999,

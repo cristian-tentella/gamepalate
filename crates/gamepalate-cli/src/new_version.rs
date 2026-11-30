@@ -3,7 +3,7 @@ use std::{io::Write, path::Path};
 use anyhow::bail;
 use clap::Args;
 use gamepalate_app::{
-    install::{InstallError, Launch, Progress, SystemLaunch, Target, download},
+    install::{InstallError, Launch, Progress, SystemLaunch, Target, download, no_update_running},
     new_version::{Installation, NewVersion, Version, check, releases_url},
 };
 use gamepalate_steam::transport::Fetch;
@@ -58,6 +58,7 @@ async fn execute<F: Fetch>(
     let Some(target) = target else {
         bail!("{}", download_by_hand(&new));
     };
+    no_update_running(data_dir).map_err(|error| install_error(error, &new))?;
     let mut line = ProgressLine::new(std::io::stderr());
     let downloaded = download(
         fetch,
@@ -155,7 +156,7 @@ fn install_error(error: InstallError, new: &NewVersion) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, fs, path::PathBuf};
+    use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 
     use reqwest::{Request, Response};
     use sha2::{Digest, Sha256};
@@ -164,6 +165,7 @@ mod tests {
 
     struct FakeRelease {
         files: HashMap<String, Vec<u8>>,
+        asked: Mutex<Vec<String>>,
     }
 
     impl Fetch for FakeRelease {
@@ -172,6 +174,7 @@ mod tests {
             request: Request,
         ) -> impl Future<Output = reqwest::Result<Response>> + Send {
             let name = request.url().path().rsplit('/').next().unwrap_or_default();
+            self.asked.lock().unwrap().push(name.to_string());
             let response = match self.files.get(name) {
                 Some(body) => http::Response::builder().status(200).body(body.clone()),
                 None => http::Response::builder().status(404).body(Vec::new()),
@@ -212,6 +215,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, body)| (name.to_string(), body.into_bytes()))
                 .collect(),
+            asked: Mutex::default(),
         }
     }
 
@@ -280,6 +284,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let nothing = FakeRelease {
             files: HashMap::new(),
+            asked: Mutex::default(),
         };
 
         let (result, out) = ran(&nothing, None, dir.path(), false).await;
@@ -327,6 +332,30 @@ mod tests {
             result.unwrap_err().to_string(),
             "The download is damaged. Try again later."
         );
+        assert_eq!(
+            fs::read_to_string(app.join("gamepalate.exe")).unwrap(),
+            "old gui"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_running_update_stops_the_install_before_the_download() {
+        let root = tempfile::tempdir().unwrap();
+        let (target, app) = portable(root.path());
+        let data = root.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let held = fs::File::create(data.join("update.lock")).unwrap();
+        held.try_lock().unwrap();
+
+        let fake = release("99.0.0");
+
+        let (result, _) = ran(&fake, Some(target), &data, true).await;
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Another update is running."
+        );
+        assert_eq!(*fake.asked.lock().unwrap(), ["version.json"]);
         assert_eq!(
             fs::read_to_string(app.join("gamepalate.exe")).unwrap(),
             "old gui"

@@ -172,7 +172,7 @@ pub(super) fn tile_label(game: &LibraryGameView) -> String {
         HoursSource::Played => hours(game.owned_hours.unwrap_or(game.hours)),
         HoursSource::Wishlist => "wishlist".to_string(),
         HoursSource::Followed => "followed".to_string(),
-        HoursSource::WouldTry => "would try".to_string(),
+        HoursSource::WouldTry | HoursSource::UpcomingWouldTry => "would try".to_string(),
         HoursSource::Elsewhere => "elsewhere".to_string(),
     }
 }

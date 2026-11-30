@@ -168,6 +168,7 @@ fn played_hours(id: AppId, inputs: &SearchInputs) -> Option<f64> {
     let hours = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         &inputs.config.signals,
     );
@@ -238,6 +239,7 @@ mod tests {
                 .collect(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         }
     }
 

@@ -778,7 +778,7 @@ impl Votes {
             .map(|reviews| format::reviews(reviews).0)
             .filter(|percent| !percent.is_empty())
             .map(|percent| note(percent).style(style::muted));
-        let price = game_list::row_price(game.price, self.gamepalate.currency());
+        let price = game_list::row_price(game.price, coming(game), self.gamepalate.currency());
 
         button(
             row![]
@@ -830,6 +830,7 @@ impl Votes {
                 under_name: Some(voted.into()),
                 reviews: game.reviews.as_ref(),
                 price: Some(game.price.as_ref()),
+                coming: coming(game),
                 currency: self.gamepalate.currency(),
                 bet_every: game.vote.bet.then(|| self.gamepalate.bet_every()),
                 links: &Link::ALL,
@@ -1387,6 +1388,12 @@ fn empty_text(no_votes: bool, filter: Filter, filtered: bool, search: &str) -> S
 }
 
 /// A game you have cannot be saved, and S leaves it alone.
+/// When a game still to come out comes out, shown in place of its price.
+fn coming(game: &VotedGame) -> Option<String> {
+    game.upcoming
+        .then(|| format::coming(game.release_date, game.release_precision))
+}
+
 fn may_save(game: &VotedGame) -> bool {
     !game.owned
 }
@@ -1481,7 +1488,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, Price};
+    use gamepalate_app::{Discount, Price, ReleasePrecision, Timestamp};
     use iced::keyboard::{Location, Modifiers, key};
 
     use crate::screen::game_list::{
@@ -1527,7 +1534,33 @@ mod tests {
             reviews: None,
             store_url: String::new(),
             owned: false,
+            release_date: None,
+            release_precision: ReleasePrecision::Day,
+            upcoming: false,
         }
+    }
+
+    #[test]
+    fn a_game_still_to_come_out_shows_its_date_and_one_out_its_price() {
+        let upcoming = VotedGame {
+            upcoming: true,
+            release_date: Some(Timestamp(1_804_852_800_000)),
+            release_precision: ReleasePrecision::Quarter,
+            ..voted(
+                1,
+                "Hollow Knight: Silksong",
+                VoteKind::WouldTry,
+                "2026-11-30",
+                false,
+            )
+        };
+        let out = VotedGame {
+            release_date: Some(Timestamp(1_804_852_800_000)),
+            ..voted(2, "Hades II", VoteKind::WouldTry, "2026-11-30", false)
+        };
+
+        assert_eq!(coming(&upcoming).as_deref(), Some("Coming Q1 2027"));
+        assert_eq!(coming(&out), None);
     }
 
     fn priced(mut game: VotedGame, cents: u32, percent: Option<u8>) -> VotedGame {

@@ -128,6 +128,21 @@ impl Vote {
     }
 }
 
+/// How long a game voted before its release stays marked as out.
+pub const OUT_NOW_DAYS: i64 = 7;
+
+impl Vote {
+    /// Voted before `release`, and the game has been out for less than `OUT_NOW_DAYS`. A vote
+    /// saved without a time counts from the start of its day.
+    pub fn out_now(&self, release: Option<Timestamp>, now: Timestamp) -> bool {
+        let (Some(release), Some(cast)) = (release, self.at.or_else(|| day_start(&self.date)))
+        else {
+            return false;
+        };
+        cast < release && release <= now && now.ms_since(release) < OUT_NOW_DAYS * DAY_MS
+    }
+}
+
 /// The vote that still keeps the game out, if any.
 pub fn standing(votes: &Votes, id: AppId, now: Timestamp) -> Option<&Vote> {
     votes.get(&id).filter(|vote| !vote.has_lapsed(now))
@@ -169,6 +184,35 @@ pub fn cast_in_last_day(votes: &Votes, now: Timestamp) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_voted_before_its_release_is_out_now_for_seven_days() {
+        let release = Timestamp(100 * DAY_MS);
+        let before = Vote {
+            at: Some(Timestamp(90 * DAY_MS)),
+            ..Vote::new(VoteKind::WouldTry, "")
+        };
+        let after = Vote {
+            at: Some(Timestamp(101 * DAY_MS)),
+            ..Vote::new(VoteKind::WouldTry, "")
+        };
+        let day = |days: i64| Timestamp(release.0 + days * DAY_MS);
+
+        assert!(before.out_now(Some(release), day(6)));
+        assert!(!before.out_now(Some(release), day(8)));
+        assert!(!before.out_now(Some(release), day(-1)));
+        assert!(!after.out_now(Some(release), day(2)));
+        assert!(!before.out_now(None, day(2)));
+    }
+
+    #[test]
+    fn a_vote_without_a_time_is_out_now_from_its_day() {
+        let release = day_start("2026-12-03").unwrap();
+        let vote = Vote::new(VoteKind::NotForMe, "2026-11-30");
+
+        assert!(vote.out_now(Some(release), Timestamp(release.0 + DAY_MS)));
+        assert!(!Vote::new(VoteKind::NotForMe, "2026-12-03").out_now(Some(release), release));
+    }
 
     fn cast_on(votes: &mut Votes, kind: VoteKind, bet: bool) {
         cast(

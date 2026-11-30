@@ -35,7 +35,7 @@ pub fn wanted_off_catalog(
 
     in_signals
         .chain(in_families)
-        .filter(|&id| catalog.game(id).is_none())
+        .filter(|&id| catalog.game(id).is_none() && catalog.upcoming_game(id).is_none())
         .collect::<BTreeSet<AppId>>()
         .into_iter()
         .collect()
@@ -72,7 +72,7 @@ mod tests {
         catalog::Freshness,
         currency::Currency,
         families::Family,
-        game::{Game, Price, Reviews},
+        game::{Game, Price, ReleasePrecision, Reviews, UpcomingGame},
         region::Region,
     };
 
@@ -97,6 +97,7 @@ mod tests {
                 tags: Vec::new(),
                 developers: Vec::new(),
                 franchises: Vec::new(),
+                release_date: None,
             })
             .collect();
         Catalog::new(
@@ -110,6 +111,20 @@ mod tests {
             },
             Currency::italian(),
         )
+    }
+
+    fn upcoming(id: u32) -> UpcomingGame {
+        UpcomingGame {
+            id: AppId(id),
+            name: format!("upcoming {id}"),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        }
     }
 
     fn cached(fetched_at: Timestamp) -> CachedGame {
@@ -137,6 +152,16 @@ mod tests {
         let wanted = wanted_off_catalog(&hours, &families, &catalog_with(&[1]));
 
         assert_eq!(wanted, [AppId(2), AppId(3), AppId(4), AppId(5)]);
+    }
+
+    #[test]
+    fn skips_the_upcoming_games_the_catalog_already_has() {
+        let catalog = catalog_with(&[1]).with_upcoming(vec![upcoming(2)]);
+        let hours = BTreeMap::from([(AppId(1), 5.0), (AppId(2), 3.0), (AppId(3), 5.0)]);
+
+        let wanted = wanted_off_catalog(&hours, &Families::default(), &catalog);
+
+        assert_eq!(wanted, [AppId(3)]);
     }
 
     #[test]

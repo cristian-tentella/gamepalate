@@ -2,7 +2,7 @@ pub(crate) mod filters;
 mod queue;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -11,8 +11,9 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Blame, FilterOptions, Gamepalate, ListId, RecommendError, Recommendation,
-    RecommendedGame, SaveChange, SearchOptions, TrailerPlace, VoteKind,
+    AppId, Blame, Continuation, FilterOptions, Gamepalate, KnownFrom, ListId, RecommendError,
+    Recommendation, RecommendedGame, RecommendedUpcoming, SaveChange, SearchOptions, TrailerPlace,
+    UpcomingList, UpcomingOptions, VoteKind,
 };
 use iced::{
     Center, Element, Event, Fill, Length, Size, Subscription, Task, event,
@@ -25,7 +26,7 @@ use iced::{
 };
 
 use self::{
-    filters::{Action, Panel, Sort, Source},
+    filters::{Action, Panel, Sort, Source, UpcomingOrder},
     queue::Queue,
 };
 use super::{
@@ -96,6 +97,28 @@ pub struct Discover {
     timers_started: u64,
     showcase: Showcase,
     state: State,
+    side: Side,
+    upcoming: Upcoming,
+}
+
+/// The two sets of games of Discover: the catalog, and the games still to come out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Released,
+    Upcoming,
+}
+
+type UpcomingState = State<RecommendedUpcoming, HashSet<AppId>>;
+
+/// Upcoming, with its own options and games, so Released goes on from where it was left.
+struct Upcoming {
+    options: UpcomingOptions,
+    panel: Panel,
+    undo: Option<UpcomingOptions>,
+    searches: u64,
+    updating: bool,
+    // None until the side is first shown
+    state: Option<UpcomingState>,
 }
 
 struct Flash {
@@ -107,8 +130,12 @@ struct Flash {
 pub enum Message {
     Recommended(u64, Result<Recommendation, RecommendError>),
     MoreRecommended(u64, Result<Recommendation, RecommendError>),
+    Upcoming(u64, Result<UpcomingList, RecommendError>),
+    MoreUpcoming(u64, Result<UpcomingList, RecommendError>),
+    Side(Side),
     Source(Source),
     Sort(Sort),
+    UpcomingOrder(UpcomingOrder),
     Filters(filters::Message),
     ToggleFilters,
     CloseFilters,
@@ -136,9 +163,9 @@ pub enum Message {
     OpenSimilar(AppId),
 }
 
-enum State {
+enum State<G = RecommendedGame, C = Continuation> {
     Loading,
-    Ready(Queue),
+    Ready(Queue<G, C>),
     Failed(String),
 }
 
@@ -164,6 +191,30 @@ impl Discover {
             &options,
         );
         let changed = options != saved;
+        let saved_upcoming = saved_upcoming(gamepalate);
+        let upcoming_options = match &family {
+            Some(family) => UpcomingOptions {
+                family: Some(family.clone()),
+                signals_only: false,
+                ..saved_upcoming.clone()
+            },
+            None => saved_upcoming.clone(),
+        };
+        let upcoming_changed = upcoming_options != saved_upcoming;
+        let upcoming = Upcoming {
+            panel: Panel::new(
+                gamepalate.tag_names(),
+                &gamepalate.config_filters(),
+                format::currency_symbol(gamepalate.currency()),
+                &filters::upcoming_search(&upcoming_options),
+            )
+            .for_upcoming(),
+            options: upcoming_options,
+            undo: upcoming_changed.then_some(saved_upcoming),
+            searches: 0,
+            updating: upcoming_changed,
+            state: None,
+        };
         let mut discover = Discover {
             gamepalate: Arc::clone(gamepalate),
             options,
@@ -185,6 +236,8 @@ impl Discover {
             timers_started: 0,
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::LARGE),
             state: State::Loading,
+            side: Side::Released,
+            upcoming,
         };
         let task = discover.recommend();
 
@@ -208,9 +261,21 @@ impl Discover {
                 .family
                 .filter(|saved| families.contains(saved));
         }
+        if let Some(family) = &self.upcoming.options.family
+            && !families.contains(family)
+        {
+            self.upcoming.options.family = saved_upcoming(&self.gamepalate)
+                .family
+                .filter(|saved| families.contains(saved));
+        }
         self.sources = filters::sources(families);
         self.votes_last_day = self.gamepalate.votes_in_last_day();
-        self.recommend()
+        let upcoming = if self.upcoming.state.is_some() {
+            self.find_upcoming()
+        } else {
+            Task::none()
+        };
+        Task::batch([self.recommend(), upcoming])
     }
 
     pub fn resized(&mut self) {
@@ -233,18 +298,83 @@ impl Discover {
             self.showcase.stop_trailer();
         }
         let task = self.handle(message);
-        self.save_menu.keep_for(self.current().map(|game| game.id));
-        let has_reviews = self.current().is_some_and(|game| game.reviews.total > 0);
+        self.save_menu.keep_for(self.current().map(Shown::id));
+        let has_reviews = self.current().is_some_and(Shown::has_reviews);
         self.showcase
-            .follow(self.current().map(|game| game.id), has_reviews);
+            .follow(self.current().map(Shown::id), has_reviews);
 
         Task::batch([task, self.load()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            message if !acts_on(self.side, &message) => {}
             Message::Recommended(search, _) | Message::MoreRecommended(search, _)
                 if search != self.searches => {}
+            Message::Upcoming(search, _) | Message::MoreUpcoming(search, _)
+                if search != self.upcoming.searches => {}
+            Message::Upcoming(_, Ok(list)) => {
+                let save = if std::mem::take(&mut self.upcoming.updating) {
+                    self.save_upcoming()
+                } else {
+                    Task::none()
+                };
+                let mut queue = Queue::new(list.games, list.shown);
+                let load = queue.wants_next();
+                self.upcoming.state = Some(State::Ready(queue));
+                return Task::batch([save, self.load_more_upcoming_if(load)]);
+            }
+            Message::Upcoming(_, Err(error)) => {
+                let upcoming = &mut self.upcoming;
+                let updating = std::mem::take(&mut upcoming.updating);
+                let shown = matches!(upcoming.state, Some(State::Ready(_)));
+                let previous = upcoming.undo.take().filter(|_| updating && shown);
+                let Some(previous) = previous else {
+                    upcoming.state = Some(State::Failed(error.to_string()));
+                    return Task::none();
+                };
+                upcoming.options = previous;
+                upcoming
+                    .panel
+                    .show(&filters::upcoming_search(&upcoming.options));
+                let load = match &mut upcoming.state {
+                    Some(State::Ready(queue)) => {
+                        queue.failed();
+                        queue.wants_next()
+                    }
+                    _ => false,
+                };
+                return Task::batch([
+                    self.show_toast(error.to_string()),
+                    self.load_more_upcoming_if(load),
+                ]);
+            }
+            Message::MoreUpcoming(..) if self.upcoming.updating => {}
+            Message::MoreUpcoming(_, result) => {
+                if let Some(State::Ready(queue)) = &mut self.upcoming.state {
+                    match result {
+                        Ok(list) => queue.receive(list.games, list.shown),
+                        Err(error) => {
+                            queue.failed();
+                            return self.show_toast(error.to_string());
+                        }
+                    }
+                    if queue.wants_next() {
+                        return self.load_more_upcoming();
+                    }
+                }
+            }
+            Message::Side(side) => {
+                self.panel_open = false;
+                if choose_side(&mut self.side, &mut self.upcoming.state, side) {
+                    return self.find_upcoming();
+                }
+            }
+            Message::Previous if self.side == Side::Upcoming => {
+                if let Some(State::Ready(queue)) = &mut self.upcoming.state {
+                    queue.back();
+                }
+            }
             Message::Recommended(_, Ok(recommendation)) => {
                 let save = if std::mem::take(&mut self.updating) {
                     self.save_filters()
@@ -299,12 +429,12 @@ impl Discover {
                 }
             }
             Message::Later => {
-                if let Some(id) = self.current().map(|game| game.id) {
+                if let Some(id) = self.current().map(Shown::id) {
                     self.saved.remove(&id);
                 }
                 let save = self.current().map(|game| {
                     let gamepalate = Arc::clone(&self.gamepalate);
-                    let (id, bet) = (game.id, game.bet);
+                    let (id, bet) = (game.id(), game.bet());
                     Task::perform(
                         async move {
                             gamepalate
@@ -320,9 +450,9 @@ impl Discover {
             Message::LaterSaved(Err(error)) => return self.show_toast(error),
             Message::Vote(pick) => {
                 if let (Some(game), Some(kind)) = (self.current(), pick.ballot()) {
-                    let text = format::voted(&game.name, pick);
+                    let text = format::voted(game.name(), pick);
                     let gamepalate = Arc::clone(&self.gamepalate);
-                    let (id, bet) = (game.id, game.bet);
+                    let (id, bet) = (game.id(), game.bet());
                     if kind != VoteKind::WouldTry {
                         self.saved.remove(&id);
                     }
@@ -349,7 +479,7 @@ impl Discover {
             Message::VoteSaved(Err(error)) => return self.show_toast(error),
             Message::Played => {
                 if let Some(game) = self.current() {
-                    let (id, name) = (game.id, game.name.clone());
+                    let (id, name) = (game.id(), game.name().to_string());
                     let gamepalate = Arc::clone(&self.gamepalate);
                     self.played = Some(id);
                     self.saved.remove(&id);
@@ -377,7 +507,7 @@ impl Discover {
                 return self.show_toast(error);
             }
             Message::Save => {
-                if let Some(id) = self.current().map(|game| game.id) {
+                if let Some(id) = self.current().map(Shown::id) {
                     self.save_menu.open(&self.gamepalate, id);
                 }
             }
@@ -411,7 +541,7 @@ impl Discover {
             }
             Message::ListCreated(id, Ok(list)) => {
                 self.save_menu.created(&self.gamepalate);
-                if self.current().is_some_and(|game| game.id == id) {
+                if self.current().is_some_and(|game| game.id() == id) {
                     return self.change_saved(id, SaveChange::AddTo(list));
                 }
             }
@@ -446,13 +576,28 @@ impl Discover {
             Message::Undone(Err(error)) => return self.show_toast(error),
             Message::Open(link) => {
                 if let Some(game) = self.current() {
-                    game::open(link, &game.name, &game.store_url);
+                    game::open(link, game.name(), game.store_url());
                 }
             }
             Message::OpenSimilar(_) => {}
+            Message::Source(source) if self.side == Side::Upcoming => {
+                let search = filters::upcoming_search(&self.upcoming.options);
+                let options = filters::with_search(
+                    &self.upcoming.options,
+                    filters::with_source(&search, source),
+                );
+                return self.search_upcoming_if_changed(options);
+            }
             Message::Source(source) => {
                 let options = filters::with_source(&self.options, source);
                 return self.search_if_changed(options);
+            }
+            Message::UpcomingOrder(UpcomingOrder(sort)) => {
+                let options = UpcomingOptions {
+                    sort,
+                    ..self.upcoming.options.clone()
+                };
+                return self.search_upcoming_if_changed(options);
             }
             Message::Sort(Sort(sort)) => {
                 let options = SearchOptions {
@@ -463,11 +608,36 @@ impl Discover {
             }
             Message::Filters(message) => return self.change_filters(message),
             Message::ToggleFilters if self.panel_open => self.panel_open = false,
+            Message::ToggleFilters if self.side == Side::Upcoming => {
+                self.panel_open = true;
+                let search = filters::upcoming_search(&self.upcoming.options);
+                self.upcoming.panel.show(&search);
+            }
             Message::ToggleFilters => {
                 self.panel_open = true;
                 self.panel.show(&self.options);
             }
             Message::CloseFilters => self.panel_open = false,
+            Message::ResetFilters if self.side == Side::Upcoming => {
+                let defaults = UpcomingOptions {
+                    sort: self.upcoming.options.sort,
+                    ..UpcomingOptions::default()
+                };
+                if defaults != self.upcoming.options {
+                    self.upcoming
+                        .panel
+                        .show(&filters::upcoming_search(&defaults));
+                    return self.search_upcoming(defaults);
+                }
+            }
+            Message::UndoFilters if self.side == Side::Upcoming => {
+                if let Some(previous) = self.upcoming.undo.clone() {
+                    self.upcoming
+                        .panel
+                        .show(&filters::upcoming_search(&previous));
+                    return self.search_upcoming(previous);
+                }
+            }
             Message::ResetFilters => {
                 let defaults = discover_options(SearchOptions::default());
                 if defaults != self.options {
@@ -531,7 +701,7 @@ impl Discover {
             .push(self.showcase.zoom().map(|zoom| zoom.map(Message::Showcase)))
             .push(
                 self.current()
-                    .and_then(|game| self.showcase.popup(&game.name))
+                    .and_then(|game| self.showcase.popup(game.name()))
                     .map(|popup| popup.map(Message::Showcase)),
             )
             .into()
@@ -549,19 +719,52 @@ impl Discover {
         );
         let layout = Layout::new(game_size, showcase::max_screenshot_width(scale));
         let (left, right) = bar_edges(size.width, layout.width());
-        let summary = if self.updating {
+        let upcoming = self.side == Side::Upcoming;
+        let search = match self.side {
+            Side::Released => self.options.clone(),
+            Side::Upcoming => filters::upcoming_search(&self.upcoming.options),
+        };
+        let updating = if upcoming {
+            self.upcoming.updating
+        } else {
+            self.updating
+        };
+        let summary = if updating {
             Some("Updating…".to_string())
         } else {
-            format::filters(&self.options, self.gamepalate.currency())
+            format::filters(&search, self.gamepalate.currency())
         };
         let arrow = if self.panel_open { '▴' } else { '▾' };
-        let (sorts, sort) = filters::sorts(&self.options);
+        let sort: Element<'_, Message> = if upcoming {
+            pick_list(
+                filters::UPCOMING_ORDERS,
+                Some(UpcomingOrder(self.upcoming.options.sort)),
+                Message::UpcomingOrder,
+            )
+            .text_size(font::NOTE_SIZE)
+            .padding([4, 8])
+            .style(style::dropdown)
+            .menu_style(style::menu)
+            .into()
+        } else {
+            let (sorts, sort) = filters::sorts(&self.options);
+            pick_list(sorts, Some(sort), Message::Sort)
+                .text_size(font::NOTE_SIZE)
+                .padding([4, 8])
+                .style(style::dropdown)
+                .menu_style(style::menu)
+                .into()
+        };
+        let sides = game::segmented(vec![
+            ("Released", !upcoming, Message::Side(Side::Released)),
+            ("Upcoming", upcoming, Message::Side(Side::Upcoming)),
+        ]);
         let from = row![
             text("From").size(font::NOTE_SIZE).style(style::muted),
             container(
                 pick_list(
                     self.sources.as_slice(),
-                    Some(filters::source(&self.options)),
+                    Some(filters::source(&search)),
                     Message::Source
                 )
                 .text_size(font::NOTE_SIZE)
@@ -576,11 +779,7 @@ impl Discover {
         // The Filters button has no box until the pointer is on it, so its own padding counts as
         // space: what is left of the bar gap is what it takes to keep the gaps even to the eye.
         let tail = row![
-            pick_list(sorts, Some(sort), Message::Sort)
-                .text_size(font::NOTE_SIZE)
-                .padding([4, 8])
-                .style(style::dropdown)
-                .menu_style(style::menu),
+            sort,
             button(text!("Filters (Ctrl+F) {arrow}").size(font::NOTE_SIZE))
                 .padding([4.0, FILTERS_PADDING])
                 .style(style::text_button)
@@ -613,7 +812,7 @@ impl Discover {
         .spacing(BAR_SPACING - FILTERS_PADDING)
         .align_y(Center)
         .width(Fill);
-        let line = row![from, tail]
+        let line = row![sides, from, tail]
             .push(tooltip(
                 text(format::votes_this_session(self.votes_this_session))
                     .size(font::NOTE_SIZE)
@@ -631,8 +830,13 @@ impl Discover {
             .width(Fill)
             .height(FILTERS_HEIGHT)
             .align_y(Center);
+        let panel = if upcoming {
+            &self.upcoming.panel
+        } else {
+            &self.panel
+        };
         let popup = self.panel_open.then(|| {
-            let panel = container(scrollable(self.panel.view().map(Message::Filters)).spacing(8))
+            let panel = container(scrollable(panel.view().map(Message::Filters)).spacing(8))
                 .padding(20)
                 .style(style::popup);
             stack![
@@ -648,7 +852,11 @@ impl Discover {
             .width(Fill)
             .height(Fill)
             .clip(true);
-        let veil = (self.updating && matches!(self.state, State::Ready(_))).then(|| {
+        let shown = match self.side {
+            Side::Released => matches!(self.state, State::Ready(_)),
+            Side::Upcoming => matches!(self.upcoming.state, Some(State::Ready(_))),
+        };
+        let veil = (updating && shown).then(|| {
             container(text("Updating…").style(style::muted))
                 .center(Fill)
                 .style(style::veil)
@@ -682,22 +890,28 @@ impl Discover {
             save_space + if compact { 0.0 } else { HINT_WIDTH },
         );
         let game = self.current();
+        let released = self.side == Side::Released;
         let hints = (!compact).then(|| {
-            row![
-                style::divider(),
+            let moves: Element<'_, Message> = if released {
                 game::moves(
                     game.is_some().then_some(Message::Later),
-                    Some(Message::Previous)
-                ),
-            ]
-            .spacing(game::ACTION_SPACING)
-            .align_y(Center)
+                    Some(Message::Previous),
+                )
+                .into()
+            } else {
+                game::key_button("⌫", "Back", font::BAR_SIZE, Some(Message::Previous))
+            };
+            row![style::divider(), moves]
+                .spacing(game::ACTION_SPACING)
+                .align_y(Center)
         });
         let flashed = self.flash.as_ref().map(|flash| flash.pick);
-        let (would_try_hours, elsewhere_hours) = (
-            self.gamepalate.would_try_hours(),
-            self.gamepalate.elsewhere_hours(),
-        );
+        let would_try_hours = if released {
+            self.gamepalate.would_try_hours()
+        } else {
+            self.gamepalate.upcoming_would_try_hours()
+        };
+        let elsewhere_hours = self.gamepalate.elsewhere_hours();
         let votes = game::vote_buttons(
             |key, pick| {
                 let message = match pick {
@@ -714,9 +928,9 @@ impl Discover {
                     flashed == Some(pick),
                 )
             },
-            true,
-            Some({
-                let lists = game.and_then(|game| self.saved.get(&game.id));
+            released,
+            released.then(|| {
+                let lists = game.and_then(|game| self.saved.get(&game.id()));
                 self.save_menu.save(
                     lists.is_some(),
                     lists.unwrap_or(&NO_LISTS),
@@ -742,10 +956,10 @@ impl Discover {
     /// Saves the change to Save on `id`, the game shown. A game that is saved moves on to
     /// the next, as a vote does; a game that had it already stays.
     fn change_saved(&mut self, id: AppId, change: SaveChange) -> Task<Message> {
-        let Some(game) = self.current().filter(|game| game.id == id) else {
+        let Some(game) = self.current().filter(|game| game.id() == id) else {
             return Task::none();
         };
-        let (bet, name) = (game.bet, game.name.clone());
+        let (bet, name) = (game.bet(), game.name().to_string());
         let before = self.saved.get(&id).cloned();
         let newly_saved = moves_on(before.as_ref(), change);
         let text = match change {
@@ -777,6 +991,13 @@ impl Discover {
     }
 
     fn advance(&mut self) -> Task<Message> {
+        if self.side == Side::Upcoming {
+            let load = match &mut self.upcoming.state {
+                Some(State::Ready(queue)) => queue.advance(),
+                _ => false,
+            };
+            return self.load_more_upcoming_if(load);
+        }
         let load = match &mut self.state {
             State::Ready(queue) => queue.advance(),
             State::Loading | State::Failed(_) => false,
@@ -816,6 +1037,21 @@ impl Discover {
     }
 
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
+        if self.side == Side::Upcoming {
+            let search = filters::upcoming_search(&self.upcoming.options);
+            return match self.upcoming.panel.update(&search, message) {
+                Action::Stay => Task::none(),
+                Action::Close => {
+                    self.panel_open = false;
+                    Task::none()
+                }
+                Action::Search(search) => {
+                    self.panel_open = false;
+                    let options = filters::with_search(&self.upcoming.options, search);
+                    self.search_upcoming(options)
+                }
+            };
+        }
         match self.panel.update(&self.options, message) {
             Action::Stay => Task::none(),
             Action::Close => {
@@ -858,6 +1094,69 @@ impl Discover {
         )
     }
 
+    fn find_upcoming(&mut self) -> Task<Message> {
+        self.upcoming.searches = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
+        let search = self.upcoming.searches;
+        let gamepalate = Arc::clone(&self.gamepalate);
+        let options = self.upcoming.options.clone();
+
+        Task::perform(
+            async move { gamepalate.upcoming(&options) },
+            move |result| Message::Upcoming(search, result),
+        )
+    }
+
+    fn search_upcoming(&mut self, options: UpcomingOptions) -> Task<Message> {
+        self.upcoming.undo = Some(std::mem::replace(&mut self.upcoming.options, options));
+        self.upcoming.updating = true;
+        self.find_upcoming()
+    }
+
+    fn search_upcoming_if_changed(&mut self, options: UpcomingOptions) -> Task<Message> {
+        if options == self.upcoming.options {
+            Task::none()
+        } else {
+            self.search_upcoming(options)
+        }
+    }
+
+    fn save_upcoming(&self) -> Task<Message> {
+        let gamepalate = Arc::clone(&self.gamepalate);
+        let upcoming = self.upcoming.options.clone();
+
+        Task::perform(
+            async move {
+                gamepalate
+                    .change_gui_settings(|settings| settings.upcoming = upcoming)
+                    .map_err(|error| error.to_string())
+            },
+            Message::FiltersSaved,
+        )
+    }
+
+    fn load_more_upcoming_if(&self, load: bool) -> Task<Message> {
+        if load {
+            self.load_more_upcoming()
+        } else {
+            Task::none()
+        }
+    }
+
+    fn load_more_upcoming(&self) -> Task<Message> {
+        let Some(State::Ready(queue)) = &self.upcoming.state else {
+            return Task::none();
+        };
+        let gamepalate = Arc::clone(&self.gamepalate);
+        let options = self.upcoming.options.clone();
+        let shown = queue.continuation().clone();
+        let search = self.upcoming.searches;
+
+        Task::perform(
+            async move { gamepalate.upcoming_after(&options, &shown) },
+            move |result| Message::MoreUpcoming(search, result),
+        )
+    }
+
     fn show_toast(&mut self, text: String) -> Task<Message> {
         self.toasts.show(text, false, Message::HideToast)
     }
@@ -875,42 +1174,36 @@ impl Discover {
     }
 
     fn load(&mut self) -> Task<Message> {
-        let State::Ready(queue) = &self.state else {
-            return Task::none();
+        let ids = match (self.side, &self.state, &self.upcoming.state) {
+            (Side::Released, State::Ready(queue), _) => ahead_ids(queue),
+            (Side::Upcoming, _, Some(State::Ready(queue))) => ahead_ids(queue),
+            _ => return Task::none(),
         };
-        let ids = |games: &[RecommendedGame]| -> Vec<AppId> {
-            games.iter().map(|game| game.id).collect()
-        };
-        let upcoming = ids(queue.upcoming(showcase::AHEAD));
-        let nearby = ids(queue.around(showcase::BEHIND, showcase::AHEAD));
-        let similar: Vec<AppId> = queue
-            .upcoming(showcase::AHEAD)
-            .iter()
-            .filter_map(|game| game.similar_to_id)
-            .collect();
+        let (ahead, nearby, similar) = ids;
 
         self.showcase
-            .load(&upcoming, &nearby, &similar)
+            .load(&ahead, &nearby, &similar)
             .map(Message::Showcase)
     }
 
     fn card<'a>(
         &'a self,
-        queue: &'a Queue,
-        game: &'a RecommendedGame,
+        waiting: bool,
+        game: Shown<'a>,
         layout: Layout,
         height: f32,
         scale: f32,
     ) -> Element<'a, Message> {
         let (shot_width, shot_height) = layout.shot_size();
+        let id = game.id();
         let content: Element<'a, Message> = match layout {
             Layout::Beside(_) => row![
                 self.showcase
-                    .media(game.id, shot_width, shot_height, scale)
+                    .media(id, shot_width, shot_height, scale)
                     .map(Message::Showcase),
                 column![
                     self.summary(game, SIDE_WIDTH, true),
-                    self.reasons(queue, game, false)
+                    self.reasons(waiting, game, false)
                 ]
                 .spacing(GROUP_SPACING)
                 .width(SIDE_WIDTH),
@@ -922,11 +1215,11 @@ impl Discover {
                 column![
                     row![
                         self.summary(game, header_width, false).width(header_width),
-                        self.reasons(queue, game, true).width(Fill),
+                        self.reasons(waiting, game, true).width(Fill),
                     ]
                     .spacing(CARD_SPACING),
                     self.showcase
-                        .gallery(game.id, shot_width, shot_height, scale)
+                        .gallery(id, shot_width, shot_height, scale)
                         .map(Message::Showcase),
                 ]
                 .spacing(CARD_SPACING)
@@ -946,41 +1239,48 @@ impl Discover {
 
     fn summary<'a>(
         &'a self,
-        game: &'a RecommendedGame,
+        game: Shown<'a>,
         header_width: f32,
         beside: bool,
     ) -> Column<'a, Message> {
-        let reviews = game::reviews(
-            &game.reviews,
-            Message::Showcase(showcase::Message::ToggleReviews),
-        );
         let currency = self.gamepalate.currency();
-        let figures: Element<'a, Message> = if beside {
-            let (shift, gap) = game::beside_reviews();
-            let price = game::price_row(&game.price, currency, gap);
+        let figures: Element<'a, Message> = match game {
+            Shown::Upcoming(game) => {
+                game::coming(format::coming(game.release_date, game.release_precision))
+            }
+            Shown::Released(game) => {
+                let reviews = game::reviews(
+                    &game.reviews,
+                    Message::Showcase(showcase::Message::ToggleReviews),
+                );
+                if beside {
+                    let (shift, gap) = game::beside_reviews();
+                    let price = game::price_row(&game.price, currency, gap);
 
-            row![
-                container(reviews).width(THUMBNAIL_WIDTH + SIMILAR_GAP),
-                container(price).padding(padding::top(shift)),
-            ]
-            .into()
-        } else {
-            let price = game::price_row(&game.price, currency, game::PRICE_GAP);
+                    row![
+                        container(reviews).width(THUMBNAIL_WIDTH + SIMILAR_GAP),
+                        container(price).padding(padding::top(shift)),
+                    ]
+                    .into()
+                } else {
+                    let price = game::price_row(&game.price, currency, game::PRICE_GAP);
 
-            column![reviews, price].spacing(INFO_SPACING).into()
+                    column![reviews, price].spacing(INFO_SPACING).into()
+                }
+            }
         };
 
         column![
             game::with_bet(
                 self.showcase
-                    .header(game.id, header_width, header_width * 215.0 / 460.0)
+                    .header(game.id(), header_width, header_width * 215.0 / 460.0)
                     .map(Message::Showcase),
-                game.bet.then_some(self.bet_every),
+                game.bet().then_some(self.bet_every),
             ),
-            column![column![game::title(&game.name), figures].spacing(TITLE_SPACING),]
+            column![column![game::title(game.name()), figures].spacing(TITLE_SPACING),]
                 .push(
                     self.showcase
-                        .facts(game.id, &game.tags)
+                        .facts(game.id(), game.tags())
                         .map(|facts| facts.map(Message::Showcase)),
                 )
                 .spacing(FACTS_SPACING),
@@ -990,11 +1290,11 @@ impl Discover {
 
     fn reasons<'a>(
         &'a self,
-        queue: &'a Queue,
-        game: &'a RecommendedGame,
+        waiting: bool,
+        game: Shown<'a>,
         with_description: bool,
     ) -> Column<'a, Message> {
-        let waiting = queue.is_waiting().then(|| {
+        let waiting = waiting.then(|| {
             text("Loading the next games…")
                 .size(font::NOTE_SIZE)
                 .style(style::muted)
@@ -1005,39 +1305,59 @@ impl Discover {
             .push(self.why(game))
             .push(
                 with_description
-                    .then(|| self.showcase.description(game.id))
+                    .then(|| self.showcase.description(game.id()))
                     .flatten()
                     .map(|description| description.map(Message::Showcase)),
             )
             .push(
                 self.showcase
-                    .more(game.id, false)
+                    .more(game.id(), false)
                     .map(|more| more.map(Message::Showcase)),
             )
             .push(waiting)
             .spacing(GROUP_SPACING)
     }
 
-    fn current(&self) -> Option<&RecommendedGame> {
-        match &self.state {
-            State::Ready(queue) => queue.current(),
-            State::Loading | State::Failed(_) => None,
-        }
+    fn current(&self) -> Option<Shown<'_>> {
+        shown(self.side, &self.state, &self.upcoming.state)
     }
 
     fn game(&self, layout: Layout, height: f32, scale: f32) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match &self.state {
-            State::Loading => skeleton(layout, height),
-            State::Failed(error) => column![
+        let failed = |error: &str| -> Element<'_, Message> {
+            column![
                 text!("Error: {error}"),
                 small_button("Reset filters", Message::ResetFilters),
             ]
             .spacing(12)
             .align_x(Center)
-            .into(),
-            State::Ready(queue) => match queue.current() {
+            .into()
+        };
+        let content: Element<'_, Message> = match (self.side, &self.upcoming.state) {
+            (Side::Released, _) => match &self.state {
+                State::Loading => skeleton(layout, height),
+                State::Failed(error) => failed(error),
+                State::Ready(queue) => match queue.current() {
+                    None => self.empty(),
+                    Some(game) => self.card(
+                        queue.is_waiting(),
+                        Shown::Released(game),
+                        layout,
+                        height,
+                        scale,
+                    ),
+                },
+            },
+            (Side::Upcoming, None | Some(State::Loading)) => skeleton(layout, height),
+            (Side::Upcoming, Some(State::Failed(error))) => failed(error),
+            (Side::Upcoming, Some(State::Ready(queue))) => match queue.current() {
                 None => self.empty(),
-                Some(game) => self.card(queue, game, layout, height, scale),
+                Some(game) => self.card(
+                    queue.is_waiting(),
+                    Shown::Upcoming(game),
+                    layout,
+                    height,
+                    scale,
+                ),
             },
         };
 
@@ -1045,27 +1365,31 @@ impl Discover {
     }
 
     fn empty(&self) -> Element<'_, Message> {
+        let (text_line, undo) = match self.side {
+            Side::Released => (
+                format::empty_because(self.empty_because.as_ref()),
+                self.undo.is_some(),
+            ),
+            Side::Upcoming => (
+                "No upcoming games match your filters".to_string(),
+                self.upcoming.undo.is_some(),
+            ),
+        };
         let buttons = row![small_button("Reset filters", Message::ResetFilters)]
-            .push(
-                self.undo
-                    .is_some()
-                    .then(|| small_button("Undo last change", Message::UndoFilters)),
-            )
+            .push(undo.then(|| small_button("Undo last change", Message::UndoFilters)))
             .spacing(8);
 
-        column![
-            text(format::empty_because(self.empty_because.as_ref())).style(style::muted),
-            buttons,
-        ]
-        .spacing(12)
-        .align_x(Center)
-        .into()
+        column![text(text_line).style(style::muted), buttons]
+            .spacing(12)
+            .align_x(Center)
+            .into()
     }
 }
 
 impl Discover {
-    fn similar<'a>(&self, game: &'a RecommendedGame) -> Option<Element<'a, Message>> {
-        game.similar_to.as_deref().map(|name| {
+    fn similar<'a>(&self, game: Shown<'a>) -> Option<Element<'a, Message>> {
+        let (similar_to, similar_to_id, known_from) = game.similar();
+        similar_to.map(|name| {
             let label = column![
                 text("Similar to").size(font::NOTE_SIZE).style(style::muted),
                 text(name)
@@ -1074,15 +1398,14 @@ impl Discover {
                     .line_height(SIMILAR_LINE_HEIGHT),
             ]
             .push(
-                game.similar_to_known_from
-                    .as_ref()
+                known_from
                     .and_then(format::known_from)
                     .map(|line| text(line).size(font::NOTE_SIZE).style(style::muted)),
             )
             .spacing(showcase::LINE_SPACING);
 
             let similar = row![]
-                .push(game.similar_to_id.map(|id| {
+                .push(similar_to_id.map(|id| {
                     self.showcase
                         .thumbnail(id, THUMBNAIL_WIDTH, THUMBNAIL_WIDTH * 215.0 / 460.0)
                         .map(Message::Showcase)
@@ -1091,7 +1414,7 @@ impl Discover {
                 .spacing(SIMILAR_GAP)
                 .align_y(Center);
 
-            match game.similar_to_id {
+            match similar_to_id {
                 Some(id) => mouse_area(similar)
                     .interaction(mouse::Interaction::Pointer)
                     .on_press(Message::OpenSimilar(id))
@@ -1101,7 +1424,10 @@ impl Discover {
         })
     }
 
-    fn why<'a>(&self, game: &'a RecommendedGame) -> Option<Element<'a, Message>> {
+    fn why<'a>(&self, game: Shown<'a>) -> Option<Element<'a, Message>> {
+        let Shown::Released(game) = game else {
+            return None;
+        };
         let reviews = format::few_reviews(&game.reviews, game.quality)?;
 
         Some(
@@ -1144,6 +1470,148 @@ fn discover_options(saved: SearchOptions) -> SearchOptions {
         },
         ..saved
     }
+}
+
+fn saved_upcoming(gamepalate: &Gamepalate) -> UpcomingOptions {
+    UpcomingOptions {
+        limit: None,
+        ..gamepalate.gui_settings().upcoming
+    }
+}
+
+/// The game shown, from either side.
+#[derive(Debug, Clone, Copy)]
+enum Shown<'a> {
+    Released(&'a RecommendedGame),
+    Upcoming(&'a RecommendedUpcoming),
+}
+
+impl<'a> Shown<'a> {
+    fn id(self) -> AppId {
+        match self {
+            Shown::Released(game) => game.id,
+            Shown::Upcoming(game) => game.id,
+        }
+    }
+
+    fn name(self) -> &'a str {
+        match self {
+            Shown::Released(game) => &game.name,
+            Shown::Upcoming(game) => &game.name,
+        }
+    }
+
+    fn store_url(self) -> &'a str {
+        match self {
+            Shown::Released(game) => &game.store_url,
+            Shown::Upcoming(game) => &game.store_url,
+        }
+    }
+
+    fn tags(self) -> &'a [String] {
+        match self {
+            Shown::Released(game) => &game.tags,
+            Shown::Upcoming(game) => &game.tags,
+        }
+    }
+
+    fn bet(self) -> bool {
+        matches!(self, Shown::Released(game) if game.bet)
+    }
+
+    fn has_reviews(self) -> bool {
+        matches!(self, Shown::Released(game) if game.reviews.total > 0)
+    }
+
+    /// The name of the game it is similar to, its id and how you know it.
+    fn similar(self) -> (Option<&'a str>, Option<AppId>, Option<&'a KnownFrom>) {
+        match self {
+            Shown::Released(game) => (
+                game.similar_to.as_deref(),
+                game.similar_to_id,
+                game.similar_to_known_from.as_ref(),
+            ),
+            Shown::Upcoming(game) => (
+                game.similar_to.as_deref(),
+                game.similar_to_id,
+                game.similar_to_known_from.as_ref(),
+            ),
+        }
+    }
+}
+
+trait Listed {
+    fn id(&self) -> AppId;
+    fn similar_to_id(&self) -> Option<AppId>;
+}
+
+impl Listed for RecommendedGame {
+    fn id(&self) -> AppId {
+        self.id
+    }
+
+    fn similar_to_id(&self) -> Option<AppId> {
+        self.similar_to_id
+    }
+}
+
+impl Listed for RecommendedUpcoming {
+    fn id(&self) -> AppId {
+        self.id
+    }
+
+    fn similar_to_id(&self) -> Option<AppId> {
+        self.similar_to_id
+    }
+}
+
+/// The games the showcase loads ahead: the next ones, those around the game shown, and the
+/// games the next ones are similar to.
+fn ahead_ids<G: Listed, C>(queue: &Queue<G, C>) -> (Vec<AppId>, Vec<AppId>, Vec<AppId>) {
+    let ids = |games: &[G]| -> Vec<AppId> { games.iter().map(Listed::id).collect() };
+    let similar = queue
+        .upcoming(showcase::AHEAD)
+        .iter()
+        .filter_map(Listed::similar_to_id)
+        .collect();
+
+    (
+        ids(queue.upcoming(showcase::AHEAD)),
+        ids(queue.around(showcase::BEHIND, showcase::AHEAD)),
+        similar,
+    )
+}
+
+/// Shows `side`; true when its games are still to be asked for. Released keeps its games and
+/// the one shown.
+fn choose_side(shown: &mut Side, upcoming: &mut Option<UpcomingState>, side: Side) -> bool {
+    *shown = side;
+    if side == Side::Upcoming && upcoming.is_none() {
+        *upcoming = Some(State::Loading);
+        return true;
+    }
+    false
+}
+
+fn shown<'a>(
+    side: Side,
+    released: &'a State,
+    upcoming: &'a Option<UpcomingState>,
+) -> Option<Shown<'a>> {
+    match (side, released, upcoming) {
+        (Side::Released, State::Ready(queue), _) => queue.current().map(Shown::Released),
+        (Side::Upcoming, _, Some(State::Ready(queue))) => queue.current().map(Shown::Upcoming),
+        _ => None,
+    }
+}
+
+/// Upcoming has only Would try and Not for me: Later, Played and Save do nothing there.
+fn acts_on(side: Side, message: &Message) -> bool {
+    side == Side::Released
+        || !matches!(
+            message,
+            Message::Later | Message::Played | Message::Save | Message::SaveMenu(_)
+        )
 }
 
 fn family_options(saved: &SearchOptions, family: &str) -> SearchOptions {
@@ -1332,7 +1800,7 @@ fn stopped_by_popup(message: &Message) -> bool {
 fn stops_the_trailer(message: &Message) -> bool {
     matches!(
         message,
-        Message::Later | Message::Vote(_) | Message::Played | Message::Save
+        Message::Later | Message::Vote(_) | Message::Played | Message::Save | Message::Side(_)
     )
 }
 
@@ -1759,6 +2227,115 @@ mod tests {
         let space = key_message(pressed(Key::Named(Named::Space)));
 
         assert!(matches!(space, Some(Message::Later)));
+    }
+
+    #[test]
+    fn upcoming_votes_with_one_and_two_only() {
+        let key = |key: Key| key_message(pressed(key)).expect("a key of Discover");
+        let would_try = key(Key::Character("1".into()));
+        let not_for_me = key(Key::Character("2".into()));
+        let played = key(Key::Character("3".into()));
+        let later = key(Key::Named(Named::Space));
+        let save = key(Key::Character("s".into()));
+
+        assert!(acts_on(Side::Upcoming, &would_try));
+        assert!(acts_on(Side::Upcoming, &not_for_me));
+        assert!(!acts_on(Side::Upcoming, &played));
+        assert!(!acts_on(Side::Upcoming, &later));
+        assert!(!acts_on(Side::Upcoming, &save));
+        for message in [played, later, save] {
+            assert!(acts_on(Side::Released, &message));
+        }
+    }
+
+    #[test]
+    fn upcoming_and_back_finds_released_on_the_game_it_left() {
+        let mut queue = Queue::new(released(1..=3), Continuation::default());
+        queue.advance();
+        let released = State::Ready(queue);
+        let mut side = Side::Released;
+        let mut upcoming = None;
+
+        assert!(choose_side(&mut side, &mut upcoming, Side::Upcoming));
+        assert!(shown(side, &released, &upcoming).is_none());
+        upcoming = Some(State::Ready(Queue::new(
+            vec![coming(7)],
+            HashSet::from([AppId(7)]),
+        )));
+        assert_eq!(
+            shown(side, &released, &upcoming).map(Shown::id),
+            Some(AppId(7))
+        );
+
+        assert!(!choose_side(&mut side, &mut upcoming, Side::Released));
+        assert_eq!(
+            shown(side, &released, &upcoming).map(Shown::id),
+            Some(AppId(2))
+        );
+        assert!(!choose_side(&mut side, &mut upcoming, Side::Upcoming));
+        assert_eq!(
+            shown(side, &released, &upcoming).map(Shown::id),
+            Some(AppId(7))
+        );
+    }
+
+    #[test]
+    fn an_upcoming_game_has_no_bet_and_no_reviews() {
+        let game = coming(7);
+
+        assert!(!Shown::Upcoming(&game).bet());
+        assert!(!Shown::Upcoming(&game).has_reviews());
+        assert!(Shown::Released(&released(1..=1)[0]).has_reviews());
+    }
+
+    fn released(ids: std::ops::RangeInclusive<u32>) -> Vec<RecommendedGame> {
+        ids.map(|id| RecommendedGame {
+            position: id as usize,
+            id: AppId(id),
+            name: format!("Game {id}"),
+            price: gamepalate_app::Price {
+                original_cents: 999,
+                discount: None,
+            },
+            store_url: String::new(),
+            from_family: None,
+            affinity: 1.0,
+            tags: Vec::new(),
+            similar_to: None,
+            similar_to_id: None,
+            similar_to_known_from: None,
+            similar_to_multiplier: None,
+            quality: 1.0,
+            reviews: gamepalate_app::Reviews {
+                total: 100,
+                positive: 90,
+            },
+            in_wishlist: false,
+            relevance: 1.0,
+            bet: true,
+        })
+        .collect()
+    }
+
+    fn coming(id: u32) -> RecommendedUpcoming {
+        RecommendedUpcoming {
+            position: 1,
+            id: AppId(id),
+            name: format!("Game {id}"),
+            price: None,
+            release_date: None,
+            release_precision: gamepalate_app::ReleasePrecision::None,
+            store_url: String::new(),
+            from_family: None,
+            affinity: 1.0,
+            tags: Vec::new(),
+            similar_to: None,
+            similar_to_id: None,
+            similar_to_known_from: None,
+            similar_to_multiplier: None,
+            in_wishlist: false,
+            is_early_access: false,
+        }
     }
 
     #[test]

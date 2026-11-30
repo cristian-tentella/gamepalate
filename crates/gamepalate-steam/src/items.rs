@@ -2,7 +2,7 @@ use std::{fmt::Display, str::FromStr};
 
 use futures::{Stream, StreamExt, stream};
 use gamepalate_core::{
-    game::Reviews,
+    game::{ReleasePrecision, Reviews},
     ids::{AppId, TagId},
     store_item::{ItemPrice, ItemTag, StoreItem},
     timestamp::Timestamp,
@@ -105,6 +105,7 @@ struct SteamRelease {
     steam_release_date: Option<i64>,
     #[serde(default)]
     is_coming_soon: bool,
+    coming_soon_display: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,6 +257,11 @@ fn to_store_item(index: usize, item: SteamItem) -> Result<StoreItem, SteamError>
     let release_coming_soon = release
         .as_ref()
         .is_some_and(|release| release.is_coming_soon);
+    let release_precision = release_precision(
+        release
+            .as_ref()
+            .and_then(|release| release.coming_soon_display.as_deref()),
+    );
     let release_date = release
         .and_then(|release| release.steam_release_date)
         .map(seconds);
@@ -274,6 +280,7 @@ fn to_store_item(index: usize, item: SteamItem) -> Result<StoreItem, SteamError>
         is_early_access: item.is_early_access,
         is_coming_soon: item.is_coming_soon || release_coming_soon,
         release_date,
+        release_precision,
         price: option.as_ref().and_then(item_price),
         formatted_price: option.and_then(|option| option.formatted_final_price),
         reviews: reviews(item.reviews.and_then(|reviews| reviews.summary_filtered)),
@@ -288,6 +295,16 @@ fn to_store_item(index: usize, item: SteamItem) -> Result<StoreItem, SteamError>
         developers,
         franchises,
     })
+}
+
+fn release_precision(display: Option<&str>) -> ReleasePrecision {
+    match display {
+        Some("date_full") => ReleasePrecision::Day,
+        Some("date_month") => ReleasePrecision::Month,
+        Some("date_quarter") => ReleasePrecision::Quarter,
+        Some("date_year") => ReleasePrecision::Year,
+        _ => ReleasePrecision::None,
+    }
 }
 
 fn names(named: Vec<Named>) -> Vec<String> {
@@ -399,6 +416,7 @@ mod tests {
                 is_early_access: true,
                 is_coming_soon: false,
                 release_date: Some(Timestamp(1_303_186_800_000)),
+                release_precision: ReleasePrecision::None,
                 price: Some(ItemPrice {
                     final_cents: 1119,
                     original_cents: 1399,
@@ -524,6 +542,28 @@ mod tests {
         let release = one(item(json!({ "release": { "is_coming_soon": true } })));
 
         assert!(top.is_coming_soon && release.is_coming_soon);
+    }
+
+    #[test]
+    fn the_release_precision_comes_from_coming_soon_display() {
+        let precision = |display: Value| {
+            one(item(
+                json!({ "release": { "coming_soon_display": display } }),
+            ))
+            .release_precision
+        };
+
+        assert_eq!(precision(json!("date_full")), ReleasePrecision::Day);
+        assert_eq!(precision(json!("date_month")), ReleasePrecision::Month);
+        assert_eq!(precision(json!("date_quarter")), ReleasePrecision::Quarter);
+        assert_eq!(precision(json!("date_year")), ReleasePrecision::Year);
+        assert_eq!(precision(json!("text_comingsoon")), ReleasePrecision::None);
+        assert_eq!(precision(json!("something_new")), ReleasePrecision::None);
+        assert_eq!(precision(Value::Null), ReleasePrecision::None);
+        assert_eq!(
+            one(item(json!({}))).release_precision,
+            ReleasePrecision::None
+        );
     }
 
     #[test]

@@ -587,9 +587,10 @@ impl Refine {
     fn line(&self, index: usize, id: AppId) -> Option<Element<'_, Message>> {
         let game = self.side().games.get(&id)?;
         let picture = game_list::row_picture(self.capsules.get(&id));
-        let name = game_list::row_name(None, &game.name);
+        let out_now = shows_out_now(self.mode, game).then(game_list::out_now);
+        let name = game_list::row_name(out_now, &game.name);
         let price = (self.mode == RefineMode::Buy)
-            .then(|| game_list::row_price(game.price, self.gamepalate.currency()));
+            .then(|| game_list::row_price(game.price, None, self.gamepalate.currency()));
 
         Some(
             button(
@@ -625,6 +626,7 @@ impl Refine {
                 under_name: None,
                 reviews: game.reviews.as_ref(),
                 price: shows_price(self.mode).then_some(game.price.as_ref()),
+                coming: None,
                 currency: self.gamepalate.currency(),
                 bet_every: game
                     .vote
@@ -1184,6 +1186,11 @@ fn shows_price(mode: RefineMode) -> bool {
     mode == RefineMode::Buy
 }
 
+/// «Out now» beside the name, in Buy only.
+fn shows_out_now(mode: RefineMode, game: &RefineGame) -> bool {
+    mode == RefineMode::Buy && game.out_now
+}
+
 /// The links under the thumbnails: in Buy, Steam is Open in Steam already; in Play, Eneba sells
 /// a game owned.
 fn links_of(mode: RefineMode) -> &'static [Link] {
@@ -1243,7 +1250,22 @@ mod tests {
             vote: None,
             wished: false,
             added: None,
+            release_date: None,
+            upcoming: false,
+            out_now: false,
         }
+    }
+
+    #[test]
+    fn out_now_shows_in_the_rows_of_buy_only() {
+        let out = RefineGame {
+            out_now: true,
+            ..game(1, "Hades II")
+        };
+
+        assert!(shows_out_now(RefineMode::Buy, &out));
+        assert!(!shows_out_now(RefineMode::Play, &out));
+        assert!(!shows_out_now(RefineMode::Buy, &game(2, "Hades")));
     }
 
     fn games(list: Vec<RefineGame>) -> BTreeMap<AppId, RefineGame> {

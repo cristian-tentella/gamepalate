@@ -119,6 +119,10 @@ impl NewVersions {
         }
     }
 
+    pub fn is_installing(&self) -> bool {
+        matches!(self.state, State::Installing(_))
+    }
+
     pub fn failed(&mut self, problem: Problem) {
         if let Some(new) = self.available().cloned() {
             self.state = State::Failed(new, problem);

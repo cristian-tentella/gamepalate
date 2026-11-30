@@ -5,6 +5,7 @@ use gamepalate_core::{
     filters::FilterOptions,
     ids::AppId,
     search::SearchOptions,
+    upcoming::UpcomingOptions,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
@@ -261,6 +262,9 @@ pub struct GuiSettings {
     // The same for Browse, which also has a default of its own: on sale, without the Library.
     #[serde(deserialize_with = "saved_browse")]
     pub browse: BrowseOptions,
+    // The order and the filters of Upcoming in Discover; which side is shown is not saved.
+    #[serde(deserialize_with = "or_default")]
+    pub upcoming: UpcomingOptions,
 }
 
 impl Default for GuiSettings {
@@ -275,6 +279,7 @@ impl Default for GuiSettings {
             votes: VotesSettings::default(),
             refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
+            upcoming: UpcomingOptions::default(),
         }
     }
 }
@@ -323,6 +328,8 @@ pub fn save_gui_settings(path: &Path, settings: &GuiSettings) -> std::io::Result
 
 #[cfg(test)]
 mod tests {
+    use gamepalate_core::upcoming::UpcomingSort;
+
     use super::*;
 
     #[test]
@@ -352,6 +359,7 @@ mod tests {
             },
             refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
+            upcoming: UpcomingOptions::default(),
         };
         settings.search.family = Some("Puzzle".to_string());
         settings.search.filters.max_price_cents = Some(1500);
@@ -578,6 +586,85 @@ order = \"price\"",
 
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.votes, VotesSettings::default());
+    }
+
+    #[test]
+    fn the_upcoming_options_are_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        let settings = GuiSettings {
+            upcoming: UpcomingOptions {
+                sort: UpcomingSort::ReleaseDate,
+                tags: vec!["Metroidvania".to_string()],
+                without_early_access: Some(false),
+                ..UpcomingOptions::default()
+            },
+            ..GuiSettings::default()
+        };
+
+        save_gui_settings(&path, &settings).unwrap();
+
+        assert_eq!(load_gui_settings(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(
+            "[upcoming]
+"
+        ));
+    }
+
+    #[test]
+    fn a_file_without_upcoming_opens_it_as_the_first_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"
+[search]
+signals_only = true",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert!(settings.search.signals_only);
+        assert_eq!(settings.upcoming, UpcomingOptions::default());
+    }
+
+    #[test]
+    fn a_half_section_of_upcoming_keeps_the_defaults_for_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "[upcoming]
+sort = \"release_date\"",
+        )
+        .unwrap();
+
+        let upcoming = load_gui_settings(&path).upcoming;
+
+        assert_eq!(upcoming.sort, UpcomingSort::ReleaseDate);
+        assert!(upcoming.tags.is_empty());
+    }
+
+    #[test]
+    fn an_upcoming_section_that_cannot_be_read_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"
+[upcoming]
+sort = \"soonest\"
+tags = [\"Puzzle\"]",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.upcoming, UpcomingOptions::default());
     }
 
     #[test]

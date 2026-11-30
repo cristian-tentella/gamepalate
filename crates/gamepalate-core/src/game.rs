@@ -14,6 +14,36 @@ pub struct Game {
     pub tags: Vec<GameTag>,
     pub developers: Vec<String>,
     pub franchises: Vec<String>,
+    pub release_date: Option<Timestamp>,
+}
+
+/// A game Steam sells before it comes out: no reviews yet, and maybe no
+/// price.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct UpcomingGame {
+    pub id: AppId,
+    pub name: String,
+    pub price: Option<Price>,
+    pub is_early_access: bool,
+    pub tags: Vec<GameTag>,
+    pub developers: Vec<String>,
+    pub franchises: Vec<String>,
+    pub release_date: Option<Timestamp>,
+    pub release_precision: ReleasePrecision,
+}
+
+/// How much of the release date Steam shows: the whole date, the month,
+/// the quarter, the year, or none of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ReleasePrecision {
+    Day,
+    Month,
+    Quarter,
+    Year,
+    #[default]
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]

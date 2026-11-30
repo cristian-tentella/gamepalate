@@ -6,7 +6,7 @@ use crate::{
     corrections::{Ban, Corrections},
     effective_hours::played_hours,
     families::Families,
-    game::{Game, Price},
+    game::{Game, GameTag, Price},
     ids::{AppId, TagId},
     signals::Signals,
     timestamp::Timestamp,
@@ -246,7 +246,8 @@ pub fn play_games(
         .collect()
 }
 
-/// The Would try games, and the wishlist if `wishlist`, that you don't own.
+/// The Would try games, and the wishlist if `wishlist`, that you don't own. A game still to
+/// come out can't be bought yet.
 pub fn buy_games(
     wishlist: bool,
     signals: &Signals,
@@ -262,6 +263,7 @@ pub fn buy_games(
     would_try
         .chain(wished)
         .filter(|id| !context.owned.contains(id) && !context.refused(*id, catalog))
+        .filter(|&id| catalog.upcoming_game(id).is_none())
         .collect()
 }
 
@@ -292,18 +294,19 @@ fn discount_percent(price: Price) -> u8 {
 }
 
 pub fn hits_ban(game: &Game, tag_id: TagId, ban: Ban) -> bool {
-    let Some(banned) = game.tags.iter().find(|tag| tag.id == tag_id) else {
+    tags_hit_ban(&game.tags, tag_id, ban)
+}
+
+/// [`hits_ban`] on the tags alone, for a game still to come out.
+pub fn tags_hit_ban(tags: &[GameTag], tag_id: TagId, ban: Ban) -> bool {
+    let Some(banned) = tags.iter().find(|tag| tag.id == tag_id) else {
         return false;
     };
 
     match ban {
         Ban::Everywhere => true,
         Ban::TopTags(limit) => {
-            let heavier = game
-                .tags
-                .iter()
-                .filter(|tag| tag.weight > banned.weight)
-                .count();
+            let heavier = tags.iter().filter(|tag| tag.weight > banned.weight).count();
             heavier < limit as usize
         }
     }
@@ -330,7 +333,7 @@ pub fn find_tag(name: &str, catalog: &Catalog) -> Result<TagId, TagNameError> {
     }
 }
 
-fn find_tags(names: &[String], catalog: &Catalog) -> Result<Vec<TagId>, TagNameError> {
+pub(crate) fn find_tags(names: &[String], catalog: &Catalog) -> Result<Vec<TagId>, TagNameError> {
     names.iter().map(|name| find_tag(name, catalog)).collect()
 }
 
@@ -749,6 +752,7 @@ mod tests {
             tags: Vec::new(),
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         let signals = Signals {
             read_at: Timestamp(0),
@@ -803,6 +807,7 @@ mod tests {
             }],
             developers: Vec::new(),
             franchises: Vec::new(),
+            release_date: None,
         };
         Catalog::new(
             (1..=20)
@@ -931,5 +936,42 @@ mod tests {
             BTreeSet::from([AppId(4), AppId(5), AppId(10), AppId(31)])
         );
         assert_eq!(buy(false), BTreeSet::from([AppId(4), AppId(5), AppId(31)]));
+    }
+
+    #[test]
+    fn an_upcoming_would_try_is_not_in_buy() {
+        use crate::{
+            game::{ReleasePrecision, UpcomingGame},
+            votes::Vote,
+        };
+
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: vec![],
+            borrowed: vec![],
+            recent: vec![],
+            wishlist: vec![AppId(40)],
+            followed: vec![],
+        };
+        let would_try = || Vote::new(VoteKind::WouldTry, "2026-11-01");
+        let votes = Votes::from([(AppId(40), would_try()), (AppId(31), would_try())]);
+        let corrections = Corrections::default();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let catalog = tagged_catalog(8).with_upcoming(vec![UpcomingGame {
+            id: AppId(40),
+            name: "upcoming".to_string(),
+            price: None,
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+            release_precision: ReleasePrecision::None,
+        }]);
+
+        assert_eq!(
+            buy_games(true, &signals, &catalog, &context),
+            BTreeSet::from([AppId(31)])
+        );
     }
 }

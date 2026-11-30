@@ -32,6 +32,11 @@ pub struct RefineGame {
     pub wished: bool,
     /// The day of the vote, or else the day the game went in the wishlist: for Newest.
     pub added: Option<String>,
+    pub release_date: Option<Timestamp>,
+    /// Still to come out. Buy leaves these out, since they can't be bought yet.
+    pub upcoming: bool,
+    /// Voted before it came out, and out for less than `OUT_NOW_DAYS`.
+    pub out_now: bool,
 }
 
 fn candidates(inputs: &SearchInputs, mode: RefineMode, wishlist: bool) -> BTreeSet<AppId> {
@@ -69,6 +74,10 @@ fn rows(
         .iter()
         .map(|&id| {
             let game = sources.catalog.game(id);
+            let upcoming = sources.catalog.upcoming_game(id);
+            let release_date = game
+                .and_then(|game| game.release_date)
+                .or_else(|| upcoming.and_then(|game| game.release_date));
             let vote = sources.votes.get(&id).cloned();
             let wished_on = sources
                 .wishlist_added
@@ -81,6 +90,12 @@ fn rows(
                 reviews: game.map(|game| game.reviews),
                 store_url: format!("https://store.steampowered.com/app/{}/", id.0),
                 added: vote.as_ref().map(|vote| vote.date.clone()).or(wished_on),
+                release_date,
+                upcoming: upcoming.is_some(),
+                out_now: game.is_some()
+                    && vote
+                        .as_ref()
+                        .is_some_and(|vote| vote.out_now(release_date, now)),
                 vote,
                 wished: sources.wishlist.contains(&id),
             }
@@ -204,6 +219,7 @@ mod tests {
                 tags: Vec::new(),
                 developers: Vec::new(),
                 franchises: Vec::new(),
+                release_date: None,
             }],
             BTreeMap::new(),
             BTreeMap::new(),
@@ -291,5 +307,53 @@ mod tests {
         assert_eq!(rows[1].store_url, "https://store.steampowered.com/app/20/");
         assert!(!rows[2].wished);
         assert_eq!(rows[2].added, None);
+    }
+
+    #[test]
+    fn a_game_voted_before_it_came_out_is_out_now_for_seven_days() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let release = Timestamp(100 * DAY);
+        let mut catalog = catalog();
+        catalog = Catalog::new(
+            catalog
+                .games()
+                .iter()
+                .map(|game| Game {
+                    release_date: Some(release),
+                    ..game.clone()
+                })
+                .collect(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            catalog.freshness,
+            catalog.currency,
+        );
+        let vote_at = |day: i64| Vote {
+            at: Some(Timestamp(day * DAY)),
+            ..Vote::new(VoteKind::WouldTry, "")
+        };
+        let out_now = |vote: Vote, today: i64| {
+            let votes = Votes::from([(AppId(10), vote)]);
+            let sources = Sources {
+                votes: &votes,
+                catalog: &catalog,
+                off_catalog: &OffCatalogGames::new(),
+                wishlist: &[],
+                wishlist_added: &BTreeMap::new(),
+            };
+            let rows = rows(
+                &BTreeSet::from([AppId(10)]),
+                &sources,
+                Timestamp(today * DAY),
+                &TimeZone::UTC,
+            );
+            assert_eq!(rows[0].release_date, Some(release));
+            assert!(!rows[0].upcoming);
+            rows[0].out_now
+        };
+
+        assert!(out_now(vote_at(90), 106));
+        assert!(!out_now(vote_at(90), 108));
+        assert!(!out_now(vote_at(101), 103));
     }
 }

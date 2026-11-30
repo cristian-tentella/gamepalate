@@ -244,6 +244,7 @@ fn played_taste(inputs: &SearchInputs, held_out: &[AppId]) -> Taste {
     let hours = hours_by_source(
         inputs.signals,
         inputs.votes,
+        inputs.catalog,
         &inputs.corrections.played_elsewhere,
         config,
     );
@@ -825,6 +826,7 @@ games = [
                         .collect(),
                     developers: Vec::new(),
                     franchises: Vec::new(),
+                    release_date: None,
                 })
                 .collect();
             let catalog = Catalog::new(

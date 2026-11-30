@@ -48,14 +48,15 @@ pub use gamepalate_core::{
     effective_hours::HoursSource,
     explanation::KnownFrom,
     filters::{Blame, FilterOptions, RefineMode},
-    game::{Discount, Price, Reviews},
+    game::{Discount, Price, ReleasePrecision, Reviews, UpcomingGame},
     ids::{AppId, SteamId, TagId},
     lists::{ListId, Lists},
     opinion::Labels,
     region::Region,
     search::{Continuation, Recommendation, RecommendedGame, SearchError, SearchOptions, SortBy},
     timestamp::Timestamp,
-    votes::{LATER_DAYS, Vote, VoteKind},
+    upcoming::{RecommendedUpcoming, UpcomingList, UpcomingOptions, UpcomingSort},
+    votes::{LATER_DAYS, OUT_NOW_DAYS, Vote, VoteKind},
 };
 pub use gamepalate_steam::details::{
     Controller, Italian, ItemDetails, SteamDeck, Trailer, original_screenshot, thumbnail_screenshot,

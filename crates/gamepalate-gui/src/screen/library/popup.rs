@@ -198,7 +198,7 @@ fn source_line(game: &LibraryGameView, view: &LibraryView) -> String {
         (HoursSource::Played, None) => hours(game.hours),
         (HoursSource::Wishlist, _) => counts_as(view.wishlist_hours),
         (HoursSource::Followed, _) => counts_as(view.followed_hours),
-        (HoursSource::WouldTry, _) => counts_as(game.hours),
+        (HoursSource::WouldTry | HoursSource::UpcomingWouldTry, _) => counts_as(game.hours),
         (HoursSource::Elsewhere, _) => counts_as(view.elsewhere_hours),
     });
     if game.recent {
