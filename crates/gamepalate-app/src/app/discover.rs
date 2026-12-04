@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use gamepalate_core::search::SearchOptions;
 
 use super::Gamepalate;
 use crate::discover::{
-    DiscoverStart, discover_options, family_options, upcoming_family_options, upcoming_options,
+    Answer, DiscoverStart, ListAnswer, ListOptions, Request, discover_options, family_options,
+    upcoming_family_options, upcoming_options,
 };
 
 impl Gamepalate {
@@ -34,6 +37,28 @@ impl Gamepalate {
             bet_every: self.bet_every(),
             has_upcoming_games: self.has_upcoming_games(),
             revision: self.revision(),
+        }
+    }
+
+    /// Runs a request of Discover. It blocks: the view runs it on another thread.
+    pub fn discover_answer(&self, request: Request) -> Answer {
+        match request {
+            Request::Recommend { search, options } => Answer::Released(ListAnswer::First {
+                search,
+                result: self.recommend(&options),
+            }),
+            Request::RecommendAfter {
+                search,
+                options,
+                continuation,
+            } => Answer::Released(ListAnswer::Next {
+                search,
+                result: self.recommend_after(&options, &continuation),
+            }),
+            Request::SaveOptions(ListOptions::Released(search)) => Answer::OptionsSaved(
+                self.change_gui_settings(|settings| settings.search = search)
+                    .map_err(Arc::new),
+            ),
         }
     }
 }
