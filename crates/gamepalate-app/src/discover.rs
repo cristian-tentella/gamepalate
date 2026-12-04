@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap, HashSet},
     io,
     sync::{
         Arc,
@@ -11,14 +11,19 @@ use gamepalate_core::{
     explanation::KnownFrom,
     filters::{Blame, FilterOptions},
     ids::AppId,
+    lists::ListId,
     search::{Continuation, Recommendation, RecommendedGame, SearchOptions},
     upcoming::{RecommendedUpcoming, UpcomingList, UpcomingOptions},
     votes::VoteKind,
 };
 
-use crate::{RecommendError, discover_queue::Queue};
+use crate::{
+    ListError, PlayedElsewhereError, RecommendError, SaveChange, SaveError, VoteError,
+    discover_queue::Queue,
+};
 
 // One counter for the whole process: a Discover put aside and a new one get the same answers.
+// It numbers the searches and the changes to Save.
 static SEARCHES: AtomicU64 = AtomicU64::new(0);
 
 /// What Discover opens with, already read from the facade.
@@ -218,6 +223,35 @@ pub enum Request {
         shown: HashSet<AppId>,
     },
     SaveOptions(ListOptions),
+    Vote {
+        id: AppId,
+        kind: VoteKind,
+        bet: bool,
+    },
+    /// Marks the game played elsewhere; `name` comes back with the answer.
+    Played {
+        id: AppId,
+        name: String,
+    },
+    UndoPlayed {
+        id: AppId,
+    },
+    Save(Saving),
+    CreateList {
+        id: AppId,
+        name: String,
+    },
+}
+
+/// A change to Save on its way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saving {
+    pub number: u64,
+    pub id: AppId,
+    pub change: SaveChange,
+    pub bet: bool,
+    /// The lists of the game saved here before the change, to go back to if it fails.
+    pub before: Option<BTreeSet<ListId>>,
 }
 
 /// What the facade gives back for a `Request`.
@@ -226,6 +260,27 @@ pub enum Answer {
     Released(ListAnswer<Recommendation>),
     Upcoming(ListAnswer<UpcomingList>),
     OptionsSaved(Result<(), Arc<io::Error>>),
+    Voted {
+        kind: VoteKind,
+        result: Result<(), Arc<VoteError>>,
+        votes_last_day: usize,
+    },
+    /// The answer says whether the game was played elsewhere before.
+    Played {
+        name: String,
+        result: Result<bool, Arc<PlayedElsewhereError>>,
+    },
+    PlayedUndone(Result<(), Arc<PlayedElsewhereError>>),
+    Saved {
+        save: Saving,
+        /// The lists of the game after the change, None when it is not saved.
+        result: Result<Option<BTreeSet<ListId>>, Arc<SaveError>>,
+        votes_last_day: usize,
+    },
+    ListCreated {
+        id: AppId,
+        result: Result<ListId, Arc<ListError>>,
+    },
 }
 
 /// A page of a list, with the number of the search that asked for it.
@@ -258,6 +313,34 @@ pub enum Event {
     OptionsNotSaved(Arc<io::Error>),
     /// The side changed: the filters panel closes.
     ClosePanel,
+    /// A vote other than Later was given.
+    Voted {
+        name: String,
+        kind: VoteKind,
+    },
+    MarkedPlayed,
+    PlayedSaved {
+        name: String,
+        can_undo: bool,
+    },
+    PlayedUndone,
+    /// Save changed on the game shown; a newly saved game also moves on and closes the menu.
+    SaveChanged {
+        name: String,
+        change: SaveChange,
+        newly_saved: bool,
+    },
+    ListCreated,
+    ListRefused(Arc<ListError>),
+    ActionFailed(ActionError),
+}
+
+/// Why an action on the game shown did not go through.
+#[derive(Debug, Clone)]
+pub enum ActionError {
+    Vote(Arc<VoteError>),
+    Played(Arc<PlayedElsewhereError>),
+    Save(Arc<SaveError>),
 }
 
 /// The requests to run and the events to show after one step.
@@ -661,6 +744,19 @@ pub enum Input {
     Reset,
     Undo,
     Previous,
+    /// The actions on the game shown; Save and the new list name the game of the menu.
+    Vote(VoteKind),
+    Later,
+    Played,
+    UndoPlayed,
+    Save {
+        id: AppId,
+        change: SaveChange,
+    },
+    CreateList {
+        id: AppId,
+        name: String,
+    },
     Answer(Answer),
     /// Another page takes the place of Discover, with the facade at this revision.
     Left {
@@ -702,6 +798,13 @@ pub struct DiscoverModel {
     has_upcoming_games: bool,
     // The revision of the facade when Discover left, None when it must renew anyway
     revision: Option<u64>,
+    votes_this_session: usize,
+    // The game marked played elsewhere that Undo gives back
+    played: Option<AppId>,
+    // The games saved here and their lists, so Back finds them as they were left
+    saved: HashMap<AppId, BTreeSet<ListId>>,
+    // The last change to Save of each game: only its answer has the lists of now
+    saving: HashMap<AppId, u64>,
 }
 
 impl DiscoverModel {
@@ -717,6 +820,10 @@ impl DiscoverModel {
             bet_every: start.bet_every,
             has_upcoming_games: start.has_upcoming_games,
             revision: None,
+            votes_this_session: 0,
+            played: None,
+            saved: HashMap::new(),
+            saving: HashMap::new(),
         };
         let effects = model.released.find();
 
@@ -745,6 +852,50 @@ impl DiscoverModel {
                 }
                 Effects::none()
             }
+            Input::Vote(VoteKind::Later) | Input::Later => self.later(),
+            Input::Vote(kind) => self.vote(kind),
+            Input::Played => self.mark_played(),
+            Input::UndoPlayed => match self.played.take() {
+                Some(id) => Effects::request(Request::UndoPlayed { id }),
+                None => Effects::none(),
+            },
+            Input::Save { id, change } => self.save(id, change),
+            Input::CreateList { id, name } => {
+                if self.shown_for(Action::Save).map(Shown::id) == Some(id) {
+                    Effects::request(Request::CreateList { id, name })
+                } else {
+                    Effects::none()
+                }
+            }
+            Input::Answer(Answer::Voted {
+                kind,
+                result,
+                votes_last_day,
+            }) => match result {
+                Ok(()) => {
+                    if kind != VoteKind::Later {
+                        self.count_vote(votes_last_day);
+                    }
+                    Effects::none()
+                }
+                Err(error) => Effects::event(Event::ActionFailed(ActionError::Vote(error))),
+            },
+            Input::Answer(Answer::Played { name, result }) => self.played_saved(name, result),
+            Input::Answer(Answer::PlayedUndone(result)) => Effects::event(match result {
+                Ok(()) => Event::PlayedUndone,
+                Err(error) => Event::ActionFailed(ActionError::Played(error)),
+            }),
+            Input::Answer(Answer::Saved {
+                save,
+                result,
+                votes_last_day,
+            }) => self.save_done(save, result, votes_last_day),
+            Input::Answer(Answer::ListCreated { id, result }) => match result {
+                Ok(list) => {
+                    Effects::event(Event::ListCreated).and(self.save(id, SaveChange::AddTo(list)))
+                }
+                Err(error) => Effects::event(Event::ListRefused(error)),
+            },
             Input::Answer(Answer::Released(answer)) => self.released.answer(answer),
             Input::Answer(Answer::Upcoming(answer)) => self.upcoming.answer(answer),
             Input::Answer(Answer::OptionsSaved(result)) => options_saved(result),
@@ -791,6 +942,15 @@ impl DiscoverModel {
         self.bet_every
     }
 
+    pub fn votes_this_session(&self) -> usize {
+        self.votes_this_session
+    }
+
+    /// The lists of a game saved here, None when it is not.
+    pub fn saved_lists(&self, id: AppId) -> Option<&BTreeSet<ListId>> {
+        self.saved.get(&id)
+    }
+
     /// The game shown, from the side shown.
     pub fn current(&self) -> Option<Shown<'_>> {
         match self.side {
@@ -830,6 +990,145 @@ impl DiscoverModel {
         }
     }
 
+    // The game shown, when its side takes the action.
+    fn shown_for(&self, action: Action) -> Option<Shown<'_>> {
+        self.current().filter(|_| acts_on(self.side, action))
+    }
+
+    // Moves on to the next game of the side shown.
+    fn advance(&mut self) -> Effects {
+        match self.side {
+            Side::Released => self.released.advance(),
+            Side::Upcoming => self.upcoming.advance(),
+        }
+    }
+
+    fn vote(&mut self, kind: VoteKind) -> Effects {
+        let Some(game) = self.shown_for(Action::Vote(kind)) else {
+            return Effects::none();
+        };
+        let (id, name, bet) = (game.id(), game.name().to_string(), game.bet());
+        if kind != VoteKind::WouldTry {
+            self.saved.remove(&id);
+        }
+
+        Effects::request(Request::Vote { id, kind, bet })
+            .and(Effects::event(Event::Voted { name, kind }))
+            .and(self.advance())
+    }
+
+    fn later(&mut self) -> Effects {
+        let Some(game) = self.shown_for(Action::Later) else {
+            return Effects::none();
+        };
+        let (id, bet) = (game.id(), game.bet());
+        self.saved.remove(&id);
+
+        Effects::request(Request::Vote {
+            id,
+            kind: VoteKind::Later,
+            bet,
+        })
+        .and(self.advance())
+    }
+
+    fn mark_played(&mut self) -> Effects {
+        let Some(game) = self.shown_for(Action::Played) else {
+            return Effects::none();
+        };
+        let (id, name) = (game.id(), game.name().to_string());
+        self.played = Some(id);
+        self.saved.remove(&id);
+
+        Effects::request(Request::Played { id, name })
+            .and(Effects::event(Event::MarkedPlayed))
+            .and(self.advance())
+    }
+
+    fn played_saved(
+        &mut self,
+        name: String,
+        result: Result<bool, Arc<PlayedElsewhereError>>,
+    ) -> Effects {
+        match result {
+            Ok(before) => {
+                self.votes_this_session += 1;
+                // Already played elsewhere: there is nothing to undo.
+                if before {
+                    self.played = None;
+                }
+                Effects::event(Event::PlayedSaved {
+                    name,
+                    can_undo: !before,
+                })
+            }
+            Err(error) => {
+                self.played = None;
+                Effects::event(Event::ActionFailed(ActionError::Played(error)))
+            }
+        }
+    }
+
+    // A game that is saved moves on to the next, as a vote does; one that had it already stays.
+    fn save(&mut self, id: AppId, change: SaveChange) -> Effects {
+        let Some(game) = self.shown_for(Action::Save).filter(|game| game.id() == id) else {
+            return Effects::none();
+        };
+        let (name, bet) = (game.name().to_string(), game.bet());
+        let before = self.saved.get(&id).cloned();
+        let newly_saved = moves_on(before.as_ref(), change);
+        change_saved(&mut self.saved, id, change);
+        let number = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
+        self.saving.insert(id, number);
+        let effects = Effects::request(Request::Save(Saving {
+            number,
+            id,
+            change,
+            bet,
+            before,
+        }))
+        .and(Effects::event(Event::SaveChanged {
+            name,
+            change,
+            newly_saved,
+        }));
+        if newly_saved {
+            effects.and(self.advance())
+        } else {
+            effects
+        }
+    }
+
+    fn save_done(
+        &mut self,
+        save: Saving,
+        result: Result<Option<BTreeSet<ListId>>, Arc<SaveError>>,
+        votes_last_day: usize,
+    ) -> Effects {
+        let latest = self.saving.get(&save.id) == Some(&save.number);
+        match result {
+            Ok(lists) => {
+                if moves_on(save.before.as_ref(), save.change) {
+                    self.count_vote(votes_last_day);
+                }
+                // An older answer would undo a change still on its way.
+                if latest {
+                    set_saved(&mut self.saved, save.id, lists);
+                }
+                Effects::none()
+            }
+            Err(error) => {
+                set_saved(&mut self.saved, save.id, save.before);
+                Effects::event(Event::ActionFailed(ActionError::Save(error)))
+            }
+        }
+    }
+
+    fn count_vote(&mut self, votes_last_day: usize) {
+        self.votes_this_session += 1;
+        self.votes_last_day = votes_last_day;
+    }
+
     // Released keeps its games and the one shown.
     fn choose_side(&mut self, side: Side) -> Effects {
         self.side = side;
@@ -865,6 +1164,43 @@ impl DiscoverModel {
 
         self.released.find().and(upcoming)
     }
+}
+
+/// A game moves on when it is saved, with a list or without; a change to a game that has
+/// it already, or one that takes it off, stays on the game.
+fn moves_on(lists_before: Option<&BTreeSet<ListId>>, change: SaveChange) -> bool {
+    lists_before.is_none() && change.saves()
+}
+
+// The change as the facade will give it back, so Back and the menu show it at once.
+fn change_saved(saved: &mut HashMap<AppId, BTreeSet<ListId>>, id: AppId, change: SaveChange) {
+    match change {
+        SaveChange::Save => {
+            saved.entry(id).or_default();
+        }
+        SaveChange::Unsave => {
+            saved.remove(&id);
+        }
+        SaveChange::AddTo(list) => {
+            saved.entry(id).or_default().insert(list);
+        }
+        SaveChange::RemoveFrom(list) => {
+            if let Some(lists) = saved.get_mut(&id) {
+                lists.remove(&list);
+            }
+        }
+    }
+}
+
+fn set_saved(
+    saved: &mut HashMap<AppId, BTreeSet<ListId>>,
+    id: AppId,
+    lists: Option<BTreeSet<ListId>>,
+) {
+    match lists {
+        Some(lists) => saved.insert(id, lists),
+        None => saved.remove(&id),
+    };
 }
 
 #[cfg(test)]
@@ -1359,6 +1695,246 @@ mod tests {
             assert_eq!(acts_on(Side::Upcoming, action), upcoming, "{action:?}");
             assert!(acts_on(Side::Released, action));
         }
+    }
+
+    #[test]
+    fn a_vote_moves_on_and_counts_once_it_is_saved() {
+        let mut model = discover();
+
+        let effects = model.update(Input::Vote(VoteKind::NotForMe));
+
+        assert_eq!(
+            effects.requests,
+            [Request::Vote {
+                id: AppId(1),
+                kind: VoteKind::NotForMe,
+                bet: true,
+            }]
+        );
+        assert!(matches!(effects.events.as_slice(), [Event::Voted { .. }]));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
+        assert_eq!(model.votes_this_session(), 0);
+        model.update(voted(VoteKind::NotForMe));
+        assert_eq!(model.votes_this_session(), 1);
+        assert_eq!(model.votes_last_day(), 5);
+    }
+
+    #[test]
+    fn only_a_would_try_leaves_the_game_saved() {
+        for (kind, kept) in [(VoteKind::WouldTry, true), (VoteKind::NotForMe, false)] {
+            let mut model = discover();
+            model.saved.insert(AppId(1), BTreeSet::new());
+
+            model.update(Input::Vote(kind));
+
+            assert_eq!(model.saved_lists(AppId(1)).is_some(), kept, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn later_and_played_elsewhere_move_on_and_unsave_the_game() {
+        for input in [Input::Later, Input::Played] {
+            let mut model = discover();
+            model.saved.insert(AppId(1), BTreeSet::new());
+
+            let effects = model.update(input);
+
+            assert_eq!(effects.requests.len(), 1);
+            assert_eq!(model.saved_lists(AppId(1)), None);
+            assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
+        }
+        let mut model = discover();
+        model.update(Input::Later);
+        let effects = model.update(voted(VoteKind::Later));
+        assert!(effects.events.is_empty());
+        assert_eq!(model.votes_this_session(), 0);
+    }
+
+    #[test]
+    fn played_elsewhere_can_be_undone_only_when_it_was_not_before() {
+        for (before, undoes) in [(false, true), (true, false)] {
+            let mut model = discover();
+            model.update(Input::Played);
+
+            let effects = model.update(played(Ok(before)));
+
+            assert!(matches!(
+                effects.events.as_slice(),
+                [Event::PlayedSaved { can_undo, .. }] if *can_undo == undoes
+            ));
+            assert_eq!(model.votes_this_session(), 1);
+            let requests = model.update(Input::UndoPlayed).requests;
+            if undoes {
+                assert_eq!(requests, [Request::UndoPlayed { id: AppId(1) }]);
+            } else {
+                assert!(requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_played_elsewhere_has_nothing_to_undo() {
+        let mut model = discover();
+        model.update(Input::Played);
+        let error = PlayedElsewhereError::InvalidAppId { id: 1 };
+
+        let effects = model.update(played(Err(Arc::new(error))));
+
+        assert!(matches!(
+            effects.events.as_slice(),
+            [Event::ActionFailed(ActionError::Played(_))]
+        ));
+        assert!(model.update(Input::UndoPlayed).requests.is_empty());
+    }
+
+    #[test]
+    fn only_a_game_that_gets_the_save_moves_on() {
+        let co_op = ListId(2);
+        let none = BTreeSet::new();
+        let in_co_op = BTreeSet::from([co_op]);
+
+        assert!(moves_on(None, SaveChange::Save));
+        assert!(moves_on(None, SaveChange::AddTo(co_op)));
+        assert!(!moves_on(Some(&none), SaveChange::AddTo(co_op)));
+        assert!(!moves_on(Some(&in_co_op), SaveChange::AddTo(ListId(5))));
+        assert!(!moves_on(Some(&in_co_op), SaveChange::RemoveFrom(co_op)));
+        assert!(!moves_on(Some(&in_co_op), SaveChange::Unsave));
+    }
+
+    #[test]
+    fn back_finds_the_save_and_the_lists_as_they_were_left() {
+        let (id, co_op, on_sale) = (AppId(1), ListId(2), ListId(5));
+        let mut model = discover();
+
+        let effects = save(&mut model, SaveChange::AddTo(co_op));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
+        model.update(saved(&effects, Ok(Some([co_op].into()))));
+        assert_eq!(model.votes_this_session(), 1);
+        model.update(Input::Previous);
+        let first = save(&mut model, SaveChange::AddTo(on_sale));
+        assert_eq!(model.current().map(Shown::id), Some(id));
+        let second = save(&mut model, SaveChange::RemoveFrom(co_op));
+        model.update(saved(&first, Ok(Some([co_op, on_sale].into()))));
+        assert_eq!(model.saved_lists(id), Some(&[on_sale].into()));
+        model.update(saved(&second, Ok(Some([on_sale].into()))));
+
+        assert_eq!(model.saved_lists(id), Some(&[on_sale].into()));
+        assert_eq!(model.votes_this_session(), 1);
+        let effects = save(&mut model, SaveChange::Unsave);
+        model.update(saved(&effects, Ok(None)));
+        assert_eq!(model.saved_lists(id), None);
+    }
+
+    #[test]
+    fn a_failed_save_brings_back_the_lists_before() {
+        let (id, co_op) = (AppId(1), ListId(2));
+        let mut model = discover();
+        model.saved.insert(id, [co_op].into());
+
+        let effects = save(&mut model, SaveChange::Unsave);
+        assert_eq!(model.saved_lists(id), None);
+        let effects = model.update(saved(&effects, Err(Arc::new(SaveError::Owned))));
+
+        assert_eq!(model.saved_lists(id), Some(&[co_op].into()));
+        assert!(matches!(
+            effects.events.as_slice(),
+            [Event::ActionFailed(ActionError::Save(_))]
+        ));
+    }
+
+    #[test]
+    fn a_new_list_takes_the_game_shown_and_not_the_one_after_it() {
+        let created = || {
+            Input::Answer(Answer::ListCreated {
+                id: AppId(1),
+                result: Ok(ListId(3)),
+            })
+        };
+        let mut model = discover();
+        let effects = model.update(Input::CreateList {
+            id: AppId(1),
+            name: "Co-op".to_string(),
+        });
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::CreateList { .. }]
+        ));
+
+        let effects = model.update(created());
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::Save(Saving {
+                change: SaveChange::AddTo(ListId(3)),
+                ..
+            })]
+        ));
+
+        let effects = model.update(created());
+        assert!(effects.requests.is_empty());
+        assert!(matches!(effects.events.as_slice(), [Event::ListCreated]));
+    }
+
+    #[test]
+    fn upcoming_asks_for_nothing_with_later_played_and_save() {
+        let mut model = on_upcoming(upcoming_page(7..=9));
+        let inputs = [
+            Input::Later,
+            Input::Played,
+            Input::Save {
+                id: AppId(7),
+                change: SaveChange::Save,
+            },
+            Input::CreateList {
+                id: AppId(7),
+                name: "Co-op".to_string(),
+            },
+        ];
+
+        for input in inputs {
+            assert!(model.update(input).requests.is_empty());
+        }
+
+        assert_eq!(model.current().map(Shown::id), Some(AppId(7)));
+        model.update(Input::Vote(VoteKind::WouldTry));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(8)));
+    }
+
+    fn voted(kind: VoteKind) -> Input {
+        Input::Answer(Answer::Voted {
+            kind,
+            result: Ok(()),
+            votes_last_day: 5,
+        })
+    }
+
+    fn played(result: Result<bool, Arc<PlayedElsewhereError>>) -> Input {
+        Input::Answer(Answer::Played {
+            name: "Game 1".to_string(),
+            result,
+        })
+    }
+
+    fn save(model: &mut DiscoverModel, change: SaveChange) -> Effects {
+        model.update(Input::Save {
+            id: AppId(1),
+            change,
+        })
+    }
+
+    fn saved(effects: &Effects, result: Result<Option<BTreeSet<ListId>>, Arc<SaveError>>) -> Input {
+        let save = effects
+            .requests
+            .iter()
+            .find_map(|request| match request {
+                Request::Save(save) => Some(save.clone()),
+                _ => None,
+            })
+            .expect("a save");
+        Input::Answer(Answer::Saved {
+            save,
+            result,
+            votes_last_day: 5,
+        })
     }
 
     fn start() -> DiscoverStart {

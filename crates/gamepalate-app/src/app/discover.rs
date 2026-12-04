@@ -75,6 +75,38 @@ impl Gamepalate {
                 self.change_gui_settings(|settings| settings.upcoming = upcoming)
                     .map_err(Arc::new),
             ),
+            Request::Vote { id, kind, bet } => {
+                let result = self.vote(id, kind, bet, false).map_err(Arc::new);
+                Answer::Voted {
+                    kind,
+                    result,
+                    votes_last_day: self.votes_in_last_day(),
+                }
+            }
+            Request::Played { id, name } => Answer::Played {
+                name,
+                result: self.set_played_elsewhere(id, true).map_err(Arc::new),
+            },
+            Request::UndoPlayed { id } => Answer::PlayedUndone(
+                self.set_played_elsewhere(id, false)
+                    .map(|_| ())
+                    .map_err(Arc::new),
+            ),
+            Request::Save(save) => {
+                let result = self
+                    .save(save.id, save.change, save.bet, false)
+                    .map(|()| self.saved_lists(save.id))
+                    .map_err(Arc::new);
+                Answer::Saved {
+                    save,
+                    result,
+                    votes_last_day: self.votes_in_last_day(),
+                }
+            }
+            Request::CreateList { id, name } => Answer::ListCreated {
+                id,
+                result: self.create_list(&name).map_err(Arc::new),
+            },
         }
     }
 }

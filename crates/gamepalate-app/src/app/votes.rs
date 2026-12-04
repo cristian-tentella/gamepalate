@@ -160,6 +160,13 @@ fn saved_change(
     Ok(changed)
 }
 
+/// The lists of `id`, None when it is not saved.
+fn lists_of_saved(votes: &Votes, id: AppId, now: Timestamp) -> Option<BTreeSet<ListId>> {
+    standing(votes, id, now)
+        .filter(|vote| vote.saved)
+        .map(|vote| vote.lists.clone())
+}
+
 fn voted_games(
     votes: &Votes,
     catalog: &Catalog,
@@ -324,6 +331,15 @@ impl Gamepalate {
         )
     }
 
+    /// The lists of a saved game, None when it is not saved.
+    pub fn saved_lists(&self, id: AppId) -> Option<BTreeSet<ListId>> {
+        lists_of_saved(
+            &self.lock_votes(),
+            id,
+            Timestamp(jiff::Timestamp::now().as_millisecond()),
+        )
+    }
+
     pub fn voted_games(&self) -> Vec<VotedGame> {
         self.with_inputs(|inputs| {
             voted_games(
@@ -403,6 +419,22 @@ mod tests {
     }
 
     const NOW: i64 = 1_794_835_200_000;
+
+    #[test]
+    fn only_a_saved_game_has_lists_to_read() {
+        let would_try = Vote::new(VoteKind::WouldTry, "2026-11-16");
+        let saved = Vote {
+            saved: true,
+            lists: [ListId(2)].into(),
+            ..would_try.clone()
+        };
+        let votes = Votes::from([(AppId(1), saved), (AppId(2), would_try)]);
+        let lists = |id| lists_of_saved(&votes, AppId(id), Timestamp(NOW));
+
+        assert_eq!(lists(1), Some([ListId(2)].into()));
+        assert_eq!(lists(2), None);
+        assert_eq!(lists(3), None);
+    }
 
     fn save_in(
         path: &Path,
