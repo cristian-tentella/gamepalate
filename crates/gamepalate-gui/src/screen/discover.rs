@@ -1,5 +1,4 @@
 pub(crate) mod filters;
-mod queue;
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -11,9 +10,13 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Blame, Continuation, FilterOptions, Gamepalate, KnownFrom, ListId, RecommendError,
-    Recommendation, RecommendedGame, RecommendedUpcoming, SaveChange, SearchOptions, TrailerPlace,
-    UpcomingList, UpcomingOptions, VoteKind,
+    AppId, Blame, Continuation, Gamepalate, ListId, Queue, RecommendError, Recommendation,
+    RecommendedGame, RecommendedUpcoming, SaveChange, SearchOptions, TrailerPlace, UpcomingList,
+    UpcomingOptions, VoteKind,
+    discover::{
+        Creator, DiscoverStart, Shown, ahead_ids, discover_options, liked_creators,
+        upcoming_options,
+    },
 };
 use iced::{
     Center, Element, Event, Fill, Length, Size, Subscription, Task, event,
@@ -25,10 +28,7 @@ use iced::{
     },
 };
 
-use self::{
-    filters::{Action, Panel, Sort, Source, UpcomingOrder},
-    queue::Queue,
-};
+use self::filters::{Action, Panel, Sort, Source, UpcomingOrder};
 use super::{
     Toasts,
     game::{self, Link, Pick, VOTE_HEIGHT},
@@ -179,37 +179,33 @@ impl Discover {
     }
 
     fn opened(gamepalate: &Arc<Gamepalate>, family: Option<String>) -> (Discover, Task<Message>) {
-        let saved = saved_options(gamepalate);
-        let options = match &family {
-            Some(family) => family_options(&saved, family),
-            None => saved.clone(),
-        };
+        let DiscoverStart {
+            options,
+            upcoming: upcoming_start,
+            saved_options,
+            saved_upcoming,
+            families,
+            votes_last_day,
+            bet_every,
+            ..
+        } = gamepalate.discover_start(family);
         let panel = Panel::new(
             gamepalate.tag_names(),
             &gamepalate.config_filters(),
             format::currency_symbol(gamepalate.currency()),
             &options,
         );
-        let changed = options != saved;
-        let saved_upcoming = saved_upcoming(gamepalate);
-        let upcoming_options = match &family {
-            Some(family) => UpcomingOptions {
-                family: Some(family.clone()),
-                signals_only: false,
-                ..saved_upcoming.clone()
-            },
-            None => saved_upcoming.clone(),
-        };
-        let upcoming_changed = upcoming_options != saved_upcoming;
+        let changed = options != saved_options;
+        let upcoming_changed = upcoming_start != saved_upcoming;
         let upcoming = Upcoming {
             panel: Panel::new(
                 gamepalate.tag_names(),
                 &gamepalate.config_filters(),
                 format::currency_symbol(gamepalate.currency()),
-                &filters::upcoming_search(&upcoming_options),
+                &filters::upcoming_search(&upcoming_start),
             )
             .for_upcoming(),
-            options: upcoming_options,
+            options: upcoming_start,
             undo: upcoming_changed.then_some(saved_upcoming),
             searches: 0,
             updating: upcoming_changed,
@@ -218,16 +214,16 @@ impl Discover {
         let mut discover = Discover {
             gamepalate: Arc::clone(gamepalate),
             options,
-            sources: filters::sources(gamepalate.family_names()),
+            sources: filters::sources(families),
             panel,
             panel_open: false,
-            undo: changed.then_some(saved),
+            undo: changed.then_some(saved_options),
             searches: 0,
             updating: changed,
             empty_because: None,
             votes_this_session: 0,
-            votes_last_day: gamepalate.votes_in_last_day(),
-            bet_every: gamepalate.bet_every(),
+            votes_last_day,
+            bet_every,
             toasts: Toasts::default(),
             played: None,
             saved: HashMap::new(),
@@ -257,16 +253,19 @@ impl Discover {
         if let Some(family) = &self.options.family
             && !families.contains(family)
         {
-            self.options.family = saved_options(&self.gamepalate)
+            self.options.family = self
+                .gamepalate
+                .discover_options()
                 .family
                 .filter(|saved| families.contains(saved));
         }
         if let Some(family) = &self.upcoming.options.family
             && !families.contains(family)
         {
-            self.upcoming.options.family = saved_upcoming(&self.gamepalate)
-                .family
-                .filter(|saved| families.contains(saved));
+            self.upcoming.options.family =
+                upcoming_options(self.gamepalate.gui_settings().upcoming)
+                    .family
+                    .filter(|saved| families.contains(saved));
         }
         self.sources = filters::sources(families);
         self.votes_last_day = self.gamepalate.votes_in_last_day();
@@ -1175,8 +1174,12 @@ impl Discover {
 
     fn load(&mut self) -> Task<Message> {
         let ids = match (self.side, &self.state, &self.upcoming.state) {
-            (Side::Released, State::Ready(queue), _) => ahead_ids(queue),
-            (Side::Upcoming, _, Some(State::Ready(queue))) => ahead_ids(queue),
+            (Side::Released, State::Ready(queue), _) => {
+                ahead_ids(queue, showcase::AHEAD, showcase::BEHIND)
+            }
+            (Side::Upcoming, _, Some(State::Ready(queue))) => {
+                ahead_ids(queue, showcase::AHEAD, showcase::BEHIND)
+            }
             _ => return Task::none(),
         };
         let (ahead, nearby, similar) = ids;
@@ -1433,7 +1436,7 @@ impl Discover {
     fn why<'a>(&self, game: Shown<'a>) -> Option<Element<'a, Message>> {
         let lines = match game {
             Shown::Released(game) => vec![format::few_reviews(&game.reviews, game.quality)?],
-            Shown::Upcoming(game) => liked_creators(
+            Shown::Upcoming(game) => creator_lines(
                 game.liked_developer.as_deref(),
                 game.liked_franchise.as_deref(),
             ),
@@ -1472,132 +1475,6 @@ fn small_button(label: &str, message: Message) -> Element<'_, Message> {
         .into()
 }
 
-/// The options of a Discover opened now from the start.
-pub fn saved_options(gamepalate: &Gamepalate) -> SearchOptions {
-    discover_options(gamepalate.gui_settings().search)
-}
-
-fn discover_options(saved: SearchOptions) -> SearchOptions {
-    SearchOptions {
-        limit: None,
-        filters: FilterOptions {
-            without_voted: true,
-            ..saved.filters
-        },
-        ..saved
-    }
-}
-
-fn saved_upcoming(gamepalate: &Gamepalate) -> UpcomingOptions {
-    UpcomingOptions {
-        limit: None,
-        ..gamepalate.gui_settings().upcoming
-    }
-}
-
-/// The game shown, from either side.
-#[derive(Debug, Clone, Copy)]
-enum Shown<'a> {
-    Released(&'a RecommendedGame),
-    Upcoming(&'a RecommendedUpcoming),
-}
-
-impl<'a> Shown<'a> {
-    fn id(self) -> AppId {
-        match self {
-            Shown::Released(game) => game.id,
-            Shown::Upcoming(game) => game.id,
-        }
-    }
-
-    fn name(self) -> &'a str {
-        match self {
-            Shown::Released(game) => &game.name,
-            Shown::Upcoming(game) => &game.name,
-        }
-    }
-
-    fn store_url(self) -> &'a str {
-        match self {
-            Shown::Released(game) => &game.store_url,
-            Shown::Upcoming(game) => &game.store_url,
-        }
-    }
-
-    fn tags(self) -> &'a [String] {
-        match self {
-            Shown::Released(game) => &game.tags,
-            Shown::Upcoming(game) => &game.tags,
-        }
-    }
-
-    fn bet(self) -> bool {
-        matches!(self, Shown::Released(game) if game.bet)
-    }
-
-    fn has_reviews(self) -> bool {
-        matches!(self, Shown::Released(game) if game.reviews.total > 0)
-    }
-
-    /// The name of the game it is similar to, its id and how you know it.
-    fn similar(self) -> (Option<&'a str>, Option<AppId>, Option<&'a KnownFrom>) {
-        match self {
-            Shown::Released(game) => (
-                game.similar_to.as_deref(),
-                game.similar_to_id,
-                game.similar_to_known_from.as_ref(),
-            ),
-            Shown::Upcoming(game) => (
-                game.similar_to.as_deref(),
-                game.similar_to_id,
-                game.similar_to_known_from.as_ref(),
-            ),
-        }
-    }
-}
-
-trait Listed {
-    fn id(&self) -> AppId;
-    fn similar_to_id(&self) -> Option<AppId>;
-}
-
-impl Listed for RecommendedGame {
-    fn id(&self) -> AppId {
-        self.id
-    }
-
-    fn similar_to_id(&self) -> Option<AppId> {
-        self.similar_to_id
-    }
-}
-
-impl Listed for RecommendedUpcoming {
-    fn id(&self) -> AppId {
-        self.id
-    }
-
-    fn similar_to_id(&self) -> Option<AppId> {
-        self.similar_to_id
-    }
-}
-
-/// The games the showcase loads ahead: the next ones, those around the game shown, and the
-/// games the next ones are similar to.
-fn ahead_ids<G: Listed, C>(queue: &Queue<G, C>) -> (Vec<AppId>, Vec<AppId>, Vec<AppId>) {
-    let ids = |games: &[G]| -> Vec<AppId> { games.iter().map(Listed::id).collect() };
-    let similar = queue
-        .upcoming(showcase::AHEAD)
-        .iter()
-        .filter_map(Listed::similar_to_id)
-        .collect();
-
-    (
-        ids(queue.upcoming(showcase::AHEAD)),
-        ids(queue.around(showcase::BEHIND, showcase::AHEAD)),
-        similar,
-    )
-}
-
 /// Shows `side`; true when its games are still to be asked for. Released keeps its games and
 /// the one shown.
 fn choose_side(shown: &mut Side, upcoming: &mut Option<UpcomingState>, side: Side) -> bool {
@@ -1628,14 +1505,6 @@ fn acts_on(side: Side, message: &Message) -> bool {
             message,
             Message::Later | Message::Played | Message::Save | Message::SaveMenu(_)
         )
-}
-
-fn family_options(saved: &SearchOptions, family: &str) -> SearchOptions {
-    SearchOptions {
-        family: Some(family.to_string()),
-        signals_only: false,
-        ..saved.clone()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1906,12 +1775,14 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
     }
 }
 
-/// Why an upcoming game came up: the series first, then the developer.
-fn liked_creators(developer: Option<&str>, franchise: Option<&str>) -> Vec<String> {
-    franchise
-        .map(|name| format!("Series you like: {name}"))
+/// Why an upcoming game came up.
+fn creator_lines(developer: Option<&str>, franchise: Option<&str>) -> Vec<String> {
+    liked_creators(developer, franchise)
         .into_iter()
-        .chain(developer.map(|name| format!("Developer you like: {name}")))
+        .map(|creator| match creator {
+            Creator::Series(name) => format!("Series you like: {name}"),
+            Creator::Developer(name) => format!("Developer you like: {name}"),
+        })
         .collect()
 }
 
@@ -2141,41 +2012,6 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_filters_always_leave_out_the_voted_games() {
-        let mut saved = SearchOptions {
-            limit: Some(5),
-            family: Some("Puzzle".to_string()),
-            ..SearchOptions::default()
-        };
-        saved.filters.max_price_cents = Some(1500);
-
-        let options = discover_options(saved);
-
-        assert!(options.filters.without_voted);
-        assert_eq!(options.limit, None);
-        assert_eq!(options.family.as_deref(), Some("Puzzle"));
-        assert_eq!(options.filters.max_price_cents, Some(1500));
-    }
-
-    #[test]
-    fn opening_from_a_family_keeps_the_other_filters() {
-        let saved = SearchOptions {
-            signals_only: true,
-            filters: FilterOptions {
-                max_price_cents: Some(1500),
-                ..FilterOptions::default()
-            },
-            ..SearchOptions::default()
-        };
-
-        let options = family_options(&saved, "misteri");
-
-        assert_eq!(options.family.as_deref(), Some("misteri"));
-        assert!(!options.signals_only);
-        assert_eq!(options.filters.max_price_cents, Some(1500));
-    }
-
-    #[test]
     fn opens_the_tags_with_t() {
         for key in ["t", "T"] {
             assert!(matches!(
@@ -2286,14 +2122,14 @@ mod tests {
     #[test]
     fn an_upcoming_game_says_which_creators_you_like_series_first() {
         assert_eq!(
-            liked_creators(Some("Studio"), Some("Saga")),
+            creator_lines(Some("Studio"), Some("Saga")),
             ["Series you like: Saga", "Developer you like: Studio"]
         );
         assert_eq!(
-            liked_creators(Some("Studio"), None),
+            creator_lines(Some("Studio"), None),
             ["Developer you like: Studio"]
         );
-        assert!(liked_creators(None, None).is_empty());
+        assert!(creator_lines(None, None).is_empty());
     }
 
     #[test]
@@ -2334,15 +2170,6 @@ mod tests {
             shown(side, &released, &upcoming).map(Shown::id),
             Some(AppId(7))
         );
-    }
-
-    #[test]
-    fn an_upcoming_game_has_no_bet_and_no_reviews() {
-        let game = coming(7);
-
-        assert!(!Shown::Upcoming(&game).bet());
-        assert!(!Shown::Upcoming(&game).has_reviews());
-        assert!(Shown::Released(&released(1..=1)[0]).has_reviews());
     }
 
     fn released(ids: std::ops::RangeInclusive<u32>) -> Vec<RecommendedGame> {

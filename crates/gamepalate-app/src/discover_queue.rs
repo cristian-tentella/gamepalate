@@ -1,4 +1,4 @@
-use gamepalate_app::{Continuation, RecommendedGame};
+use gamepalate_core::search::{Continuation, RecommendedGame};
 
 /// The games of one side of Discover, and where the next page goes on from: a `Continuation`
 /// for the released games, the games shown so far for the upcoming ones.
@@ -104,7 +104,10 @@ impl<G, C> Queue<G, C> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{AppId, Price, Reviews};
+    use gamepalate_core::{
+        game::{Price, Reviews},
+        ids::AppId,
+    };
 
     use super::*;
 
