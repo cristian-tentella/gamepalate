@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     sync::{
         Arc,
@@ -11,7 +12,8 @@ use gamepalate_core::{
     filters::{Blame, FilterOptions},
     ids::AppId,
     search::{Continuation, Recommendation, RecommendedGame, SearchOptions},
-    upcoming::{RecommendedUpcoming, UpcomingOptions},
+    upcoming::{RecommendedUpcoming, UpcomingList, UpcomingOptions},
+    votes::VoteKind,
 };
 
 use crate::{RecommendError, discover_queue::Queue};
@@ -206,6 +208,15 @@ pub enum Request {
         options: SearchOptions,
         continuation: Continuation,
     },
+    Upcoming {
+        search: u64,
+        options: UpcomingOptions,
+    },
+    UpcomingAfter {
+        search: u64,
+        options: UpcomingOptions,
+        shown: HashSet<AppId>,
+    },
     SaveOptions(ListOptions),
 }
 
@@ -213,6 +224,7 @@ pub enum Request {
 #[derive(Debug, Clone)]
 pub enum Answer {
     Released(ListAnswer<Recommendation>),
+    Upcoming(ListAnswer<UpcomingList>),
     OptionsSaved(Result<(), Arc<io::Error>>),
 }
 
@@ -233,6 +245,7 @@ pub enum ListAnswer<P> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListOptions {
     Released(SearchOptions),
+    Upcoming(UpcomingOptions),
 }
 
 /// What the view has to say or do after a step; the words are its own.
@@ -243,6 +256,8 @@ pub enum Event {
     ShowOptions(ListOptions),
     PageFailed(RecommendError),
     OptionsNotSaved(Arc<io::Error>),
+    /// The side changed: the filters panel closes.
+    ClosePanel,
 }
 
 /// The requests to run and the events to show after one step.
@@ -298,6 +313,7 @@ pub trait Listing: Sized {
     /// The options of Reset filters.
     fn reset(options: &Self::Options) -> Self::Options;
     fn list_options(options: &Self::Options) -> ListOptions;
+    fn family(options: &mut Self::Options) -> &mut Option<String>;
     fn found(page: Self::Page) -> Found<Self>;
 }
 
@@ -341,11 +357,64 @@ impl Listing for Released {
         ListOptions::Released(options.clone())
     }
 
+    fn family(options: &mut SearchOptions) -> &mut Option<String> {
+        &mut options.family
+    }
+
     fn found(page: Recommendation) -> Found<Released> {
         Found {
             games: page.games,
             continuation: page.continuation,
             empty_because: page.empty_because,
+        }
+    }
+}
+
+/// The games of the catalog still to come out.
+pub struct Upcoming;
+
+impl Listing for Upcoming {
+    type Options = UpcomingOptions;
+    type Game = RecommendedUpcoming;
+    type Continuation = HashSet<AppId>;
+    type Page = UpcomingList;
+
+    fn find(search: u64, options: &UpcomingOptions) -> Request {
+        Request::Upcoming {
+            search,
+            options: options.clone(),
+        }
+    }
+
+    fn more(search: u64, options: &UpcomingOptions, shown: &HashSet<AppId>) -> Request {
+        Request::UpcomingAfter {
+            search,
+            options: options.clone(),
+            shown: shown.clone(),
+        }
+    }
+
+    // The sort stays.
+    fn reset(options: &UpcomingOptions) -> UpcomingOptions {
+        UpcomingOptions {
+            sort: options.sort,
+            ..UpcomingOptions::default()
+        }
+    }
+
+    fn list_options(options: &UpcomingOptions) -> ListOptions {
+        ListOptions::Upcoming(options.clone())
+    }
+
+    fn family(options: &mut UpcomingOptions) -> &mut Option<String> {
+        &mut options.family
+    }
+
+    fn found(page: UpcomingList) -> Found<Upcoming> {
+        Found {
+            games: page.games,
+            continuation: page.shown,
+            empty_because: None,
         }
     }
 }
@@ -448,6 +517,15 @@ impl<S: Listing> ResultsModel<S> {
         Effects::event(Event::ShowOptions(S::list_options(&previous))).and(self.search(previous))
     }
 
+    // A family that is gone gives way to the saved one, which follows renames. It is not a
+    // change of the options: nothing to undo or save.
+    fn keep_family(&mut self, families: &[String], saved: Option<String>) {
+        let family = S::family(&mut self.options);
+        if family.as_ref().is_some_and(|name| !families.contains(name)) {
+            *family = saved.filter(|name| families.contains(name));
+        }
+    }
+
     pub fn previous(&mut self) {
         if let ListState::Ready(queue) = &mut self.state {
             queue.back();
@@ -546,6 +624,249 @@ impl<S: Listing> ResultsModel<S> {
     }
 }
 
+/// The two sets of games of Discover: the catalog, and the games still to come out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Released,
+    Upcoming,
+}
+
+/// What the player can do with the game shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Vote(VoteKind),
+    Later,
+    Played,
+    Save,
+}
+
+/// Upcoming has only Would try and Not for me.
+pub fn acts_on(side: Side, action: Action) -> bool {
+    side == Side::Released
+        || matches!(
+            action,
+            Action::Vote(VoteKind::WouldTry | VoteKind::NotForMe)
+        )
+}
+
+/// What `DiscoverModel` receives from the view.
+#[derive(Debug, Clone)]
+pub enum Input {
+    Side(Side),
+    /// Searches only when the options differ from the ones of now.
+    Change(ListOptions),
+    /// The Search of the filters panel.
+    Search(ListOptions),
+    /// Reset, Undo and Previous act on the side shown.
+    Reset,
+    Undo,
+    Previous,
+    Answer(Answer),
+    /// Another page takes the place of Discover, with the facade at this revision.
+    Left {
+        revision: u64,
+    },
+    /// Back on Discover, with what the facade has now: `Gamepalate::discover_start(None)`.
+    Returned(Box<DiscoverStart>),
+    /// A new facade took the place of the one at the revision `old`.
+    Replaced {
+        old: Option<u64>,
+        revision: u64,
+        has_upcoming_games: bool,
+    },
+}
+
+/// Why the side shown has no games, and whether its last change can be undone.
+#[derive(Debug, Clone, Copy)]
+pub enum Empty<'a> {
+    Released {
+        because: Option<&'a Blame>,
+        can_undo: bool,
+    },
+    /// The catalog has no upcoming games: they come with its next update.
+    NoUpcomingGames,
+    /// No upcoming game passes the filters.
+    NoUpcomingMatch { can_undo: bool },
+}
+
+/// Discover without its view: the two lists and the one shown.
+pub struct DiscoverModel {
+    side: Side,
+    released: ResultsModel<Released>,
+    upcoming: ResultsModel<Upcoming>,
+    // Upcoming is searched the first time it is shown
+    upcoming_opened: bool,
+    families: Vec<String>,
+    votes_last_day: usize,
+    bet_every: usize,
+    has_upcoming_games: bool,
+    // The revision of the facade when Discover left, None when it must renew anyway
+    revision: Option<u64>,
+}
+
+impl DiscoverModel {
+    /// Opens on Released, and searches only that.
+    pub fn open(start: DiscoverStart) -> (DiscoverModel, Effects) {
+        let mut model = DiscoverModel {
+            side: Side::Released,
+            released: ResultsModel::open(start.options, start.saved_options),
+            upcoming: ResultsModel::open(start.upcoming, start.saved_upcoming),
+            upcoming_opened: false,
+            families: start.families,
+            votes_last_day: start.votes_last_day,
+            bet_every: start.bet_every,
+            has_upcoming_games: start.has_upcoming_games,
+            revision: None,
+        };
+        let effects = model.released.find();
+
+        (model, effects)
+    }
+
+    pub fn update(&mut self, input: Input) -> Effects {
+        match input {
+            Input::Side(side) => self.choose_side(side),
+            Input::Change(ListOptions::Released(options)) => self.released.change(options),
+            Input::Change(ListOptions::Upcoming(options)) => self.upcoming.change(options),
+            Input::Search(ListOptions::Released(options)) => self.released.search(options),
+            Input::Search(ListOptions::Upcoming(options)) => self.upcoming.search(options),
+            Input::Reset => match self.side {
+                Side::Released => self.released.reset(),
+                Side::Upcoming => self.upcoming.reset(),
+            },
+            Input::Undo => match self.side {
+                Side::Released => self.released.undo(),
+                Side::Upcoming => self.upcoming.undo(),
+            },
+            Input::Previous => {
+                match self.side {
+                    Side::Released => self.released.previous(),
+                    Side::Upcoming => self.upcoming.previous(),
+                }
+                Effects::none()
+            }
+            Input::Answer(Answer::Released(answer)) => self.released.answer(answer),
+            Input::Answer(Answer::Upcoming(answer)) => self.upcoming.answer(answer),
+            Input::Answer(Answer::OptionsSaved(result)) => options_saved(result),
+            Input::Left { revision } => {
+                self.revision = Some(revision);
+                Effects::none()
+            }
+            Input::Returned(now) => self.returned(*now),
+            Input::Replaced {
+                old,
+                revision,
+                has_upcoming_games,
+            } => {
+                // The revisions of two facades do not compare with each other.
+                let unchanged = self.revision.is_some() && self.revision == old;
+                self.revision = unchanged.then_some(revision);
+                self.has_upcoming_games = has_upcoming_games;
+                Effects::none()
+            }
+        }
+    }
+
+    pub fn side(&self) -> Side {
+        self.side
+    }
+
+    pub fn released(&self) -> &ResultsModel<Released> {
+        &self.released
+    }
+
+    pub fn upcoming(&self) -> &ResultsModel<Upcoming> {
+        &self.upcoming
+    }
+
+    pub fn families(&self) -> &[String] {
+        &self.families
+    }
+
+    pub fn votes_last_day(&self) -> usize {
+        self.votes_last_day
+    }
+
+    pub fn bet_every(&self) -> usize {
+        self.bet_every
+    }
+
+    /// The game shown, from the side shown.
+    pub fn current(&self) -> Option<Shown<'_>> {
+        match self.side {
+            Side::Released => self.released.current().map(Shown::Released),
+            Side::Upcoming => self.upcoming.current().map(Shown::Upcoming),
+        }
+    }
+
+    /// The `ahead_ids` of the side shown, None without a list.
+    pub fn ahead_ids(
+        &self,
+        ahead: usize,
+        behind: usize,
+    ) -> Option<(Vec<AppId>, Vec<AppId>, Vec<AppId>)> {
+        match self.side {
+            Side::Released => self
+                .released
+                .queue()
+                .map(|queue| ahead_ids(queue, ahead, behind)),
+            Side::Upcoming => self
+                .upcoming
+                .queue()
+                .map(|queue| ahead_ids(queue, ahead, behind)),
+        }
+    }
+
+    pub fn empty(&self) -> Empty<'_> {
+        match self.side {
+            Side::Released => Empty::Released {
+                because: self.released.empty_because(),
+                can_undo: self.released.can_undo(),
+            },
+            Side::Upcoming if !self.has_upcoming_games => Empty::NoUpcomingGames,
+            Side::Upcoming => Empty::NoUpcomingMatch {
+                can_undo: self.upcoming.can_undo(),
+            },
+        }
+    }
+
+    // Released keeps its games and the one shown.
+    fn choose_side(&mut self, side: Side) -> Effects {
+        self.side = side;
+        let first = side == Side::Upcoming && !self.upcoming_opened;
+        let find = if first {
+            self.upcoming_opened = true;
+            self.upcoming.find()
+        } else {
+            Effects::none()
+        };
+
+        Effects::event(Event::ClosePanel).and(find)
+    }
+
+    // The games start again from the first, and the game shown stays until they are ready.
+    fn returned(&mut self, now: DiscoverStart) -> Effects {
+        self.has_upcoming_games = now.has_upcoming_games;
+        if self.revision == Some(now.revision) {
+            return Effects::none();
+        }
+        self.revision = Some(now.revision);
+        self.released
+            .keep_family(&now.families, now.saved_options.family);
+        self.upcoming
+            .keep_family(&now.families, now.saved_upcoming.family);
+        self.families = now.families;
+        self.votes_last_day = now.votes_last_day;
+        let upcoming = if self.upcoming_opened {
+            self.upcoming.find()
+        } else {
+            Effects::none()
+        };
+
+        self.released.find().and(upcoming)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gamepalate_core::{
@@ -554,6 +875,7 @@ mod tests {
         region::Region,
         search::{SearchError, SortBy},
         timestamp::Timestamp,
+        upcoming::UpcomingSort,
     };
 
     use super::*;
@@ -815,6 +1137,295 @@ mod tests {
             [Event::OptionsNotSaved(_)]
         ));
         assert!(options_saved(Ok(())).events.is_empty());
+    }
+
+    #[test]
+    fn discover_opens_on_released_and_searches_only_that() {
+        let (model, effects) = DiscoverModel::open(start());
+
+        assert_eq!(model.side(), Side::Released);
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::Recommend { .. }]
+        ));
+    }
+
+    #[test]
+    fn upcoming_is_searched_the_first_time_it_is_shown() {
+        let (mut model, _) = DiscoverModel::open(start());
+
+        let effects = model.update(Input::Side(Side::Upcoming));
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::Upcoming { .. }]
+        ));
+        assert!(matches!(effects.events.as_slice(), [Event::ClosePanel]));
+        model.update(Input::Side(Side::Released));
+        let effects = model.update(Input::Side(Side::Upcoming));
+
+        assert!(effects.requests.is_empty());
+    }
+
+    #[test]
+    fn upcoming_and_back_finds_released_on_the_game_it_left() {
+        let mut model = discover();
+        model.released.advance();
+
+        let effects = model.update(Input::Side(Side::Upcoming));
+        assert!(model.current().is_none());
+        answer_upcoming(&mut model, &effects, upcoming_page(7..=8));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(7)));
+
+        model.update(Input::Side(Side::Released));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
+        model.update(Input::Side(Side::Upcoming));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(7)));
+    }
+
+    #[test]
+    fn the_inputs_go_to_the_side_shown() {
+        let mut model = on_upcoming(upcoming_page(7..=9));
+        model.upcoming.advance();
+        assert_eq!(
+            model.ahead_ids(1, 1),
+            Some((
+                vec![AppId(8), AppId(9)],
+                vec![AppId(7), AppId(8), AppId(9)],
+                vec![]
+            ))
+        );
+
+        model.update(Input::Previous);
+
+        assert_eq!(model.current().map(Shown::id), Some(AppId(7)));
+        assert_eq!(model.released.current().map(|game| game.id), Some(AppId(1)));
+    }
+
+    #[test]
+    fn reset_of_upcoming_keeps_the_sort() {
+        let mut model = on_upcoming(upcoming_page(7..=9));
+        let options = UpcomingOptions {
+            sort: UpcomingSort::ReleaseDate,
+            signals_only: true,
+            ..UpcomingOptions::default()
+        };
+        model.update(Input::Change(ListOptions::Upcoming(options)));
+
+        let effects = model.update(Input::Reset);
+
+        let defaults = UpcomingOptions {
+            sort: UpcomingSort::ReleaseDate,
+            ..UpcomingOptions::default()
+        };
+        assert_eq!(model.upcoming().options(), &defaults);
+        assert!(matches!(
+            effects.events.as_slice(),
+            [Event::ShowOptions(ListOptions::Upcoming(options))] if *options == defaults
+        ));
+    }
+
+    #[test]
+    fn new_upcoming_options_are_saved_once_their_search_goes_well() {
+        let mut model = on_upcoming(upcoming_page(7..=9));
+        let options = UpcomingOptions {
+            sort: UpcomingSort::ReleaseDate,
+            ..UpcomingOptions::default()
+        };
+
+        let effects = model.update(Input::Change(ListOptions::Upcoming(options.clone())));
+        let effects = answer_upcoming(&mut model, &effects, upcoming_page(1..=3));
+
+        assert_eq!(
+            effects.requests,
+            [Request::SaveOptions(ListOptions::Upcoming(options))]
+        );
+    }
+
+    #[test]
+    fn an_empty_upcoming_list_says_whether_the_catalog_has_games_to_come() {
+        let mut model = on_upcoming(UpcomingList {
+            games: Vec::new(),
+            ..upcoming_page(1..=1)
+        });
+        assert!(matches!(
+            model.empty(),
+            Empty::NoUpcomingMatch { can_undo: false }
+        ));
+
+        model.update(Input::Replaced {
+            old: None,
+            revision: 0,
+            has_upcoming_games: false,
+        });
+
+        assert!(matches!(model.empty(), Empty::NoUpcomingGames));
+    }
+
+    #[test]
+    fn returning_to_the_same_revision_asks_for_nothing() {
+        let mut model = discover();
+        model.update(Input::Left { revision: 3 });
+
+        let effects = model.update(returned(3, &[]));
+
+        assert!(effects.requests.is_empty());
+    }
+
+    #[test]
+    fn returning_to_a_new_revision_searches_released_and_upcoming_once_opened() {
+        let mut model = discover();
+        model.update(Input::Left { revision: 3 });
+
+        let effects = model.update(returned(4, &[]));
+
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::Recommend { .. }]
+        ));
+        assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
+        assert_eq!(model.votes_last_day(), 9);
+
+        model.update(Input::Side(Side::Upcoming));
+        model.update(Input::Left { revision: 4 });
+        let effects = model.update(returned(5, &[]));
+
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::Recommend { .. }, Request::Upcoming { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_family_that_is_gone_gives_way_to_the_saved_one() {
+        for (families, expected) in [(&["saved"][..], Some("saved")), (&[][..], None)] {
+            let saved = discover_options(SearchOptions::default());
+            let (mut model, _) = DiscoverModel::open(DiscoverStart {
+                options: family_options(&saved, "gone"),
+                upcoming: upcoming_family_options(&UpcomingOptions::default(), "gone"),
+                ..start()
+            });
+            model.update(Input::Left { revision: 1 });
+            let Input::Returned(mut now) = returned(2, families) else {
+                unreachable!();
+            };
+            now.saved_options = family_options(&saved, "saved");
+            now.saved_upcoming = upcoming_family_options(&UpcomingOptions::default(), "saved");
+
+            model.update(Input::Returned(now));
+
+            assert_eq!(model.released().options().family.as_deref(), expected);
+            assert_eq!(model.upcoming().options().family.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn a_new_facade_keeps_nothing_changed_only_from_the_revision_it_replaced() {
+        for (old, renews) in [(Some(3), false), (Some(4), true), (None, true)] {
+            let mut model = discover();
+            model.update(Input::Left { revision: 3 });
+
+            model.update(Input::Replaced {
+                old,
+                revision: 0,
+                has_upcoming_games: true,
+            });
+            let effects = model.update(returned(0, &[]));
+
+            assert_eq!(!effects.requests.is_empty(), renews, "{old:?}");
+        }
+        let mut model = discover();
+        model.update(Input::Left { revision: 3 });
+        for old in [Some(2), Some(7)] {
+            model.update(Input::Replaced {
+                old,
+                revision: 7,
+                has_upcoming_games: true,
+            });
+        }
+        assert!(!model.update(returned(7, &[])).requests.is_empty());
+    }
+
+    #[test]
+    fn upcoming_takes_only_would_try_and_not_for_me() {
+        let actions = [
+            (Action::Vote(VoteKind::WouldTry), true),
+            (Action::Vote(VoteKind::NotForMe), true),
+            (Action::Vote(VoteKind::Later), false),
+            (Action::Later, false),
+            (Action::Played, false),
+            (Action::Save, false),
+        ];
+        for (action, upcoming) in actions {
+            assert_eq!(acts_on(Side::Upcoming, action), upcoming, "{action:?}");
+            assert!(acts_on(Side::Released, action));
+        }
+    }
+
+    fn start() -> DiscoverStart {
+        let options = discover_options(SearchOptions::default());
+        DiscoverStart {
+            options: options.clone(),
+            upcoming: UpcomingOptions::default(),
+            saved_options: options,
+            saved_upcoming: UpcomingOptions::default(),
+            families: Vec::new(),
+            votes_last_day: 0,
+            bet_every: 10,
+            has_upcoming_games: true,
+            revision: 0,
+        }
+    }
+
+    fn returned(revision: u64, families: &[&str]) -> Input {
+        Input::Returned(Box::new(DiscoverStart {
+            families: families.iter().map(ToString::to_string).collect(),
+            votes_last_day: 9,
+            revision,
+            ..start()
+        }))
+    }
+
+    fn discover() -> DiscoverModel {
+        let (mut model, effects) = DiscoverModel::open(start());
+        model.update(Input::Answer(Answer::Released(first(
+            searched(&effects),
+            page(1..=3),
+        ))));
+        model
+    }
+
+    fn on_upcoming(page: UpcomingList) -> DiscoverModel {
+        let mut model = discover();
+        let effects = model.update(Input::Side(Side::Upcoming));
+        answer_upcoming(&mut model, &effects, page);
+        model
+    }
+
+    fn answer_upcoming(
+        model: &mut DiscoverModel,
+        effects: &Effects,
+        page: UpcomingList,
+    ) -> Effects {
+        let search = effects
+            .requests
+            .iter()
+            .find_map(|request| match request {
+                Request::Upcoming { search, .. } => Some(*search),
+                _ => None,
+            })
+            .expect("a search");
+        model.update(Input::Answer(Answer::Upcoming(ListAnswer::First {
+            search,
+            result: Ok(page),
+        })))
+    }
+
+    fn upcoming_page(ids: std::ops::RangeInclusive<u32>) -> UpcomingList {
+        UpcomingList {
+            shown: ids.clone().map(AppId).collect(),
+            games: ids.map(coming).collect(),
+            family: None,
+        }
     }
 
     fn opened() -> ResultsModel<Released> {

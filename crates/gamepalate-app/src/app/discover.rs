@@ -55,8 +55,24 @@ impl Gamepalate {
                 search,
                 result: self.recommend_after(&options, &continuation),
             }),
+            Request::Upcoming { search, options } => Answer::Upcoming(ListAnswer::First {
+                search,
+                result: self.upcoming(&options),
+            }),
+            Request::UpcomingAfter {
+                search,
+                options,
+                shown,
+            } => Answer::Upcoming(ListAnswer::Next {
+                search,
+                result: self.upcoming_after(&options, &shown),
+            }),
             Request::SaveOptions(ListOptions::Released(search)) => Answer::OptionsSaved(
                 self.change_gui_settings(|settings| settings.search = search)
+                    .map_err(Arc::new),
+            ),
+            Request::SaveOptions(ListOptions::Upcoming(upcoming)) => Answer::OptionsSaved(
+                self.change_gui_settings(|settings| settings.upcoming = upcoming)
                     .map_err(Arc::new),
             ),
         }
