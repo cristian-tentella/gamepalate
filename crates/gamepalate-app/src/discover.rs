@@ -1289,6 +1289,37 @@ mod tests {
     }
 
     #[test]
+    fn a_discover_put_aside_and_a_new_one_never_share_a_search() {
+        let mut put_aside = opened();
+        let mut new = opened();
+        let aside = searched(&put_aside.find());
+        let search = searched(&new.find());
+
+        new.answer(first(aside, page(1..=3)));
+
+        assert_ne!(aside, search);
+        assert!(matches!(new.state(), ListState::Loading));
+    }
+
+    #[test]
+    fn released_says_which_filter_left_it_empty() {
+        let blame = Blame {
+            filter: "max_price",
+            discarded: 12,
+        };
+        let empty = Recommendation {
+            empty_because: Some(blame),
+            games: Vec::new(),
+            ..page(1..=1)
+        };
+
+        let model = shown_with(empty);
+
+        assert_eq!(model.current().map(|game| game.id), None);
+        assert_eq!(model.empty_because().map(|blame| blame.discarded), Some(12));
+    }
+
+    #[test]
     fn the_same_options_ask_for_nothing() {
         let mut model = shown();
 
@@ -1872,6 +1903,20 @@ mod tests {
         let effects = model.update(created());
         assert!(effects.requests.is_empty());
         assert!(matches!(effects.events.as_slice(), [Event::ListCreated]));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_made_saves_nothing() {
+        let mut model = discover();
+
+        let effects = model.update(Input::Answer(Answer::ListCreated {
+            id: AppId(1),
+            result: Err(Arc::new(ListError::Taken)),
+        }));
+
+        assert!(effects.requests.is_empty());
+        assert!(matches!(effects.events.as_slice(), [Event::ListRefused(_)]));
+        assert_eq!(model.saved_lists(AppId(1)), None);
     }
 
     #[test]
