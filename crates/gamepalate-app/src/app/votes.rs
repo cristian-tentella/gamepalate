@@ -38,6 +38,13 @@ pub struct VotedGame {
     pub upcoming: bool,
 }
 
+impl VotedGame {
+    /// A game you have cannot be saved, and S leaves it alone.
+    pub fn may_save(&self) -> bool {
+        !self.owned
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("could not save the vote in {}", path.display())]
 pub struct VoteError {
@@ -167,7 +174,7 @@ fn lists_of_saved(votes: &Votes, id: AppId, now: Timestamp) -> Option<BTreeSet<L
         .map(|vote| vote.lists.clone())
 }
 
-fn voted_games(
+pub(super) fn voted_games(
     votes: &Votes,
     catalog: &Catalog,
     off_catalog: &OffCatalogGames,
@@ -205,7 +212,7 @@ fn voted_games(
 
 /// The voted games the chosen filters leave in. Without filters, all of them; with one, only
 /// the games of the Catalog, since the others have no price, reviews or tags to judge.
-fn votes_passing(
+pub(super) fn votes_passing(
     inputs: &SearchInputs,
     options: &FilterOptions,
     now: Timestamp,
@@ -824,6 +831,25 @@ mod tests {
         )
         .unwrap();
         assert!(votes[&AppId(620)].lists.is_empty());
+    }
+
+    #[test]
+    fn a_game_you_have_cannot_get_a_save() {
+        let mut game = VotedGame {
+            id: AppId(1),
+            name: "Hades".to_string(),
+            vote: Vote::new(VoteKind::WouldTry, "2026-10-01"),
+            price: None,
+            reviews: None,
+            store_url: String::new(),
+            owned: false,
+            release_date: None,
+            release_precision: ReleasePrecision::Day,
+            upcoming: false,
+        };
+        assert!(game.may_save());
+        game.owned = true;
+        assert!(!game.may_save());
     }
 
     #[test]
