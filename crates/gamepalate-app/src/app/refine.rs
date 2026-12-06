@@ -15,9 +15,14 @@ use gamepalate_core::{
     timestamp::Timestamp,
     votes::{Vote, Votes},
 };
+use gamepalate_store::gui::{BuyOrder, PlayOrder, RefineSettings};
 use jiff::tz::TimeZone;
 
-use super::{Gamepalate, RecommendError, votes::games_passing};
+use super::{
+    Gamepalate, RecommendError,
+    game_order::{GameOrder, OrderKey, sort_games},
+    votes::games_passing,
+};
 use crate::log::failed;
 
 /// A game of Refine, as its list shows it.
@@ -37,6 +42,117 @@ pub struct RefineGame {
     pub upcoming: bool,
     /// Voted before it came out, and out for less than `OUT_NOW_DAYS`.
     pub out_now: bool,
+}
+
+/// The list of a mode of Refine, with what the window needs to draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefineList {
+    /// The games that pass the filters, in order.
+    pub games: Vec<RefineGame>,
+    /// How many games the filters leave in: `games.len()`.
+    pub passing: usize,
+    /// How many games the mode has, whatever the filters.
+    pub total: usize,
+    /// No Best match has been computed for the mode yet, ever: the games without a score are
+    /// all there is to order by.
+    pub matches_waiting: bool,
+}
+
+/// Both modes of Refine. A filter that cannot be applied is the error of its mode alone.
+#[derive(Debug)]
+pub struct RefineLists {
+    pub play: Result<RefineList, RecommendError>,
+    pub buy: Result<RefineList, RecommendError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModeOrder {
+    BestMatch,
+    Positive,
+    Shared(GameOrder),
+}
+
+impl From<PlayOrder> for ModeOrder {
+    fn from(order: PlayOrder) -> ModeOrder {
+        match order {
+            PlayOrder::BestMatch => ModeOrder::BestMatch,
+            PlayOrder::Positive => ModeOrder::Positive,
+        }
+    }
+}
+
+impl From<BuyOrder> for ModeOrder {
+    fn from(order: BuyOrder) -> ModeOrder {
+        match order {
+            BuyOrder::BestMatch => ModeOrder::BestMatch,
+            BuyOrder::Price => ModeOrder::Shared(GameOrder::Price),
+            BuyOrder::Discount => ModeOrder::Shared(GameOrder::Discount),
+            BuyOrder::Newest => ModeOrder::Shared(GameOrder::Newest),
+        }
+    }
+}
+
+/// The share of positive reviews; a game without reviews goes last.
+fn positive(reviews: Option<&Reviews>) -> f64 {
+    reviews
+        .filter(|reviews| reviews.total > 0)
+        .map_or(-1.0, |reviews| {
+            f64::from(reviews.positive) / f64::from(reviews.total)
+        })
+}
+
+fn total(reviews: Option<&Reviews>) -> u32 {
+    reviews.map_or(0, |reviews| reviews.total)
+}
+
+/// The list of a mode: `games` are all of its games, `passing` the ones that pass its filters
+/// (`None` when none is chosen) and `matches` its Best match, if there has ever been one.
+fn refine_list(
+    games: &[RefineGame],
+    passing: Option<&BTreeSet<AppId>>,
+    order: ModeOrder,
+    matches: Option<&HashMap<AppId, f64>>,
+) -> RefineList {
+    let mut rows: Vec<&RefineGame> = games
+        .iter()
+        .filter(|game| passing.is_none_or(|passing| passing.contains(&game.id)))
+        .collect();
+    rows.sort_by_key(|game| game.id);
+    let name = |game: &RefineGame| game.name.to_lowercase();
+
+    match order {
+        ModeOrder::BestMatch => {
+            let score = |game: &RefineGame| {
+                matches
+                    .and_then(|matches| matches.get(&game.id))
+                    .copied()
+                    .unwrap_or(f64::NEG_INFINITY)
+            };
+            rows.sort_by(|a, b| {
+                score(b)
+                    .total_cmp(&score(a))
+                    .then_with(|| name(a).cmp(&name(b)))
+            });
+        }
+        ModeOrder::Positive => rows.sort_by(|a, b| {
+            positive(b.reviews.as_ref())
+                .total_cmp(&positive(a.reviews.as_ref()))
+                .then_with(|| total(b.reviews.as_ref()).cmp(&total(a.reviews.as_ref())))
+                .then_with(|| name(a).cmp(&name(b)))
+        }),
+        ModeOrder::Shared(order) => sort_games(&mut rows, order, |game| OrderKey {
+            price: game.price,
+            added: game.added.as_deref(),
+            name: &game.name,
+        }),
+    }
+
+    RefineList {
+        passing: rows.len(),
+        total: games.len(),
+        matches_waiting: matches.is_none(),
+        games: rows.into_iter().cloned().collect(),
+    }
 }
 
 fn candidates(inputs: &SearchInputs, mode: RefineMode, wishlist: bool) -> BTreeSet<AppId> {
@@ -154,6 +270,55 @@ impl Gamepalate {
         .inspect_err(failed("could not filter the games of Refine"))
     }
 
+    /// The lists of both modes of Refine for `settings`, in their orders. The Best match is the
+    /// last one computed, of whatever revision: a vote does not send the list back to waiting nor
+    /// reorder it, and a mode that has never had one says so in `matches_waiting`.
+    pub fn refine_lists(&self, settings: &RefineSettings) -> RefineLists {
+        let list = |mode: RefineMode,
+                    wishlist: bool,
+                    filters: &FilterOptions,
+                    order: ModeOrder|
+         -> Result<RefineList, RecommendError> {
+            let games = self.refine_games(mode, wishlist);
+            let passing = if *filters == FilterOptions::default() {
+                None
+            } else {
+                let ids: Vec<AppId> = games.iter().map(|game| game.id).collect();
+                Some(self.refine_passing(&ids, filters)?)
+            };
+            let matches = self.last_matches(mode);
+            Ok(refine_list(
+                &games,
+                passing.as_ref(),
+                order,
+                matches.as_ref(),
+            ))
+        };
+        RefineLists {
+            play: list(
+                RefineMode::Play,
+                true,
+                &settings.play.filters,
+                settings.play.order.into(),
+            ),
+            buy: list(
+                RefineMode::Buy,
+                settings.buy.wishlist,
+                &settings.buy.filters,
+                settings.buy.order.into(),
+            ),
+        }
+    }
+
+    /// The last Best match computed for a mode, of any revision, without computing one.
+    fn last_matches(&self, mode: RefineMode) -> Option<HashMap<AppId, f64>> {
+        let cache = match mode {
+            RefineMode::Play => &self.play_matches,
+            RefineMode::Buy => &self.buy_matches,
+        };
+        last_of(cache)
+    }
+
     /// The Best match of every game of a mode, the wishlist included. Kept until the revision
     /// changes, one for each mode.
     pub fn refine_matches(&self, mode: RefineMode) -> HashMap<AppId, f64> {
@@ -173,6 +338,15 @@ impl Gamepalate {
             })
         })
     }
+}
+
+/// What `cache` holds, of whatever revision, without computing anything.
+fn last_of(cache: &Mutex<Option<(u64, HashMap<AppId, f64>)>>) -> Option<HashMap<AppId, f64>> {
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|(_, matches)| matches.clone())
 }
 
 /// The Best match of a mode, kept until the revision changes: reopening Refine does not compute
@@ -196,8 +370,12 @@ fn kept(
 #[cfg(test)]
 mod tests {
     use gamepalate_core::{
-        catalog::Freshness, currency::Currency, game::Game, off_catalog::OffCatalogGame,
-        region::Region, votes::VoteKind,
+        catalog::Freshness,
+        currency::Currency,
+        game::{Discount, Game},
+        off_catalog::OffCatalogGame,
+        region::Region,
+        votes::VoteKind,
     };
 
     use super::*;
@@ -234,6 +412,182 @@ mod tests {
 
     fn matches(score: f64) -> HashMap<AppId, f64> {
         HashMap::from([(AppId(620), score)])
+    }
+
+    fn game(id: u32, name: &str) -> RefineGame {
+        RefineGame {
+            id: AppId(id),
+            name: name.to_string(),
+            price: None,
+            reviews: None,
+            store_url: String::new(),
+            vote: None,
+            wished: false,
+            added: None,
+            release_date: None,
+            upcoming: false,
+            out_now: false,
+        }
+    }
+
+    fn reviewed(id: u32, name: &str, total: u32, positive: u32) -> RefineGame {
+        RefineGame {
+            reviews: Some(Reviews { total, positive }),
+            ..game(id, name)
+        }
+    }
+
+    fn priced(id: u32, name: &str, cents: u32, discount: Option<u8>) -> RefineGame {
+        RefineGame {
+            price: Some(Price {
+                original_cents: cents,
+                discount: discount.map(|percent| Discount {
+                    percent,
+                    final_cents: cents * u32::from(100 - percent) / 100,
+                    end: None,
+                }),
+            }),
+            ..game(id, name)
+        }
+    }
+
+    fn ids(list: &RefineList) -> Vec<u32> {
+        list.games.iter().map(|game| game.id.0).collect()
+    }
+
+    fn ordered(games: &[RefineGame], order: ModeOrder) -> Vec<u32> {
+        ids(&refine_list(games, None, order, None))
+    }
+
+    #[test]
+    fn best_match_puts_the_games_without_a_score_last() {
+        let games = [game(1, "Alpha"), game(2, "Beta"), game(3, "Gamma")];
+        let matches = HashMap::from([(AppId(1), 0.2), (AppId(3), 0.9)]);
+
+        let list = refine_list(&games, None, ModeOrder::BestMatch, Some(&matches));
+
+        assert_eq!(ids(&list), [3, 1, 2]);
+        assert!(!list.matches_waiting);
+    }
+
+    #[test]
+    fn positive_reviews_go_by_share_then_by_count() {
+        let games = [
+            reviewed(1, "Small", 10, 9),
+            reviewed(2, "Big", 1000, 900),
+            reviewed(3, "Best", 100, 99),
+            game(4, "None"),
+        ];
+
+        assert_eq!(ordered(&games, ModeOrder::Positive), [3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn price_and_discount_use_the_shared_order() {
+        let games = [
+            priced(1, "Dear", 3000, Some(50)),
+            priced(2, "Cheap", 500, None),
+            priced(3, "Off", 2000, Some(75)),
+            game(4, "Unpriced"),
+        ];
+
+        assert_eq!(
+            ordered(&games, ModeOrder::Shared(GameOrder::Price)),
+            [2, 3, 1, 4]
+        );
+        assert_eq!(
+            ordered(&games, ModeOrder::Shared(GameOrder::Discount)),
+            [3, 1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn newest_puts_the_last_added_first_and_the_undated_last() {
+        let dated = |id, name, day: &str| RefineGame {
+            added: Some(day.to_string()),
+            ..game(id, name)
+        };
+        let games = [
+            dated(1, "Old", "2026-01-02"),
+            game(2, "Undated"),
+            dated(3, "New", "2026-11-20"),
+        ];
+
+        assert_eq!(
+            ordered(&games, ModeOrder::Shared(GameOrder::Newest)),
+            [3, 1, 2]
+        );
+    }
+
+    #[test]
+    fn games_that_tie_stay_in_the_order_of_their_id() {
+        let games = [game(3, "Same"), game(1, "Same"), game(2, "Same")];
+
+        assert_eq!(ordered(&games, ModeOrder::BestMatch), [1, 2, 3]);
+        assert_eq!(
+            ordered(&games, ModeOrder::Shared(GameOrder::Price)),
+            [1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn only_the_games_that_pass_the_filters_are_listed_and_counted() {
+        let games = [game(1, "Alpha"), game(2, "Beta"), game(3, "Gamma")];
+        let passing = BTreeSet::from([AppId(1), AppId(3)]);
+
+        let list = refine_list(
+            &games,
+            Some(&passing),
+            ModeOrder::Shared(GameOrder::Newest),
+            None,
+        );
+
+        assert_eq!(ids(&list), [1, 3]);
+        assert_eq!((list.passing, list.total), (2, 3));
+        assert_eq!(
+            refine_list(&games, None, ModeOrder::Positive, None).passing,
+            3
+        );
+    }
+
+    #[test]
+    fn without_any_best_match_the_list_waits_for_one() {
+        let games = [game(1, "Alpha")];
+
+        assert!(refine_list(&games, None, ModeOrder::BestMatch, None).matches_waiting);
+        assert!(
+            !refine_list(&games, None, ModeOrder::BestMatch, Some(&HashMap::new())).matches_waiting
+        );
+    }
+
+    #[test]
+    fn each_order_of_gui_toml_maps_to_its_order() {
+        assert_eq!(ModeOrder::from(PlayOrder::Positive), ModeOrder::Positive);
+        assert_eq!(ModeOrder::from(BuyOrder::BestMatch), ModeOrder::BestMatch);
+        assert_eq!(
+            ModeOrder::from(BuyOrder::Price),
+            ModeOrder::Shared(GameOrder::Price)
+        );
+        assert_eq!(
+            ModeOrder::from(BuyOrder::Discount),
+            ModeOrder::Shared(GameOrder::Discount)
+        );
+        assert_eq!(
+            ModeOrder::from(BuyOrder::Newest),
+            ModeOrder::Shared(GameOrder::Newest)
+        );
+    }
+
+    #[test]
+    fn the_last_best_match_is_read_whatever_its_revision() {
+        let play = Mutex::new(None);
+        assert_eq!(last_of(&play), None);
+
+        kept(&play, 0, || matches(1.0));
+
+        assert_eq!(last_of(&play), Some(matches(1.0)));
+        kept(&play, 5, || matches(2.0));
+        assert_eq!(last_of(&play), Some(matches(2.0)));
     }
 
     #[test]
