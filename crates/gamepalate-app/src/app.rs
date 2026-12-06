@@ -3,11 +3,13 @@ mod browse;
 mod config;
 mod discover;
 mod families;
+mod game_order;
 mod library;
 mod lists;
 mod media;
 mod refine;
 mod votes;
+mod votes_list;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -56,8 +58,9 @@ use crate::{
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
-pub use refine::RefineGame;
+pub use refine::{RefineGame, RefineList, RefineLists};
 pub use votes::{SaveChange, SaveError, VoteError, VotedGame};
+pub use votes_list::{BetsSummary, SectionOf, VotesCounts, VotesEmpty, VotesList, VotesSection};
 
 pub(crate) const GUI_FILE: &str = "gui.toml";
 const FAMILIES_FILE: &str = "families.toml";

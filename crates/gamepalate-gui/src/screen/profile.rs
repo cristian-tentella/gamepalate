@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gamepalate_app::{
     AppId, FamiliesChanged, FamiliesRemade, FamiliesUndo, FamilyChange, FamilyGame, Gamepalate,
-    ProfileView, RemakeChanges, RemakePreview, VotesView,
+    ProfileView, RemakeChanges, RemakePreview, VotesShow, VotesView,
 };
 use iced::{
     Center, Element, Fill, Subscription, Task,
@@ -17,7 +17,6 @@ use iced::{
 use super::{
     Toasts, library, sentence,
     showcase::{self, Showcase},
-    votes::Filter,
 };
 use crate::{font, style};
 use families::{
@@ -86,7 +85,7 @@ struct Editing {
 pub enum Message {
     ToggleAllTags,
     DiscoverFamily(String),
-    OpenVotes(Filter),
+    OpenVotes(VotesShow),
     OpenInLibrary(AppId),
     OpenLibrary(library::Filter, library::Sort),
     ToggleCorrection(Correction),

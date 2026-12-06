@@ -1,13 +1,9 @@
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use gamepalate_app::{
     AppId, Currency, FilterOptions, Gamepalate, ListId, Lists, SaveChange, SearchOptions,
-    TrailerPlace, Vote, VoteKind, VotedGame, VotesOrder, VotesSettings, VotesShow,
+    SectionOf, TrailerPlace, Vote, VoteKind, VotedGame, VotesCounts, VotesEmpty, VotesList,
+    VotesOrder, VotesSection, VotesSettings, VotesShow,
 };
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
@@ -34,16 +30,20 @@ use super::{
 use crate::{font, format, style};
 
 // Two rows of two equal segments: four in one row would not fit the 340 px of the list.
-const FILTERS: [Filter; 4] = [
-    Filter::Saved,
-    Filter::WouldTry,
-    Filter::NotForMe,
-    Filter::All,
+const SEGMENTS: [VotesShow; 4] = [
+    VotesShow::Saved,
+    VotesShow::WouldTry,
+    VotesShow::NotForMe,
+    VotesShow::All,
 ];
 const SEGMENT_HEIGHT: f32 = 26.0;
 // Two rows, the seam between them and the padding inside the border.
 const SEGMENTS_HEIGHT: f32 = 2.0 * SEGMENT_HEIGHT + 1.0 + 2.0;
-const ORDERS: [Order; 3] = [Order::Newest, Order::Price, Order::Discount];
+const ORDERS: [Order; 3] = [
+    Order(VotesOrder::Newest),
+    Order(VotesOrder::Price),
+    Order(VotesOrder::Discount),
+];
 const LIST: Id = Id::new("votes-list");
 const SEARCH: Id = Id::new("votes-search");
 // The summary of the filters fits the list on one line.
@@ -57,14 +57,15 @@ const NO_LIST: &str = "No list";
 
 pub struct Votes {
     gamepalate: Arc<Gamepalate>,
-    games: BTreeMap<AppId, VotedGame>,
-    filter: Filter,
+    // The list the facade made at the last request, and where each of its games is.
+    shown: VotesList,
+    position: HashMap<AppId, usize>,
+    filter: VotesShow,
     // The segment saved in gui.toml: it changes only when a segment is chosen here.
     chip: VotesShow,
-    order: Order,
+    order: VotesOrder,
     only_bets: bool,
     filters: FilterOptions,
-    passing: Option<BTreeSet<AppId>>,
     panel: Panel,
     panel_open: bool,
     tools_height: f32,
@@ -77,16 +78,6 @@ pub struct Votes {
     save_menu: SaveMenu,
     list_edit: ListEdit,
     places: Places,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Filter {
-    /// The saved Would try votes.
-    Saved,
-    WouldTry,
-    NotForMe,
-    /// Every vote, the Laters too.
-    All,
 }
 
 /// A line of the list: a game, or in Saved the title of a section and the note of an empty list.
@@ -119,16 +110,13 @@ impl game_list::Line for Line {
     }
 }
 
+/// An order of the menu: `pick_list` wants `Display`, which the order of the file cannot have.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Order {
-    Newest,
-    Price,
-    Discount,
-}
+pub struct Order(VotesOrder);
 
 #[derive(Clone, Debug)]
 pub enum Message {
-    Filter(Filter),
+    Filter(VotesShow),
     Order(Order),
     Filters(filters::Message),
     ToggleFilters,
@@ -164,16 +152,27 @@ pub enum Message {
 /// The game selected last in each segment during the session: Votes opens there again, or on
 /// the first game when that one is not in the segment any more.
 #[derive(Clone, Debug, Default)]
-pub struct Places(HashMap<Filter, AppId>);
+pub struct Places(Vec<(VotesShow, AppId)>);
 
 impl Places {
-    /// The game to select in `filter`, if it is still among `lines`.
-    fn place(&self, filter: Filter, lines: &[Line]) -> Option<AppId> {
-        self.0.get(&filter).copied().filter(|&id| {
-            lines
-                .iter()
-                .any(|&line| game_list::Line::game(line) == Some(id))
-        })
+    /// The game to select in `show`, if it is still among `lines`.
+    fn place(&self, show: VotesShow, lines: &[Line]) -> Option<AppId> {
+        self.0
+            .iter()
+            .find(|(of, _)| *of == show)
+            .map(|&(_, id)| id)
+            .filter(|&id| {
+                lines
+                    .iter()
+                    .any(|&line| game_list::Line::game(line) == Some(id))
+            })
+    }
+
+    fn set(&mut self, show: VotesShow, id: AppId) {
+        match self.0.iter_mut().find(|(of, _)| *of == show) {
+            Some(place) => place.1 = id,
+            None => self.0.push((show, id)),
+        }
     }
 }
 
@@ -185,32 +184,28 @@ impl Votes {
     /// Votes on a chip of its own, without saving it.
     pub fn filtered(
         gamepalate: &Arc<Gamepalate>,
-        filter: Filter,
+        show: VotesShow,
         places: Places,
     ) -> (Votes, Task<Message>) {
-        Votes::opened(gamepalate, Some(filter), places)
+        Votes::opened(gamepalate, Some(show), places)
     }
 
     fn opened(
         gamepalate: &Arc<Gamepalate>,
-        chosen: Option<Filter>,
+        chosen: Option<VotesShow>,
         places: Places,
     ) -> (Votes, Task<Message>) {
         let saved = gamepalate.gui_settings().votes;
         let (filter, chip) = opening_chip(&saved, chosen);
-        let (filters, passing, error) = match passing(gamepalate, &saved.filters) {
-            Ok(passing) => (saved.filters, passing, None),
-            Err(error) => (FilterOptions::default(), None, Some(error)),
-        };
         let mut votes = Votes {
             gamepalate: Arc::clone(gamepalate),
-            games: by_id(gamepalate.voted_games()),
+            shown: empty_list(),
+            position: HashMap::new(),
             filter,
             chip,
-            order: saved.order.into(),
+            order: saved.order,
             only_bets: saved.only_bets,
-            filters,
-            passing,
+            filters: saved.filters,
             panel: Panel::new(
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
@@ -230,7 +225,12 @@ impl Votes {
             list_edit: ListEdit::default(),
             places,
         };
-        let reopen = votes.reopen();
+        // Filters that cannot be applied start again from the defaults
+        let error = votes.reload().err().and_then(|error| {
+            votes.filters = FilterOptions::default();
+            votes.reload().err().or(Some(error))
+        });
+        let reopen = votes.reopen_lines();
         let toast = error.map_or_else(Task::none, |error| votes.show_toast(error));
         let task = Task::batch([reopen, votes.load(), toast]);
 
@@ -243,15 +243,16 @@ impl Votes {
         places: Places,
     ) -> (Votes, Task<Message>) {
         let (mut votes, task) = Votes::new(gamepalate, places);
-        let Some(filter) = votes.games.get(&id).map(segment_of) else {
+        let Some(show) = gamepalate.voted_segment(id) else {
             return (votes, task);
         };
-        votes.filter = filter;
-        let lines = votes.shown_rows();
+        votes.filter = show;
+        let toast = votes.reloaded();
+        let lines = lines(&votes.shown);
         let scroll = votes.list.open_on(lines, id);
         let load = votes.load();
 
-        (votes, Task::batch([task, load, scroll]))
+        (votes, Task::batch([task, toast, load, scroll]))
     }
 
     pub fn resized(&mut self) {
@@ -277,15 +278,15 @@ impl Votes {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Filter(filter) => {
+            Message::Filter(show) => {
                 self.places = self.places();
-                self.filter = filter;
-                self.chip = self.filter.into();
+                self.filter = show;
+                self.chip = show;
                 self.search.clear();
                 return Task::batch([self.reopen(), self.save_settings()]);
             }
             Message::Order(order) => {
-                self.order = order;
+                self.order = order.0;
                 return Task::batch([self.restart(), self.save_settings()]);
             }
             Message::Filters(message) => return self.change_filters(message),
@@ -298,7 +299,6 @@ impl Votes {
             Message::CloseFilters => self.panel_open = false,
             Message::ResetFilters => {
                 self.filters = FilterOptions::default();
-                self.passing = None;
                 self.only_bets = false;
                 return Task::batch([self.refresh(), self.save_settings()]);
             }
@@ -331,7 +331,7 @@ impl Votes {
             Message::Save => {
                 if let Some(id) = self
                     .current()
-                    .filter(|game| may_save(game))
+                    .filter(|game| game.may_save())
                     .map(|game| game.id)
                 {
                     self.save_menu.open(&self.gamepalate, id);
@@ -372,11 +372,11 @@ impl Votes {
             }
             Message::ListCreated(_, Err(error)) => self.save_menu.refused(error),
             Message::ListEdit(message) => {
-                let games = &self.games;
+                let sections = &self.shown.sections;
                 let (action, task) =
                     self.list_edit
                         .update(message, self.save_menu.lists(), |list| {
-                            games_in(games, list)
+                            saved_in(sections, list)
                         });
                 let task = task.map(Message::ListEdit);
                 let gamepalate = Arc::clone(&self.gamepalate);
@@ -414,12 +414,10 @@ impl Votes {
             Message::ListRenamed(Err(error)) => self.list_edit.refused(error),
             Message::ListDeleted(Ok(())) => {
                 self.save_menu.follow(&self.gamepalate);
-                self.games = by_id(self.gamepalate.voted_games());
                 return self.refresh();
             }
             Message::ListDeleted(Err(error)) => return self.show_toast(error),
             Message::VoteSaved(Ok(())) => {
-                self.games = by_id(self.gamepalate.voted_games());
                 // A game voted into another kind leaves the list of this filter at once.
                 return self.refresh();
             }
@@ -440,7 +438,6 @@ impl Votes {
             }
             Message::PlayedSaved(id, name, Ok(before)) => {
                 self.played = (!before).then_some(id);
-                self.games = by_id(self.gamepalate.voted_games());
                 let text = format::elsewhere_text(&name, true);
                 let toast = self.toasts.show(text, !before, Message::HideToast);
                 return Task::batch([toast, self.refresh()]);
@@ -461,7 +458,6 @@ impl Votes {
                 }
             }
             Message::Undone(Ok(())) => {
-                self.games = by_id(self.gamepalate.voted_games());
                 let toast = self.show_toast("Undone".to_string());
                 return Task::batch([toast, self.refresh()]);
             }
@@ -549,11 +545,11 @@ impl Votes {
     fn list(&self) -> (Element<'_, Message>, Element<'_, Message>) {
         let searching = !self.search.trim().is_empty();
         let segment = |index: usize| -> Element<'_, Message> {
-            let filter = FILTERS[index];
-            let count = format::count(count(&self.games, filter, self.shown()) as u32);
+            let show = SEGMENTS[index];
+            let count = format::count(self.shown.counts.of(show) as u32);
             button(
                 container(
-                    text(format!("{} {count}", filter_label(filter)))
+                    text(format!("{} {count}", filter_label(show)))
                         .size(font::NOTE_SIZE)
                         .wrapping(Wrapping::None),
                 )
@@ -563,10 +559,10 @@ impl Votes {
             .height(Fill)
             .padding([0, 4])
             .style(style::segment(
-                !searching && filter == self.filter,
+                !searching && show == self.filter,
                 segment_place(index),
             ))
-            .on_press(Message::Filter(filter))
+            .on_press(Message::Filter(show))
             .into()
         };
         let segments = |first: usize| {
@@ -597,7 +593,7 @@ impl Votes {
             .width(Fill);
         let arrow = if self.panel_open { '▴' } else { '▾' };
         let tools = row![
-            pick_list(ORDERS, Some(self.order), Message::Order)
+            pick_list(ORDERS, Some(Order(self.order)), Message::Order)
                 .text_size(font::NOTE_SIZE)
                 .padding([4, 8])
                 .style(style::dropdown)
@@ -630,31 +626,24 @@ impl Votes {
             };
             container(line).width(Fill).clip(true)
         });
-        let summary = (!searching && self.only_bets)
-            .then(|| bets_summary(&self.games))
-            .flatten()
-            .map(|(would_try, bets, others)| {
-                text(format::bets_summary(would_try, bets, others))
-                    .size(font::NOTE_SIZE)
-                    .style(style::muted)
-            });
+        let summary = self.shown.bets.map(|bets| {
+            text(format::bets_summary(bets.would_try, bets.bets, bets.others))
+                .size(font::NOTE_SIZE)
+                .style(style::muted)
+        });
 
         let has_games = self.list.has_games();
         // Without games Saved can still have the sections of its empty lists, under the note.
         let note = (!has_games).then(|| {
-            let note = empty_text(
-                self.games.is_empty(),
-                self.filter,
-                self.is_filtered(),
-                &self.search,
-            );
+            let empty = self.shown.empty;
+            let note = empty.map_or_else(String::new, |empty| empty_text(empty, &self.search));
             let reset = (!searching && self.is_filtered()).then(|| {
                 button(text("Reset filters").size(font::NOTE_SIZE))
                     .padding(0)
                     .style(style::link)
                     .on_press(Message::ResetFilters)
             });
-            let hint = (note == NO_SAVED)
+            let hint = (empty == Some(VotesEmpty::NoSaved))
                 .then(|| text(SAVED_HINT).size(font::NOTE_SIZE).style(style::muted));
             container(
                 column![text(note).size(font::NOTE_SIZE).style(style::muted)]
@@ -695,7 +684,7 @@ impl Votes {
                 .clip(true)
         };
         match line {
-            Line::Game(id, _) => self.games.get(&id).map(|game| self.list_row(index, game)),
+            Line::Game(id, _) => self.game(id).map(|game| self.list_row(index, game)),
             Line::Title(section) => {
                 let name = match section {
                     Section::List(list) => self.lists().get(&list)?.as_str(),
@@ -722,7 +711,7 @@ impl Votes {
                             .into(),
                         list,
                         name,
-                        games_in(&self.games, list),
+                        saved_in(&self.shown.sections, list),
                         Message::ListEdit,
                     ),
                     Section::NoList | Section::Whole => title.into(),
@@ -803,7 +792,11 @@ impl Votes {
         match self.current() {
             Some(game) => responsive(move |size| self.details(game, size, scale)).into(),
             None => {
-                let note = if self.games.is_empty() { NO_VOTES } else { "" };
+                let note = if self.shown.empty == Some(VotesEmpty::NoVotes) {
+                    NO_VOTES
+                } else {
+                    ""
+                };
                 container(text(note).style(style::muted))
                     .center(Fill)
                     .into()
@@ -848,7 +841,7 @@ impl Votes {
             self.gamepalate.would_try_hours(),
             self.gamepalate.elsewhere_hours(),
         );
-        let save = game.is_some_and(may_save);
+        let save = game.is_some_and(VotedGame::may_save);
         let vote_width = game::vote_width(width, if save { game::SAVE_SPACE } else { 0.0 });
         let votes = game::vote_buttons(
             |key, pick| {
@@ -868,7 +861,7 @@ impl Votes {
                 )
             },
             true,
-            game.filter(|game| may_save(game)).map(|game| {
+            game.filter(|game| game.may_save()).map(|game| {
                 self.save_menu.save(
                     game.vote.saved,
                     &game.vote.lists,
@@ -884,7 +877,7 @@ impl Votes {
 
     /// Saves the change to Save on `id`. The game stays selected.
     fn change_saved(&mut self, id: AppId, change: SaveChange) -> Task<Message> {
-        let Some(game) = self.games.get(&id) else {
+        let Some(game) = self.game(id) else {
             return Task::none();
         };
         let text = match change {
@@ -905,22 +898,75 @@ impl Votes {
     }
 
     fn current(&self) -> Option<&VotedGame> {
-        self.list.current().and_then(|id| self.games.get(&id))
+        self.list.current().and_then(|id| self.game(id))
+    }
+
+    /// A game of the list shown.
+    fn game(&self, id: AppId) -> Option<&VotedGame> {
+        self.position
+            .get(&id)
+            .and_then(|&index| self.shown.games.get(index))
+    }
+
+    fn settings(&self) -> VotesSettings {
+        VotesSettings {
+            show: self.filter,
+            order: self.order,
+            only_bets: self.only_bets,
+            filters: self.filters.clone(),
+        }
+    }
+
+    /// Asks the facade for the list again. Filters that cannot be applied are an error, and the
+    /// list stays as it was.
+    fn reload(&mut self) -> Result<(), String> {
+        let list = self
+            .gamepalate
+            .votes_list(&self.settings(), &self.search)
+            .map_err(|error| sentence(&error.to_string()))?;
+        self.keep(list);
+
+        Ok(())
+    }
+
+    fn keep(&mut self, list: VotesList) {
+        self.position = list
+            .games
+            .iter()
+            .enumerate()
+            .map(|(index, game)| (game.id, index))
+            .collect();
+        self.shown = list;
+    }
+
+    /// `reload`, with the error in a toast.
+    fn reloaded(&mut self) -> Task<Message> {
+        match self.reload() {
+            Ok(()) => Task::none(),
+            Err(error) => self.show_toast(error),
+        }
     }
 
     fn refresh(&mut self) -> Task<Message> {
-        let lines = self.shown_rows();
-        self.list.refresh(lines)
+        let toast = self.reloaded();
+        let lines = lines(&self.shown);
+        Task::batch([toast, self.list.refresh(lines)])
     }
 
     fn restart(&mut self) -> Task<Message> {
-        let lines = self.shown_rows();
-        self.list.restart(lines)
+        let toast = self.reloaded();
+        let lines = lines(&self.shown);
+        Task::batch([toast, self.list.restart(lines)])
+    }
+
+    fn reopen(&mut self) -> Task<Message> {
+        let toast = self.reloaded();
+        Task::batch([toast, self.reopen_lines()])
     }
 
     /// The lines of the segment, with the selection where it was last in the segment.
-    fn reopen(&mut self) -> Task<Message> {
-        let lines = self.shown_rows();
+    fn reopen_lines(&mut self) -> Task<Message> {
+        let lines = lines(&self.shown);
         match self.places.place(self.filter, &lines) {
             Some(id) => self.list.open_on(lines, id),
             None => self.list.restart(lines),
@@ -936,16 +982,9 @@ impl Votes {
             .current()
             .filter(|_| self.search.trim().is_empty())
         {
-            places.0.insert(self.filter, id);
+            places.set(self.filter, id);
         }
         places
-    }
-
-    fn shown(&self) -> Shown<'_> {
-        Shown {
-            only_bets: self.only_bets,
-            passing: self.passing.as_ref(),
-        }
     }
 
     fn lists(&self) -> &Lists {
@@ -954,7 +993,7 @@ impl Votes {
 
     /// True when Bets only or a filter of the panel is on.
     fn is_filtered(&self) -> bool {
-        self.only_bets || self.passing.is_some()
+        self.only_bets || self.filters != FilterOptions::default()
     }
 
     fn filters_summary(&self) -> Option<String> {
@@ -971,14 +1010,20 @@ impl Votes {
             }
             Action::Search(options) => {
                 self.panel_open = false;
-                match passing(&self.gamepalate, &options.filters) {
-                    Ok(passing) => {
-                        self.filters = options.filters;
-                        self.passing = passing;
-                        self.only_bets = options.only_bets;
-                        Task::batch([self.refresh(), self.save_settings()])
+                let asked = VotesSettings {
+                    only_bets: options.only_bets,
+                    filters: options.filters,
+                    ..self.settings()
+                };
+                match self.gamepalate.votes_list(&asked, &self.search) {
+                    Ok(list) => {
+                        self.filters = asked.filters;
+                        self.only_bets = asked.only_bets;
+                        self.keep(list);
+                        let lines = lines(&self.shown);
+                        Task::batch([self.list.refresh(lines), self.save_settings()])
                     }
-                    Err(error) => self.show_toast(error),
+                    Err(error) => self.show_toast(sentence(&error.to_string())),
                 }
             }
         }
@@ -988,9 +1033,7 @@ impl Votes {
         let gamepalate = Arc::clone(&self.gamepalate);
         let settings = VotesSettings {
             show: self.chip,
-            order: self.order.into(),
-            only_bets: self.only_bets,
-            filters: self.filters.clone(),
+            ..self.settings()
         };
 
         Task::perform(
@@ -1001,18 +1044,6 @@ impl Votes {
             },
             Message::SettingsSaved,
         )
-    }
-
-    fn shown_rows(&self) -> Vec<Line> {
-        let rows = rows(
-            &self.games,
-            self.filter,
-            self.order,
-            self.shown(),
-            &self.search,
-        );
-        let sections = self.filter == Filter::Saved && self.search.trim().is_empty();
-        lines(&rows, &self.games, sections.then(|| self.lists()))
     }
 
     fn load(&mut self) -> Task<Message> {
@@ -1048,46 +1079,22 @@ impl Votes {
     }
 }
 
-impl Filter {
-    fn keeps(self, vote: &Vote) -> bool {
-        match self {
-            Filter::Saved => vote.kind == VoteKind::WouldTry && vote.saved,
-            Filter::WouldTry => vote.kind == VoteKind::WouldTry,
-            Filter::NotForMe => vote.kind == VoteKind::NotForMe,
-            Filter::All => true,
-        }
-    }
-
-    /// The segment of a vote; a Later has none of its own, so it shows in All. A saved vote
-    /// goes to Saved, the segment that tells most about it.
-    fn of(vote: &Vote) -> Filter {
-        [Filter::Saved, Filter::WouldTry, Filter::NotForMe]
-            .into_iter()
-            .find(|filter| filter.keeps(vote))
-            .unwrap_or(Filter::All)
-    }
-}
-
 impl fmt::Display for Order {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Order::Newest => "Newest",
-            Order::Price => "Price",
-            Order::Discount => "Discount",
+        f.write_str(match self.0 {
+            VotesOrder::Newest => "Newest",
+            VotesOrder::Price => "Price",
+            VotesOrder::Discount => "Discount",
         })
     }
 }
 
-pub(super) fn by_id(games: Vec<VotedGame>) -> BTreeMap<AppId, VotedGame> {
-    games.into_iter().map(|game| (game.id, game)).collect()
-}
-
-fn filter_label(filter: Filter) -> &'static str {
-    match filter {
-        Filter::Saved => "Saved",
-        Filter::WouldTry => format::pick(Pick::Vote(VoteKind::WouldTry)),
-        Filter::NotForMe => format::pick(Pick::Vote(VoteKind::NotForMe)),
-        Filter::All => "All",
+fn filter_label(show: VotesShow) -> &'static str {
+    match show {
+        VotesShow::Saved => "Saved",
+        VotesShow::WouldTry => format::pick(Pick::Vote(VoteKind::WouldTry)),
+        VotesShow::NotForMe => format::pick(Pick::Vote(VoteKind::NotForMe)),
+        VotesShow::All => "All",
     }
 }
 
@@ -1110,8 +1117,8 @@ impl Sign {
 }
 
 /// Only All mixes the votes and shows them; in the others the segment says the vote.
-fn vote_sign(filter: Filter, vote: &Vote) -> Option<Sign> {
-    if filter != Filter::All {
+fn vote_sign(show: VotesShow, vote: &Vote) -> Option<Sign> {
+    if show != VotesShow::All {
         return None;
     }
     Some(match vote.kind {
@@ -1122,55 +1129,13 @@ fn vote_sign(filter: Filter, vote: &Vote) -> Option<Sign> {
 }
 
 /// The small bookmark before a name: in Would try and in All, where the segment does not say it.
-fn shows_saved(filter: Filter, vote: &Vote) -> bool {
-    vote.saved && matches!(filter, Filter::WouldTry | Filter::All)
+fn shows_saved(show: VotesShow, vote: &Vote) -> bool {
+    vote.saved && matches!(show, VotesShow::WouldTry | VotesShow::All)
 }
 
 /// The segment shown and the segment saved: one chosen from outside is not saved.
-fn opening_chip(saved: &VotesSettings, chosen: Option<Filter>) -> (Filter, VotesShow) {
-    (chosen.unwrap_or(saved.show.into()), saved.show)
-}
-
-impl From<VotesShow> for Filter {
-    fn from(show: VotesShow) -> Filter {
-        match show {
-            VotesShow::Saved => Filter::Saved,
-            VotesShow::WouldTry => Filter::WouldTry,
-            VotesShow::NotForMe => Filter::NotForMe,
-            VotesShow::All => Filter::All,
-        }
-    }
-}
-
-impl From<Filter> for VotesShow {
-    fn from(filter: Filter) -> VotesShow {
-        match filter {
-            Filter::Saved => VotesShow::Saved,
-            Filter::WouldTry => VotesShow::WouldTry,
-            Filter::NotForMe => VotesShow::NotForMe,
-            Filter::All => VotesShow::All,
-        }
-    }
-}
-
-impl From<VotesOrder> for Order {
-    fn from(order: VotesOrder) -> Order {
-        match order {
-            VotesOrder::Newest => Order::Newest,
-            VotesOrder::Price => Order::Price,
-            VotesOrder::Discount => Order::Discount,
-        }
-    }
-}
-
-impl From<Order> for VotesOrder {
-    fn from(order: Order) -> VotesOrder {
-        match order {
-            Order::Newest => VotesOrder::Newest,
-            Order::Price => VotesOrder::Price,
-            Order::Discount => VotesOrder::Discount,
-        }
-    }
+fn opening_chip(saved: &VotesSettings, chosen: Option<VotesShow>) -> (VotesShow, VotesShow) {
+    (chosen.unwrap_or(saved.show), saved.show)
 }
 
 /// The options the panel works on: the filters and Bets only.
@@ -1200,202 +1165,80 @@ fn segment_place(index: usize) -> style::Segment {
     }
 }
 
-/// The voted games that pass the filters, or `None` when no filter is chosen.
-fn passing(
-    gamepalate: &Gamepalate,
-    filters: &FilterOptions,
-) -> Result<Option<BTreeSet<AppId>>, String> {
-    if *filters == FilterOptions::default() {
-        return Ok(None);
-    }
-    gamepalate
-        .votes_passing(filters)
-        .map(Some)
-        .map_err(|error| sentence(&error.to_string()))
-}
-
-/// Which games of a segment the list shows, besides the segment itself.
-#[derive(Clone, Copy, Default)]
-struct Shown<'a> {
-    only_bets: bool,
-    /// The games that pass the filters of the panel, when some are chosen.
-    passing: Option<&'a BTreeSet<AppId>>,
-}
-
-impl Shown<'_> {
-    fn keeps(self, game: &VotedGame) -> bool {
-        (!self.only_bets || game.vote.bet)
-            && self
-                .passing
-                .is_none_or(|passing| passing.contains(&game.id))
+/// A list with nothing in it, before the first request.
+fn empty_list() -> VotesList {
+    VotesList {
+        games: Vec::new(),
+        sections: Vec::new(),
+        counts: VotesCounts {
+            saved: 0,
+            would_try: 0,
+            not_for_me: 0,
+            all: 0,
+        },
+        bets: None,
+        empty: None,
     }
 }
 
-fn count(games: &BTreeMap<AppId, VotedGame>, filter: Filter, shown: Shown) -> usize {
-    games
-        .values()
-        .filter(|game| in_segment(filter, shown, game))
-        .count()
-}
-
-/// A game you bought after voting it leaves Saved and Would try, which are the games to buy, and
-/// stays in All.
-fn in_segment(filter: Filter, shown: Shown, game: &VotedGame) -> bool {
-    filter.keeps(&game.vote) && !(game.owned && to_buy(filter)) && shown.keeps(game)
-}
-
-fn to_buy(filter: Filter) -> bool {
-    matches!(filter, Filter::Saved | Filter::WouldTry)
-}
-
-/// The segment a game opens in: that of its vote, or All for a game to buy that you own.
-fn segment_of(game: &VotedGame) -> Filter {
-    match Filter::of(&game.vote) {
-        filter if game.owned && to_buy(filter) => Filter::All,
-        filter => filter,
-    }
-}
-
-/// The lines of the list. With `lists`, Saved shows a section for each list, in their order,
-/// and then the games in none: a game in two lists has a line in each. A list without games
-/// keeps its title, so it can be renamed or deleted; one whose games are all hidden does not.
-fn lines(rows: &[AppId], games: &BTreeMap<AppId, VotedGame>, lists: Option<&Lists>) -> Vec<Line> {
-    let Some(lists) = lists.filter(|lists| !lists.is_empty()) else {
-        return rows
+/// The lines of the list. Saved with lists has a section for each list, in their order, and then
+/// the games in none: a game in two lists has a line in each. A list without games saved keeps
+/// its title, so it can be renamed or deleted; one whose games are all hidden does not.
+fn lines(list: &VotesList) -> Vec<Line> {
+    if list.sections.is_empty() {
+        return list
+            .games
             .iter()
-            .map(|&id| Line::Game(id, Section::Whole))
+            .map(|game| Line::Game(game.id, Section::Whole))
             .collect();
-    };
-    let lists_of = |id: &AppId| games.get(id).map(|game| &game.vote.lists);
+    }
     let mut lines = Vec::new();
-    for &list in lists.keys() {
-        let section = Section::List(list);
-        let shown: Vec<Line> = rows
-            .iter()
-            .filter(|id| lists_of(id).is_some_and(|lists| lists.contains(&list)))
-            .map(|&id| Line::Game(id, section))
-            .collect();
-        if !shown.is_empty() {
+    for VotesSection { of, games } in &list.sections {
+        let section = match *of {
+            SectionOf::List { id, .. } => Section::List(id),
+            SectionOf::NoList => Section::NoList,
+        };
+        if !games.is_empty() {
             lines.push(Line::Title(section));
-            lines.extend(shown);
-        } else if games_in(games, list) == 0 {
-            lines.extend([Line::Title(section), Line::Empty(list)]);
+            lines.extend(games.iter().map(|&id| Line::Game(id, section)));
+        } else if let SectionOf::List { id, saved: 0 } = *of {
+            lines.extend([Line::Title(section), Line::Empty(id)]);
         }
-    }
-    let no_list: Vec<Line> = rows
-        .iter()
-        .filter(|id| lists_of(id).is_some_and(BTreeSet::is_empty))
-        .map(|&id| Line::Game(id, Section::NoList))
-        .collect();
-    if !no_list.is_empty() {
-        lines.push(Line::Title(Section::NoList));
-        lines.extend(no_list);
     }
     lines
 }
 
-/// The saved games in `list`, whatever Votes shows.
-fn games_in(games: &BTreeMap<AppId, VotedGame>, list: ListId) -> usize {
-    games
-        .values()
-        .filter(|game| game.vote.saved && game.vote.lists.contains(&list))
-        .count()
+/// The saved games in `list`, whatever Votes shows; the sections say it.
+fn saved_in(sections: &[VotesSection], list: ListId) -> usize {
+    sections
+        .iter()
+        .find_map(|section| match section.of {
+            SectionOf::List { id, saved } if id == list => Some(saved),
+            _ => None,
+        })
+        .unwrap_or(0)
 }
 
 fn section_title(name: &str, games: usize) -> String {
     format!("{name} · {}", format::count(games as u32))
 }
 
-fn rows(
-    games: &BTreeMap<AppId, VotedGame>,
-    filter: Filter,
-    order: Order,
-    shown: Shown,
-    search: &str,
-) -> Vec<AppId> {
-    let search = search.trim().to_lowercase();
-    let mut rows: Vec<&VotedGame> = games
-        .values()
-        .filter(|game| {
-            if search.is_empty() {
-                in_segment(filter, shown, game)
-            } else {
-                game.name.to_lowercase().contains(&search)
-            }
-        })
-        .collect();
-    let price = |game: &VotedGame| game.price.map_or(u32::MAX, |price| price.final_cents());
-    let discount = |game: &VotedGame| {
-        game.price
-            .and_then(|price| price.discount)
-            .map_or(0, |discount| discount.percent)
-    };
-
-    match order {
-        Order::Newest => rows
-            .sort_by_cached_key(|game| (Reverse(game.vote.date.clone()), game.name.to_lowercase())),
-        Order::Price => rows.sort_by_cached_key(|game| (price(game), game.name.to_lowercase())),
-        Order::Discount => rows.sort_by_cached_key(|game| {
-            (
-                Reverse(discount(game)),
-                price(game),
-                game.name.to_lowercase(),
-            )
-        }),
-    }
-
-    rows.into_iter().map(|game| game.id).collect()
-}
-
-pub(super) fn bets_summary(
-    games: &BTreeMap<AppId, VotedGame>,
-) -> Option<(usize, usize, Option<f64>)> {
-    let first = games
-        .values()
-        .filter(|game| game.vote.bet)
-        .map(|game| game.vote.date.as_str())
-        .min()?;
-    let (bets, others): (Vec<&Vote>, Vec<&Vote>) = games
-        .values()
-        .map(|game| &game.vote)
-        .filter(|vote| vote.kind.label().is_some() && !vote.searched)
-        .filter(|vote| vote.bet || vote.date.as_str() >= first)
-        .partition(|vote| vote.bet);
-    let would_try = |votes: &[&Vote]| votes.iter().filter(|vote| vote.kind.is_yes()).count();
-    let others_share =
-        (!others.is_empty()).then(|| would_try(&others) as f64 / others.len() as f64);
-
-    Some((would_try(&bets), bets.len(), others_share))
-}
-
-fn empty_text(no_votes: bool, filter: Filter, filtered: bool, search: &str) -> String {
-    let search = search.trim();
-    if no_votes {
-        NO_VOTES.to_string()
-    } else if !search.is_empty() {
-        format!("No votes match \"{search}\"")
-    } else if filtered {
-        match filter {
-            Filter::All => "No votes match the filters".to_string(),
-            Filter::Saved => "No saved games match the filters".to_string(),
-            _ => format!("No {} votes match the filters", filter_label(filter)),
-        }
-    } else if filter == Filter::Saved {
-        NO_SAVED.to_string()
-    } else {
-        format!("No {} votes", filter_label(filter))
+fn empty_text(empty: VotesEmpty, search: &str) -> String {
+    match empty {
+        VotesEmpty::NoVotes => NO_VOTES.to_string(),
+        VotesEmpty::Search => format!("No votes match \"{}\"", search.trim()),
+        VotesEmpty::Filtered(VotesShow::All) => "No votes match the filters".to_string(),
+        VotesEmpty::Filtered(VotesShow::Saved) => "No saved games match the filters".to_string(),
+        VotesEmpty::Filtered(show) => format!("No {} votes match the filters", filter_label(show)),
+        VotesEmpty::NoSaved => NO_SAVED.to_string(),
+        VotesEmpty::Segment(show) => format!("No {} votes", filter_label(show)),
     }
 }
 
-/// A game you have cannot be saved, and S leaves it alone.
 /// When a game still to come out comes out, shown in place of its price.
 fn coming(game: &VotedGame) -> Option<String> {
     game.upcoming
         .then(|| format::coming(game.release_date, game.release_precision))
-}
-
-fn may_save(game: &VotedGame) -> bool {
-    !game.owned
 }
 
 fn scrolled_by_popup(message: Message, popup_open: bool) -> Message {
@@ -1488,7 +1331,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, Price, ReleasePrecision, Timestamp};
+    use gamepalate_app::{ReleasePrecision, Timestamp};
     use iced::keyboard::{Location, Modifiers, key};
 
     use crate::screen::game_list::{
@@ -1496,22 +1339,6 @@ mod tests {
     };
 
     use super::*;
-
-    const BETS_ONLY: Shown = Shown {
-        only_bets: true,
-        passing: None,
-    };
-
-    fn passing_only(passing: &BTreeSet<AppId>) -> Shown<'_> {
-        Shown {
-            only_bets: false,
-            passing: Some(passing),
-        }
-    }
-
-    fn set(numbers: &[u32]) -> BTreeSet<AppId> {
-        numbers.iter().copied().map(AppId).collect()
-    }
 
     fn votes_panel(filters: &FilterOptions) -> Panel {
         Panel::new(
@@ -1563,42 +1390,16 @@ mod tests {
         assert_eq!(coming(&out), None);
     }
 
-    fn priced(mut game: VotedGame, cents: u32, percent: Option<u8>) -> VotedGame {
-        game.price = Some(Price {
-            original_cents: cents,
-            discount: percent.map(|percent| Discount {
-                percent,
-                final_cents: cents * u32::from(100 - percent) / 100,
-                end: None,
-            }),
-        });
-        game
-    }
-
-    fn games() -> BTreeMap<AppId, VotedGame> {
-        by_id(vec![
-            priced(
-                voted(1, "Subnautica", VoteKind::WouldTry, "2026-10-01", false),
-                2999,
-                Some(75),
-            ),
-            priced(
-                voted(2, "Satisfactory", VoteKind::WouldTry, "2026-10-12", true),
-                3899,
-                None,
-            ),
-            priced(
-                voted(3, "GRIME", VoteKind::Later, "2026-10-20", false),
-                2099,
-                Some(60),
-            ),
-            voted(4, "Skyrim", VoteKind::WouldTry, "2026-09-01", false),
-            voted(5, "Northgard", VoteKind::NotForMe, "2026-10-15", true),
-        ])
-    }
-
-    fn ids(numbers: &[u32]) -> Vec<AppId> {
-        numbers.iter().copied().map(AppId).collect()
+    /// A list of games that the facade made, with the sections it gave them.
+    fn list_of(numbers: &[u32], sections: Vec<VotesSection>) -> VotesList {
+        VotesList {
+            games: numbers
+                .iter()
+                .map(|&id| voted(id, "Game", VoteKind::WouldTry, "2026-10-01", false))
+                .collect(),
+            sections,
+            ..empty_list()
+        }
     }
 
     #[test]
@@ -1613,37 +1414,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn shows_the_votes_of_one_kind_newest_first() {
-        let rows = rows(
-            &games(),
-            Filter::WouldTry,
-            Order::Newest,
-            Shown::default(),
-            "",
-        );
-
-        assert_eq!(rows, ids(&[2, 1, 4]));
-    }
-
-    #[test]
-    fn a_game_voted_into_another_kind_leaves_the_filter() {
-        let mut games = games();
-        games.get_mut(&AppId(2)).unwrap().vote.kind = VoteKind::NotForMe;
-
-        let rows = rows(
-            &games,
-            Filter::WouldTry,
-            Order::Newest,
-            Shown::default(),
-            "",
-        );
-
-        assert_eq!(rows, ids(&[1, 4]));
-    }
-
     fn whole(numbers: &[u32]) -> Vec<Line> {
-        lines(&ids(numbers), &games(), None)
+        lines(&list_of(numbers, Vec::new()))
     }
 
     #[test]
@@ -1654,110 +1426,41 @@ mod tests {
     }
 
     #[test]
-    fn sorts_by_price_with_the_games_out_of_the_store_last() {
-        let rows = rows(&games(), Filter::All, Order::Price, Shown::default(), "");
-
-        assert_eq!(rows, ids(&[1, 3, 2, 5, 4]));
-    }
-
-    #[test]
-    fn sorts_by_discount_then_by_price() {
-        let rows = rows(&games(), Filter::All, Order::Discount, Shown::default(), "");
-
-        assert_eq!(rows, ids(&[1, 3, 2, 5, 4]));
-    }
-
-    #[test]
-    fn bets_only_keeps_only_the_bets_of_the_segment() {
-        let games = games();
-
-        assert_eq!(
-            rows(&games, Filter::All, Order::Newest, BETS_ONLY, ""),
-            ids(&[5, 2])
-        );
-        assert_eq!(
-            rows(&games, Filter::WouldTry, Order::Newest, BETS_ONLY, ""),
-            ids(&[2])
-        );
-        assert_eq!(count(&games, Filter::NotForMe, BETS_ONLY), 1);
-    }
-
-    #[test]
-    fn the_search_looks_among_all_the_votes() {
-        let rows = rows(
-            &games(),
-            Filter::NotForMe,
-            Order::Newest,
-            Shown::default(),
-            " sat ",
-        );
-
-        assert_eq!(rows, ids(&[2]));
-    }
-
-    #[test]
     fn the_segments_sit_in_the_four_corners_of_the_grid() {
-        assert_eq!(FILTERS.len(), 4);
+        assert_eq!(SEGMENTS.len(), 4);
         assert_eq!(segment_place(0), style::Segment::TopLeft);
         assert_eq!(segment_place(1), style::Segment::TopRight);
         assert_eq!(segment_place(2), style::Segment::BottomLeft);
         assert_eq!(segment_place(3), style::Segment::BottomRight);
-        assert_eq!(FILTERS[0], Filter::Saved);
-    }
-
-    fn saved(mut game: VotedGame) -> VotedGame {
-        game.vote.saved = true;
-        game
-    }
-
-    fn with_saved() -> BTreeMap<AppId, VotedGame> {
-        let mut games = games();
-        games.extend(by_id(vec![
-            saved(voted(7, "Tunic", VoteKind::WouldTry, "2026-10-25", true)),
-            saved(voted(8, "Celeste", VoteKind::WouldTry, "2026-10-30", false)),
-            saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false)),
-        ]));
-        games.get_mut(&AppId(2)).unwrap().vote.saved = true;
-        games
-    }
-
-    #[test]
-    fn the_saved_segment_keeps_the_would_try_votes_with_the_save() {
-        let games = with_saved();
-
-        assert_eq!(
-            rows(&games, Filter::Saved, Order::Newest, Shown::default(), ""),
-            ids(&[8, 7, 2, 6])
-        );
-        assert_eq!(count(&games, Filter::Saved, Shown::default()), 4);
-        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 6);
-        assert_eq!(count(&games, Filter::All, Shown::default()), 8);
+        assert_eq!(SEGMENTS[0], VotesShow::Saved);
     }
 
     const CO_OP: ListId = ListId(2);
     const ON_SALE: ListId = ListId(5);
 
-    fn some_lists() -> Lists {
-        Lists::from([
-            (CO_OP, "Co-op".to_string()),
-            (ON_SALE, "On sale".to_string()),
-        ])
+    fn section(of: SectionOf, games: &[u32]) -> VotesSection {
+        VotesSection {
+            of,
+            games: games.iter().copied().map(AppId).collect(),
+        }
     }
 
-    /// Tunic and Hades in Co-op, Tunic in On sale too; Satisfactory and Celeste in no list.
-    fn with_lists() -> BTreeMap<AppId, VotedGame> {
-        let mut games = with_saved();
-        let mut put = |id: u32, lists: &[ListId]| {
-            games.get_mut(&AppId(id)).unwrap().vote.lists = lists.iter().copied().collect();
-        };
-        put(7, &[CO_OP, ON_SALE]);
-        put(6, &[CO_OP]);
-        games
+    fn in_list(id: ListId, saved: usize) -> SectionOf {
+        SectionOf::List { id, saved }
     }
 
-    fn saved_lines(games: &BTreeMap<AppId, VotedGame>, lists: &Lists) -> Vec<Line> {
-        let rows = rows(games, Filter::Saved, Order::Newest, Shown::default(), "");
-        lines(&rows, games, Some(lists))
+    /// Saved as the facade makes it with Tunic (7) and Hades (6) in Co-op, Tunic in On sale too,
+    /// and Celeste (8) and Satisfactory (2) in no list.
+    fn saved_sections() -> Vec<VotesSection> {
+        vec![
+            section(in_list(CO_OP, 2), &[7, 6]),
+            section(in_list(ON_SALE, 1), &[7]),
+            section(SectionOf::NoList, &[8, 2]),
+        ]
+    }
+
+    fn saved_lines() -> Vec<Line> {
+        lines(&list_of(&[8, 7, 2, 6], saved_sections()))
     }
 
     fn game(id: u32, section: Section) -> Line {
@@ -1769,7 +1472,7 @@ mod tests {
         use Section::{List, NoList};
 
         assert_eq!(
-            saved_lines(&with_lists(), &some_lists()),
+            saved_lines(),
             vec![
                 Line::Title(List(CO_OP)),
                 game(7, List(CO_OP)),
@@ -1785,9 +1488,9 @@ mod tests {
 
     #[test]
     fn a_list_without_games_keeps_its_title() {
-        let mut lists = some_lists();
-        lists.insert(ListId(9), "Later".to_string());
-        let lines = saved_lines(&with_lists(), &lists);
+        let mut sections = saved_sections();
+        sections.insert(2, section(in_list(ListId(9), 0), &[]));
+        let lines = lines(&list_of(&[8, 7, 2, 6], sections));
 
         assert_eq!(
             lines[lines.len() - 5..lines.len() - 3],
@@ -1800,11 +1503,14 @@ mod tests {
 
     #[test]
     fn a_list_whose_games_are_all_hidden_leaves_no_section() {
-        let games = with_lists();
-        let rows = ids(&[8, 6]);
+        let sections = vec![
+            section(in_list(CO_OP, 2), &[6]),
+            section(in_list(ON_SALE, 1), &[]),
+            section(SectionOf::NoList, &[8]),
+        ];
 
         assert_eq!(
-            lines(&rows, &games, Some(&some_lists())),
+            lines(&list_of(&[8, 6], sections)),
             vec![
                 Line::Title(Section::List(CO_OP)),
                 game(6, Section::List(CO_OP)),
@@ -1816,26 +1522,24 @@ mod tests {
 
     #[test]
     fn without_lists_there_are_no_sections() {
-        let games = with_lists();
-        let rows = ids(&[8, 7]);
         let whole = vec![game(8, Section::Whole), game(7, Section::Whole)];
 
-        assert_eq!(lines(&rows, &games, None), whole);
-        assert_eq!(lines(&rows, &games, Some(&Lists::new())), whole);
+        assert_eq!(lines(&list_of(&[8, 7], Vec::new())), whole);
     }
 
     #[test]
     fn the_title_counts_the_games_of_its_list() {
-        let games = with_lists();
+        let sections = saved_sections();
 
-        assert_eq!(games_in(&games, CO_OP), 2);
-        assert_eq!(games_in(&games, ON_SALE), 1);
+        assert_eq!(saved_in(&sections, CO_OP), 2);
+        assert_eq!(saved_in(&sections, ON_SALE), 1);
+        assert_eq!(saved_in(&sections, ListId(9)), 0);
         assert_eq!(section_title("Co-op", 2), "Co-op · 2");
     }
 
     #[test]
     fn the_arrows_skip_the_titles() {
-        let lines = saved_lines(&with_lists(), &some_lists());
+        let lines = saved_lines();
 
         assert_eq!(first_game(&lines), 1);
         assert_eq!(next_game(&lines, 2), 4);
@@ -1846,7 +1550,7 @@ mod tests {
 
     #[test]
     fn the_first_game_of_a_section_brings_its_title_into_view() {
-        let lines = saved_lines(&with_lists(), &some_lists());
+        let lines = saved_lines();
 
         assert_eq!(line_top(&lines, 1), 0);
         assert_eq!(line_top(&lines, 2), 2);
@@ -1856,7 +1560,7 @@ mod tests {
     #[test]
     fn the_selection_follows_its_game_into_another_section() {
         use Section::{List, NoList};
-        let lines = saved_lines(&with_lists(), &some_lists());
+        let lines = saved_lines();
 
         assert_eq!(kept_selection(&lines, Some(game(7, List(ON_SALE))), 0), 4);
         // Taken out of its lists, the game is in No list
@@ -1872,49 +1576,10 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_count_follows_bets_only_and_the_filters() {
-        let games = with_saved();
-        let passing = set(&[2, 8]);
-
-        assert_eq!(count(&games, Filter::Saved, BETS_ONLY), 2);
-        assert_eq!(count(&games, Filter::Saved, passing_only(&passing)), 2);
-        assert_eq!(
-            rows(&games, Filter::Saved, Order::Newest, BETS_ONLY, ""),
-            ids(&[7, 2])
-        );
-        assert_eq!(
-            rows(
-                &games,
-                Filter::Saved,
-                Order::Price,
-                passing_only(&passing),
-                ""
-            ),
-            ids(&[2, 8])
-        );
-    }
-
-    #[test]
     fn a_game_that_loses_the_save_leaves_the_saved_segment() {
-        let mut games = with_saved();
-        games.get_mut(&AppId(7)).unwrap().vote.saved = false;
-        let rows = rows(&games, Filter::Saved, Order::Newest, Shown::default(), "");
+        let lines = whole(&[8, 2, 6]);
 
-        assert_eq!(rows, ids(&[8, 2, 6]));
-        let lines = lines(&rows, &games, None);
         assert_eq!(kept_selection(&lines, Some(game(7, Section::Whole)), 1), 1);
-    }
-
-    #[test]
-    fn a_saved_vote_opens_on_the_saved_segment() {
-        let mut vote = Vote::new(VoteKind::WouldTry, "2026-11-16");
-        vote.saved = true;
-
-        assert_eq!(Filter::of(&vote), Filter::Saved);
-        assert_eq!(
-            Filter::of(&Vote::new(VoteKind::WouldTry, "2026-11-16")),
-            Filter::WouldTry
-        );
     }
 
     #[test]
@@ -1923,194 +1588,58 @@ mod tests {
         let plain = vote.clone();
         vote.saved = true;
 
-        assert!(shows_saved(Filter::WouldTry, &vote));
-        assert!(shows_saved(Filter::All, &vote));
-        assert!(!shows_saved(Filter::Saved, &vote));
-        assert!(!shows_saved(Filter::NotForMe, &vote));
-        assert!(!shows_saved(Filter::WouldTry, &plain));
-        assert!(!shows_saved(Filter::All, &plain));
+        assert!(shows_saved(VotesShow::WouldTry, &vote));
+        assert!(shows_saved(VotesShow::All, &vote));
+        assert!(!shows_saved(VotesShow::Saved, &vote));
+        assert!(!shows_saved(VotesShow::NotForMe, &vote));
+        assert!(!shows_saved(VotesShow::WouldTry, &plain));
+        assert!(!shows_saved(VotesShow::All, &plain));
     }
 
     #[test]
     fn the_saved_segment_says_why_it_is_empty() {
-        assert_eq!(empty_text(false, Filter::Saved, false, ""), NO_SAVED);
+        assert_eq!(empty_text(VotesEmpty::NoSaved, ""), NO_SAVED);
         assert_eq!(
-            empty_text(false, Filter::Saved, true, ""),
+            empty_text(VotesEmpty::Filtered(VotesShow::Saved), ""),
             "No saved games match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::Saved, false, "hades"),
+            empty_text(VotesEmpty::Search, "hades"),
             "No votes match \"hades\""
         );
-        assert_eq!(empty_text(true, Filter::Saved, false, ""), NO_VOTES);
-    }
-
-    #[test]
-    fn a_later_has_no_filter_and_shows_only_in_all() {
-        assert_eq!(
-            Filter::of(&Vote::new(VoteKind::Later, "2026-10-20")),
-            Filter::All
-        );
-        assert!([Filter::WouldTry, Filter::NotForMe].iter().all(|filter| {
-            !rows(&games(), *filter, Order::Newest, Shown::default(), "").contains(&AppId(3))
-        }));
-        assert!(
-            rows(&games(), Filter::All, Order::Newest, Shown::default(), "").contains(&AppId(3))
-        );
-    }
-
-    #[test]
-    fn counts_the_votes_of_each_filter() {
-        let games = games();
-
-        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 3);
-        assert_eq!(count(&games, Filter::NotForMe, Shown::default()), 1);
-        assert_eq!(count(&games, Filter::All, Shown::default()), 5);
-    }
-
-    #[test]
-    fn a_vote_opens_on_its_own_chip() {
-        assert_eq!(
-            Filter::of(&Vote::new(VoteKind::WouldTry, "2026-11-13")),
-            Filter::WouldTry
-        );
-        assert_eq!(
-            Filter::of(&Vote::new(VoteKind::NotForMe, "2026-11-13")),
-            Filter::NotForMe
-        );
-    }
-
-    #[test]
-    fn the_bets_summary_compares_with_the_votes_since_the_first_bet() {
-        let mut games = games();
-        games.extend(by_id(vec![voted(
-            6,
-            "Tunic",
-            VoteKind::NotForMe,
-            "2026-10-25",
-            false,
-        )]));
-
-        assert_eq!(bets_summary(&games), Some((1, 2, Some(0.0))));
-        assert_eq!(bets_summary(&BTreeMap::new()), None);
-    }
-
-    #[test]
-    fn the_bets_summary_leaves_out_the_laters() {
-        let mut games = games();
-        games.extend(by_id(vec![voted(
-            7,
-            "Tchia",
-            VoteKind::Later,
-            "2026-10-26",
-            true,
-        )]));
-
-        assert_eq!(bets_summary(&games), Some((1, 2, None)));
-    }
-
-    #[test]
-    fn the_bets_summary_leaves_out_the_votes_from_a_search() {
-        let mut games = games();
-        let mut found = voted(8, "Hades", VoteKind::WouldTry, "2026-10-27", false);
-        found.vote.searched = true;
-        games.extend(by_id(vec![found]));
-
-        assert_eq!(bets_summary(&games), Some((1, 2, None)));
+        assert_eq!(empty_text(VotesEmpty::NoVotes, ""), NO_VOTES);
     }
 
     #[test]
     fn says_why_the_list_is_empty() {
-        let not_for_me = Filter::NotForMe;
-
-        assert_eq!(empty_text(true, not_for_me, false, ""), NO_VOTES);
+        assert_eq!(empty_text(VotesEmpty::NoVotes, ""), NO_VOTES);
         assert_eq!(
-            empty_text(false, not_for_me, false, ""),
+            empty_text(VotesEmpty::Segment(VotesShow::NotForMe), ""),
             "No Not for me votes"
         );
         assert_eq!(
-            empty_text(false, Filter::WouldTry, false, ""),
+            empty_text(VotesEmpty::Segment(VotesShow::WouldTry), ""),
             "No Would try votes"
         );
         assert_eq!(
-            empty_text(false, not_for_me, false, " hades "),
+            empty_text(VotesEmpty::Search, " hades "),
             "No votes match \"hades\""
         );
-    }
-
-    #[test]
-    fn the_filters_keep_only_the_passing_games_of_the_chip() {
-        let games = games();
-        let passing = set(&[1, 3, 5]);
-        let shown = passing_only(&passing);
-
-        assert_eq!(
-            rows(&games, Filter::WouldTry, Order::Newest, shown, ""),
-            ids(&[1])
-        );
-        assert_eq!(
-            rows(&games, Filter::All, Order::Newest, shown, ""),
-            ids(&[3, 5, 1])
-        );
-        assert_eq!(count(&games, Filter::WouldTry, shown), 1);
-        assert_eq!(count(&games, Filter::All, shown), 3);
-    }
-
-    #[test]
-    fn the_filters_keep_the_order() {
-        let passing = set(&[1, 2, 3]);
-
-        assert_eq!(
-            rows(
-                &games(),
-                Filter::All,
-                Order::Price,
-                passing_only(&passing),
-                ""
-            ),
-            ids(&[1, 3, 2])
-        );
-    }
-
-    #[test]
-    fn the_search_ignores_the_filters() {
-        let passing = set(&[1]);
-
-        let rows = rows(
-            &games(),
-            Filter::WouldTry,
-            Order::Newest,
-            passing_only(&passing),
-            "north",
-        );
-
-        assert_eq!(rows, ids(&[5]));
-    }
-
-    #[test]
-    fn no_chosen_filter_lets_every_game_through() {
-        let shown = Shown::default();
-
-        assert_eq!(count(&games(), Filter::All, shown), 5);
     }
 
     #[test]
     fn says_when_no_vote_matches_the_filters() {
         assert_eq!(
-            empty_text(false, Filter::WouldTry, true, ""),
+            empty_text(VotesEmpty::Filtered(VotesShow::WouldTry), ""),
             "No Would try votes match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::NotForMe, true, ""),
+            empty_text(VotesEmpty::Filtered(VotesShow::NotForMe), ""),
             "No Not for me votes match the filters"
         );
         assert_eq!(
-            empty_text(false, Filter::All, true, ""),
+            empty_text(VotesEmpty::Filtered(VotesShow::All), ""),
             "No votes match the filters"
-        );
-        assert_eq!(
-            empty_text(false, Filter::All, true, "hades"),
-            "No votes match \"hades\""
         );
     }
 
@@ -2184,69 +1713,33 @@ mod tests {
         );
     }
 
-    fn with_owned() -> BTreeMap<AppId, VotedGame> {
-        let mut games = games();
-        for id in [1, 4, 5] {
-            games.get_mut(&AppId(id)).unwrap().owned = true;
-        }
-        games
-    }
-
     #[test]
     fn each_segment_opens_on_its_last_game_while_it_is_there() {
         let mut places = Places::default();
-        places.0.insert(Filter::WouldTry, AppId(4));
+        places.set(VotesShow::WouldTry, AppId(4));
         let lines = [
             Line::Game(AppId(2), Section::Whole),
             Line::Game(AppId(4), Section::Whole),
         ];
 
-        assert_eq!(places.place(Filter::WouldTry, &lines), Some(AppId(4)));
-        assert_eq!(places.place(Filter::All, &lines), None);
-        assert_eq!(places.place(Filter::WouldTry, &lines[..1]), None);
+        assert_eq!(places.place(VotesShow::WouldTry, &lines), Some(AppId(4)));
+        assert_eq!(places.place(VotesShow::All, &lines), None);
+        assert_eq!(places.place(VotesShow::WouldTry, &lines[..1]), None);
     }
 
     #[test]
-    fn the_owned_games_leave_the_games_to_buy_and_stay_in_all() {
-        let games = with_owned();
+    fn a_segment_keeps_only_the_last_game_selected_in_it() {
+        let mut places = Places::default();
+        places.set(VotesShow::WouldTry, AppId(2));
+        places.set(VotesShow::All, AppId(4));
+        places.set(VotesShow::WouldTry, AppId(4));
+        let lines = [
+            Line::Game(AppId(2), Section::Whole),
+            Line::Game(AppId(4), Section::Whole),
+        ];
 
-        assert_eq!(
-            rows(
-                &games,
-                Filter::WouldTry,
-                Order::Newest,
-                Shown::default(),
-                ""
-            ),
-            ids(&[2])
-        );
-        assert_eq!(count(&games, Filter::WouldTry, Shown::default()), 1);
-        assert_eq!(count(&games, Filter::NotForMe, Shown::default()), 1);
-        assert_eq!(count(&games, Filter::All, Shown::default()), 5);
-    }
-
-    #[test]
-    fn a_saved_game_bought_leaves_saved() {
-        let mut games = with_saved();
-        games.get_mut(&AppId(6)).unwrap().owned = true;
-
-        assert_eq!(
-            rows(&games, Filter::Saved, Order::Newest, Shown::default(), ""),
-            ids(&[8, 7, 2])
-        );
-        assert_eq!(count(&games, Filter::Saved, Shown::default()), 3);
-        assert!(rows(&games, Filter::All, Order::Newest, Shown::default(), "").contains(&AppId(6)));
-    }
-
-    #[test]
-    fn an_owned_game_to_buy_opens_in_all() {
-        let mut game = saved(voted(6, "Hades", VoteKind::WouldTry, "2026-10-05", false));
-        assert_eq!(segment_of(&game), Filter::Saved);
-        game.owned = true;
-        assert_eq!(segment_of(&game), Filter::All);
-        let mut down = voted(7, "Inside", VoteKind::NotForMe, "2026-10-05", false);
-        down.owned = true;
-        assert_eq!(segment_of(&down), Filter::NotForMe);
+        assert_eq!(places.place(VotesShow::WouldTry, &lines), Some(AppId(4)));
+        assert_eq!(places.0.len(), 2);
     }
 
     #[test]
@@ -2419,14 +1912,6 @@ mod tests {
     }
 
     #[test]
-    fn a_game_you_have_cannot_get_a_save() {
-        let mut game = voted(1, "Hades", VoteKind::WouldTry, "2026-10-01", false);
-        assert!(may_save(&game));
-        game.owned = true;
-        assert!(!may_save(&game));
-    }
-
-    #[test]
     fn an_open_popup_stops_the_save() {
         assert!(stopped_by_popup(&Message::Save));
     }
@@ -2473,24 +1958,14 @@ mod tests {
         let not_for_me = Vote::new(VoteKind::NotForMe, "2026-10-01");
         let later = Vote::new(VoteKind::Later, "2026-10-01");
 
-        assert_eq!(vote_sign(Filter::All, &would_try), Some(Sign::Up));
-        assert_eq!(vote_sign(Filter::All, &not_for_me), Some(Sign::Down));
-        assert_eq!(vote_sign(Filter::All, &later), Some(Sign::Later));
-        for filter in [Filter::WouldTry, Filter::NotForMe] {
-            assert_eq!(vote_sign(filter, &would_try), None);
-            assert_eq!(vote_sign(filter, &later), None);
+        assert_eq!(vote_sign(VotesShow::All, &would_try), Some(Sign::Up));
+        assert_eq!(vote_sign(VotesShow::All, &not_for_me), Some(Sign::Down));
+        assert_eq!(vote_sign(VotesShow::All, &later), Some(Sign::Later));
+        for show in [VotesShow::WouldTry, VotesShow::NotForMe] {
+            assert_eq!(vote_sign(show, &would_try), None);
+            assert_eq!(vote_sign(show, &later), None);
         }
         assert_eq!(Sign::Later.thumb(), None);
-    }
-
-    #[test]
-    fn the_chips_and_the_orders_go_to_the_file_and_back() {
-        for filter in FILTERS {
-            assert_eq!(Filter::from(VotesShow::from(filter)), filter);
-        }
-        for order in ORDERS {
-            assert_eq!(Order::from(VotesOrder::from(order)), order);
-        }
     }
 
     #[test]
@@ -2500,10 +1975,10 @@ mod tests {
             ..VotesSettings::default()
         };
 
-        assert_eq!(opening_chip(&saved, None), (Filter::All, VotesShow::All));
+        assert_eq!(opening_chip(&saved, None), (VotesShow::All, VotesShow::All));
         assert_eq!(
             opening_chip(&VotesSettings::default(), None),
-            (Filter::WouldTry, VotesShow::WouldTry)
+            (VotesShow::WouldTry, VotesShow::WouldTry)
         );
     }
 
@@ -2515,9 +1990,16 @@ mod tests {
         };
 
         assert_eq!(
-            opening_chip(&saved, Some(Filter::WouldTry)),
-            (Filter::WouldTry, VotesShow::NotForMe)
+            opening_chip(&saved, Some(VotesShow::WouldTry)),
+            (VotesShow::WouldTry, VotesShow::NotForMe)
         );
+    }
+
+    #[test]
+    fn the_menu_names_the_orders_of_votes() {
+        let names: Vec<String> = ORDERS.iter().map(Order::to_string).collect();
+
+        assert_eq!(names, ["Newest", "Price", "Discount"]);
     }
 
     fn pressed(key: Key) -> keyboard::Event {

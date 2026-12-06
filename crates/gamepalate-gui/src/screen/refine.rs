@@ -1,14 +1,13 @@
 use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     fmt,
     sync::Arc,
 };
 
 use gamepalate_app::{
     AppId, BuyOrder, BuySettings, FilterOptions, Gamepalate, ListId, PlayOrder, PlaySettings,
-    RefineGame, RefineMode, RefineSettings, RefineShow, Reviews, SaveChange, SearchOptions,
-    TrailerPlace,
+    RefineGame, RefineList, RefineLists, RefineMode, RefineSettings, RefineShow, SaveChange,
+    SearchOptions, TrailerPlace,
 };
 use iced::{
     Center, Element, Event, Fill, Size, Subscription, Task, event,
@@ -32,12 +31,15 @@ use super::{
 use crate::{font, format, style};
 
 const MODES: [RefineMode; 2] = [RefineMode::Play, RefineMode::Buy];
-const PLAY_ORDERS: [Order; 2] = [Order::BestMatch, Order::Positive];
+const PLAY_ORDERS: [Order; 2] = [
+    Order::Play(PlayOrder::BestMatch),
+    Order::Play(PlayOrder::Positive),
+];
 const BUY_ORDERS: [Order; 4] = [
-    Order::BestMatch,
-    Order::Price,
-    Order::Discount,
-    Order::Newest,
+    Order::Buy(BuyOrder::BestMatch),
+    Order::Buy(BuyOrder::Price),
+    Order::Buy(BuyOrder::Discount),
+    Order::Buy(BuyOrder::Newest),
 ];
 const LIST: Id = Id::new("refine-list");
 // The summary of the filters fits the list on one line.
@@ -51,9 +53,10 @@ pub struct Refine {
     mode: RefineMode,
     play: Side,
     buy: Side,
+    play_order: PlayOrder,
+    buy_order: BuyOrder,
     /// Include your wishlist, in Buy.
     wishlist: bool,
-    matching: u64,
     panel_open: bool,
     tools_height: f32,
     list: GameList<AppId>,
@@ -66,23 +69,19 @@ pub struct Refine {
     showcase: Showcase,
 }
 
-/// A mode: its games, its order and its filters.
+/// A mode: its list as the facade made it, where each game of it is, and its filters.
 struct Side {
-    games: BTreeMap<AppId, RefineGame>,
-    order: Order,
+    list: RefineList,
+    position: HashMap<AppId, usize>,
     filters: FilterOptions,
-    passing: Option<BTreeSet<AppId>>,
-    matches: Option<HashMap<AppId, f64>>,
     panel: Panel,
 }
 
+/// An order of the menu: `pick_list` wants `Display`, which the orders of the file cannot have.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Order {
-    BestMatch,
-    Positive,
-    Price,
-    Discount,
-    Newest,
+    Play(PlayOrder),
+    Buy(BuyOrder),
 }
 
 #[derive(Clone, Debug)]
@@ -98,7 +97,7 @@ pub enum Message {
     Previous,
     Next,
     Scrolled(Viewport),
-    Matched(u64, RefineMode, HashMap<AppId, f64>),
+    Matched(RefineMode),
     Vote(Pick),
     VoteSaved(Result<(), String>),
     Save,
@@ -136,14 +135,11 @@ impl Refine {
         let mut refine = Refine {
             gamepalate: Arc::clone(gamepalate),
             mode: opening_mode(saved.mode),
-            play: Side::new(
-                saved.play.order.into(),
-                saved.play.filters,
-                panel().for_owned(),
-            ),
-            buy: Side::new(saved.buy.order.into(), saved.buy.filters, panel()),
+            play: Side::new(saved.play.filters, panel().for_owned()),
+            buy: Side::new(saved.buy.filters, panel()),
+            play_order: saved.play.order,
+            buy_order: saved.buy.order,
             wishlist: saved.buy.wishlist,
-            matching: 0,
             panel_open: false,
             tools_height: 0.0,
             list: GameList::new(LIST, game_list::ROW_HEIGHT),
@@ -198,7 +194,10 @@ impl Refine {
                 return Task::batch([self.restart(), self.save_settings()]);
             }
             Message::Order(order) => {
-                self.side_mut().order = order;
+                match order {
+                    Order::Play(order) => self.play_order = order,
+                    Order::Buy(order) => self.buy_order = order,
+                }
                 return Task::batch([self.restart(), self.save_settings()]);
             }
             Message::Filters(message) => return self.change_filters(message),
@@ -214,9 +213,7 @@ impl Refine {
             }
             Message::CloseFilters => self.panel_open = false,
             Message::ResetFilters => {
-                let side = self.side_mut();
-                side.filters = FilterOptions::default();
-                side.passing = None;
+                self.side_mut().filters = FilterOptions::default();
                 if self.mode == RefineMode::Buy {
                     self.wishlist = true;
                 }
@@ -227,13 +224,12 @@ impl Refine {
             Message::Previous => return self.list.previous(),
             Message::Next => return self.list.next(),
             Message::Scrolled(viewport) => self.list.scrolled(viewport),
-            Message::Matched(matching, mode, matches) => {
-                if matching == self.matching {
-                    let first = self.side_of_mut(mode).matches.replace(matches).is_none();
-                    if first && mode == self.mode && self.side().order == Order::BestMatch {
-                        let lines = self.shown_rows();
-                        return self.list.restart(lines);
-                    }
+            // The lists are asked again only here: asked when the other mode's Best match arrives,
+            // they would end the wait of this one under rows still in the order of their names
+            Message::Matched(mode) => {
+                let first = self.side_of(mode).list.matches_waiting;
+                if starts_over(first, mode == self.mode, self.is_best_match(mode)) {
+                    return self.restart();
                 }
             }
             Message::Vote(pick) => {
@@ -473,7 +469,7 @@ impl Refine {
         };
         let arrow = if self.panel_open { '▴' } else { '▾' };
         let tools = row![
-            pick_list(orders, Some(self.side().order), Message::Order)
+            pick_list(orders, Some(self.order()), Message::Order)
                 .text_size(font::NOTE_SIZE)
                 .padding([4, 8])
                 .style(style::dropdown)
@@ -511,7 +507,7 @@ impl Refine {
             container(line).width(Fill).clip(true)
         });
 
-        let sorting = self.side().order == Order::BestMatch && self.side().matches.is_none();
+        let sorting = self.is_best_match(self.mode) && self.side().list.matches_waiting;
         let note = (sorting || !self.list.has_games()).then(|| {
             let note = if sorting {
                 "Sorting…"
@@ -556,7 +552,7 @@ impl Refine {
             RefineMode::Buy => ("Buy", "Your Would try"),
         };
         let side = self.side_of(mode);
-        let count = shown_count(side.count(), side.games.len());
+        let count = shown_count(side.list.passing, side.list.total);
 
         button(
             row![
@@ -585,7 +581,7 @@ impl Refine {
     }
 
     fn line(&self, index: usize, id: AppId) -> Option<Element<'_, Message>> {
-        let game = self.side().games.get(&id)?;
+        let game = self.side().game(id)?;
         let picture = game_list::row_picture(self.capsules.get(&id));
         let out_now = shows_out_now(self.mode, game).then(game_list::out_now);
         let name = game_list::row_name(out_now, &game.name);
@@ -728,58 +724,90 @@ impl Refine {
     }
 
     fn current(&self) -> Option<&RefineGame> {
-        self.list
-            .current()
-            .and_then(|id| self.side().games.get(&id))
+        self.list.current().and_then(|id| self.side().game(id))
     }
 
     /// True when a filter of the panel is on, or Buy leaves out the wishlist.
     fn is_filtered(&self) -> bool {
-        self.side().passing.is_some() || (self.mode == RefineMode::Buy && !self.wishlist)
+        self.side().filters != FilterOptions::default()
+            || (self.mode == RefineMode::Buy && !self.wishlist)
     }
 
-    /// The games of both modes again, with their filters. A filter that cannot be applied any
+    /// The order of the menu for the mode shown.
+    fn order(&self) -> Order {
+        match self.mode {
+            RefineMode::Play => Order::Play(self.play_order),
+            RefineMode::Buy => Order::Buy(self.buy_order),
+        }
+    }
+
+    fn is_best_match(&self, mode: RefineMode) -> bool {
+        match mode {
+            RefineMode::Play => self.play_order == PlayOrder::BestMatch,
+            RefineMode::Buy => self.buy_order == BuyOrder::BestMatch,
+        }
+    }
+
+    fn settings(&self) -> RefineSettings {
+        RefineSettings {
+            mode: saved_mode(self.mode),
+            play: PlaySettings {
+                order: self.play_order,
+                filters: self.play.filters.clone(),
+            },
+            buy: BuySettings {
+                order: self.buy_order,
+                wishlist: self.wishlist,
+                filters: self.buy.filters.clone(),
+            },
+        }
+    }
+
+    /// The lists of both modes again, with their filters. A filter that cannot be applied any
     /// more is dropped, and its error returned.
     fn reload(&mut self) -> Vec<String> {
+        let lists = self.gamepalate.refine_lists(&self.settings());
+        self.accept(lists)
+    }
+
+    /// Keeps the lists the facade made. A mode whose filters cannot be applied goes back to the
+    /// defaults and is asked again.
+    fn accept(&mut self, lists: RefineLists) -> Vec<String> {
         let mut errors = Vec::new();
-        for mode in MODES {
-            let games = self
-                .gamepalate
-                .refine_games(mode, mode == RefineMode::Play || self.wishlist);
-            let ids: Vec<AppId> = games.iter().map(|game| game.id).collect();
-            let gamepalate = Arc::clone(&self.gamepalate);
-            let side = self.side_of_mut(mode);
-            side.games = games.into_iter().map(|game| (game.id, game)).collect();
-            match passing(&gamepalate, &ids, &side.filters) {
-                Ok(passing) => side.passing = passing,
+        for (mode, list) in [(RefineMode::Play, lists.play), (RefineMode::Buy, lists.buy)] {
+            match list {
+                Ok(list) => self.side_of_mut(mode).keep(list),
                 Err(error) => {
-                    side.filters = FilterOptions::default();
-                    side.passing = None;
-                    errors.push(error);
+                    self.side_of_mut(mode).filters = FilterOptions::default();
+                    errors.push(sentence(&error.to_string()));
                 }
             }
         }
+        if !errors.is_empty() {
+            errors.extend(self.reload());
+        }
         errors
+    }
+
+    fn show_toasts(&mut self, errors: Vec<String>) -> Task<Message> {
+        Task::batch(errors.into_iter().map(|error| self.show_toast(error)))
     }
 
     /// The games again after a vote, Played, Hide, Save or Undo: a game that left the mode goes
     /// at once, and the selection stays on its game, or on the one that took its place.
     fn changed(&mut self) -> Task<Message> {
         let errors = self.reload();
-        let toasts: Vec<Task<Message>> = errors
-            .into_iter()
-            .map(|error| self.show_toast(error))
-            .collect();
+        let toasts = self.show_toasts(errors);
         let lines = self.shown_rows();
         let refresh = self.list.refresh(lines);
         let matches = self.find_matches();
 
-        Task::batch(toasts.into_iter().chain([refresh, matches]))
+        Task::batch([toasts, refresh, matches])
     }
 
     /// Saves the change to Save on `id`. The game stays selected.
     fn change_saved(&mut self, id: AppId, change: SaveChange) -> Task<Message> {
-        let Some(game) = self.buy.games.get(&id) else {
+        let Some(game) = self.buy.game(id) else {
             return Task::none();
         };
         let text = match change {
@@ -802,23 +830,19 @@ impl Refine {
     /// The games again, from the first at the top: after a change of mode, order or filter.
     fn restart(&mut self) -> Task<Message> {
         let errors = self.reload();
-        let toasts: Vec<Task<Message>> = errors
-            .into_iter()
-            .map(|error| self.show_toast(error))
-            .collect();
+        self.restarted(errors)
+    }
+
+    /// The lists as they are, from the first at the top, with the errors of asking for them.
+    fn restarted(&mut self, errors: Vec<String>) -> Task<Message> {
+        let toasts = self.show_toasts(errors);
         let lines = self.shown_rows();
 
-        Task::batch(toasts.into_iter().chain([self.list.restart(lines)]))
+        Task::batch([toasts, self.list.restart(lines)])
     }
 
     fn shown_rows(&self) -> Vec<AppId> {
-        let side = self.side();
-        rows(
-            &side.games,
-            side.passing.as_ref(),
-            side.order,
-            side.matches.as_ref(),
-        )
+        self.side().list.games.iter().map(|game| game.id).collect()
     }
 
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
@@ -834,35 +858,30 @@ impl Refine {
             Action::Search(options) => {
                 self.panel_open = false;
                 let wishlist = self.side().panel.wishlist();
-                let ids: Vec<AppId> = self.side().games.keys().copied().collect();
-                match passing(&self.gamepalate, &ids, &options.filters) {
-                    Ok(_) => {
-                        self.side_mut().filters = options.filters;
-                        if let Some(wishlist) = wishlist {
-                            self.wishlist = wishlist;
-                        }
-                        Task::batch([self.restart(), self.save_settings()])
-                    }
-                    Err(error) => self.show_toast(error),
+                let before = (self.side().filters.clone(), self.wishlist);
+                self.side_mut().filters = options.filters;
+                if let Some(wishlist) = wishlist {
+                    self.wishlist = wishlist;
                 }
+                let lists = self.gamepalate.refine_lists(&self.settings());
+                let own = match self.mode {
+                    RefineMode::Play => &lists.play,
+                    RefineMode::Buy => &lists.buy,
+                };
+                if let Err(error) = own {
+                    let error = sentence(&error.to_string());
+                    (self.side_mut().filters, self.wishlist) = before;
+                    return self.show_toast(error);
+                }
+                let errors = self.accept(lists);
+                Task::batch([self.restarted(errors), self.save_settings()])
             }
         }
     }
 
     fn save_settings(&self) -> Task<Message> {
         let gamepalate = Arc::clone(&self.gamepalate);
-        let settings = RefineSettings {
-            mode: saved_mode(self.mode),
-            play: PlaySettings {
-                order: self.play.order.into(),
-                filters: self.play.filters.clone(),
-            },
-            buy: BuySettings {
-                order: self.buy.order.into(),
-                wishlist: self.wishlist,
-                filters: self.buy.filters.clone(),
-            },
-        };
+        let settings = self.settings();
 
         Task::perform(
             async move {
@@ -874,17 +893,14 @@ impl Refine {
         )
     }
 
-    /// The Best match of both modes, in the background: at the opening and after every vote.
-    fn find_matches(&mut self) -> Task<Message> {
-        self.matching += 1;
-        let matching = self.matching;
-
+    /// The Best match of both modes, in the background, to keep in the facade: at the opening and
+    /// after every vote.
+    fn find_matches(&self) -> Task<Message> {
         Task::batch(MODES.map(|mode| {
             let gamepalate = Arc::clone(&self.gamepalate);
-            Task::perform(
-                async move { gamepalate.refine_matches(mode) },
-                move |matches| Message::Matched(matching, mode, matches),
-            )
+            Task::perform(async move { gamepalate.refine_matches(mode) }, move |_| {
+                Message::Matched(mode)
+            })
         }))
     }
 
@@ -919,34 +935,46 @@ impl Refine {
 }
 
 impl Side {
-    fn new(order: Order, filters: FilterOptions, panel: Panel) -> Side {
+    fn new(filters: FilterOptions, panel: Panel) -> Side {
         Side {
-            games: BTreeMap::new(),
-            order,
+            list: RefineList {
+                games: Vec::new(),
+                passing: 0,
+                total: 0,
+                matches_waiting: false,
+            },
+            position: HashMap::new(),
             filters,
-            passing: None,
-            matches: None,
             panel,
         }
     }
 
-    /// How many games the mode shows with its filters.
-    fn count(&self) -> usize {
-        self.games
-            .keys()
-            .filter(|id| passes(self.passing.as_ref(), id))
-            .count()
+    fn keep(&mut self, list: RefineList) {
+        self.position = list
+            .games
+            .iter()
+            .enumerate()
+            .map(|(index, game)| (game.id, index))
+            .collect();
+        self.list = list;
+    }
+
+    /// A game of the list.
+    fn game(&self, id: AppId) -> Option<&RefineGame> {
+        self.position
+            .get(&id)
+            .and_then(|&index| self.list.games.get(index))
     }
 }
 
 impl fmt::Display for Order {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Order::BestMatch => "Best match",
-            Order::Positive => "By positive reviews",
-            Order::Price => "Price",
-            Order::Discount => "Discount",
-            Order::Newest => "Newest",
+            Order::Play(PlayOrder::BestMatch) | Order::Buy(BuyOrder::BestMatch) => "Best match",
+            Order::Play(PlayOrder::Positive) => "By positive reviews",
+            Order::Buy(BuyOrder::Price) => "Price",
+            Order::Buy(BuyOrder::Discount) => "Discount",
+            Order::Buy(BuyOrder::Newest) => "Newest",
         })
     }
 }
@@ -965,48 +993,6 @@ fn saved_mode(mode: RefineMode) -> RefineShow {
     }
 }
 
-impl From<PlayOrder> for Order {
-    fn from(order: PlayOrder) -> Order {
-        match order {
-            PlayOrder::BestMatch => Order::BestMatch,
-            PlayOrder::Positive => Order::Positive,
-        }
-    }
-}
-
-impl From<Order> for PlayOrder {
-    fn from(order: Order) -> PlayOrder {
-        match order {
-            Order::Positive => PlayOrder::Positive,
-            Order::BestMatch | Order::Price | Order::Discount | Order::Newest => {
-                PlayOrder::BestMatch
-            }
-        }
-    }
-}
-
-impl From<BuyOrder> for Order {
-    fn from(order: BuyOrder) -> Order {
-        match order {
-            BuyOrder::BestMatch => Order::BestMatch,
-            BuyOrder::Price => Order::Price,
-            BuyOrder::Discount => Order::Discount,
-            BuyOrder::Newest => Order::Newest,
-        }
-    }
-}
-
-impl From<Order> for BuyOrder {
-    fn from(order: Order) -> BuyOrder {
-        match order {
-            Order::BestMatch | Order::Positive => BuyOrder::BestMatch,
-            Order::Price => BuyOrder::Price,
-            Order::Discount => BuyOrder::Discount,
-            Order::Newest => BuyOrder::Newest,
-        }
-    }
-}
-
 /// The options the panel works on: the filters alone.
 fn search_options(filters: &FilterOptions) -> SearchOptions {
     SearchOptions {
@@ -1015,86 +1001,10 @@ fn search_options(filters: &FilterOptions) -> SearchOptions {
     }
 }
 
-/// The games among `games` that pass the filters, or `None` when no filter is chosen.
-fn passing(
-    gamepalate: &Gamepalate,
-    games: &[AppId],
-    filters: &FilterOptions,
-) -> Result<Option<BTreeSet<AppId>>, String> {
-    if *filters == FilterOptions::default() {
-        return Ok(None);
-    }
-    gamepalate
-        .refine_passing(games, filters)
-        .map(Some)
-        .map_err(|error| sentence(&error.to_string()))
-}
-
-fn passes(passing: Option<&BTreeSet<AppId>>, id: &AppId) -> bool {
-    passing.is_none_or(|passing| passing.contains(id))
-}
-
-/// The games of a mode that pass its filters, in its order. A game without a Best match, out of
-/// the Catalog, goes to the bottom.
-fn rows(
-    games: &BTreeMap<AppId, RefineGame>,
-    passing: Option<&BTreeSet<AppId>>,
-    order: Order,
-    matches: Option<&HashMap<AppId, f64>>,
-) -> Vec<AppId> {
-    let mut rows: Vec<&RefineGame> = games
-        .values()
-        .filter(|game| passes(passing, &game.id))
-        .collect();
-    let name = |game: &RefineGame| game.name.to_lowercase();
-    let price = |game: &RefineGame| game.price.map_or(u32::MAX, |price| price.final_cents());
-    let discount = |game: &RefineGame| {
-        game.price
-            .and_then(|price| price.discount)
-            .map_or(0, |discount| discount.percent)
-    };
-
-    match order {
-        Order::BestMatch => {
-            let score = |game: &RefineGame| {
-                matches
-                    .and_then(|matches| matches.get(&game.id))
-                    .copied()
-                    .unwrap_or(f64::NEG_INFINITY)
-            };
-            rows.sort_by(|a, b| {
-                score(b)
-                    .total_cmp(&score(a))
-                    .then_with(|| name(a).cmp(&name(b)))
-            });
-        }
-        Order::Positive => rows.sort_by(|a, b| {
-            positive(b.reviews.as_ref())
-                .total_cmp(&positive(a.reviews.as_ref()))
-                .then_with(|| total(b.reviews.as_ref()).cmp(&total(a.reviews.as_ref())))
-                .then_with(|| name(a).cmp(&name(b)))
-        }),
-        Order::Price => rows.sort_by_cached_key(|game| (price(game), name(game))),
-        Order::Discount => {
-            rows.sort_by_cached_key(|game| (Reverse(discount(game)), price(game), name(game)))
-        }
-        Order::Newest => rows.sort_by_cached_key(|game| (Reverse(game.added.clone()), name(game))),
-    }
-
-    rows.into_iter().map(|game| game.id).collect()
-}
-
-/// The share of positive reviews; a game without reviews goes last.
-fn positive(reviews: Option<&Reviews>) -> f64 {
-    reviews
-        .filter(|reviews| reviews.total > 0)
-        .map_or(-1.0, |reviews| {
-            f64::from(reviews.positive) / f64::from(reviews.total)
-        })
-}
-
-fn total(reviews: Option<&Reviews>) -> u32 {
-    reviews.map_or(0, |reviews| reviews.total)
+/// The list starts again from the top when the Best match that arrives is the first of the mode
+/// shown, and the mode is ordered by it: before, it only had the games in the order of their names.
+fn starts_over(first: bool, shown: bool, best_match: bool) -> bool {
+    first && shown && best_match
 }
 
 /// Save on a game as the list knows it: saved or not, and its lists.
@@ -1235,7 +1145,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, Price, VoteKind};
+    use gamepalate_app::VoteKind;
     use iced::keyboard::{Location, Modifiers, key};
 
     use super::*;
@@ -1268,127 +1178,74 @@ mod tests {
         assert!(!shows_out_now(RefineMode::Buy, &game(2, "Hades")));
     }
 
-    fn games(list: Vec<RefineGame>) -> BTreeMap<AppId, RefineGame> {
-        list.into_iter().map(|game| (game.id, game)).collect()
-    }
-
-    fn ids(numbers: &[u32]) -> Vec<AppId> {
-        numbers.iter().copied().map(AppId).collect()
-    }
-
-    fn reviewed(id: u32, name: &str, total: u32, positive: u32) -> RefineGame {
-        RefineGame {
-            reviews: Some(Reviews { total, positive }),
-            ..game(id, name)
-        }
-    }
-
-    fn priced(id: u32, name: &str, cents: u32, discount: Option<u8>) -> RefineGame {
-        RefineGame {
-            price: Some(Price {
-                original_cents: cents,
-                discount: discount.map(|percent| Discount {
-                    percent,
-                    final_cents: cents * u32::from(100 - percent) / 100,
-                    end: None,
-                }),
-            }),
-            ..game(id, name)
-        }
-    }
-
     #[test]
-    fn best_match_puts_the_games_without_a_score_last() {
-        let games = games(vec![game(1, "Alpha"), game(2, "Beta"), game(3, "Gamma")]);
-        let matches = HashMap::from([(AppId(1), 0.2), (AppId(3), 0.9)]);
-
-        let rows = rows(&games, None, Order::BestMatch, Some(&matches));
-
-        assert_eq!(rows, ids(&[3, 1, 2]));
-    }
-
-    #[test]
-    fn positive_reviews_go_by_share_then_by_count() {
-        let games = games(vec![
-            reviewed(1, "Small", 10, 9),
-            reviewed(2, "Big", 1000, 900),
-            reviewed(3, "Best", 100, 99),
-            game(4, "None"),
-        ]);
-
-        let rows = rows(&games, None, Order::Positive, None);
-
-        assert_eq!(rows, ids(&[3, 2, 1, 4]));
-    }
-
-    #[test]
-    fn price_and_discount_order_like_votes() {
-        let games = games(vec![
-            priced(1, "Dear", 3000, Some(50)),
-            priced(2, "Cheap", 500, None),
-            priced(3, "Off", 2000, Some(75)),
-            game(4, "Unpriced"),
-        ]);
-
-        assert_eq!(rows(&games, None, Order::Price, None), ids(&[2, 3, 1, 4]));
-        assert_eq!(
-            rows(&games, None, Order::Discount, None),
-            ids(&[3, 1, 2, 4])
-        );
-    }
-
-    #[test]
-    fn newest_puts_the_last_added_first_and_the_undated_last() {
-        let dated = |id, name, day: &str| RefineGame {
-            added: Some(day.to_string()),
-            ..game(id, name)
-        };
-        let games = games(vec![
-            dated(1, "Old", "2026-01-02"),
-            game(2, "Undated"),
-            dated(3, "New", "2026-11-20"),
-        ]);
-
-        assert_eq!(rows(&games, None, Order::Newest, None), ids(&[3, 1, 2]));
-    }
-
-    #[test]
-    fn only_the_games_that_pass_the_filters_are_listed_and_counted() {
-        let games = games(vec![game(1, "Alpha"), game(2, "Beta"), game(3, "Gamma")]);
-        let passing = BTreeSet::from([AppId(1), AppId(3)]);
-        let side = Side {
-            games: games.clone(),
-            passing: Some(passing.clone()),
-            ..Side::new(
-                Order::Newest,
-                FilterOptions::default(),
-                Panel::new(
-                    Vec::new(),
-                    &FilterOptions::default(),
-                    "€".to_string(),
-                    &SearchOptions::default(),
-                ),
-            )
-        };
-
-        assert_eq!(
-            rows(&games, Some(&passing), Order::Newest, None),
-            ids(&[1, 3])
-        );
-        assert_eq!(side.count(), 2);
-    }
-
-    #[test]
-    fn each_mode_keeps_its_own_order_in_gui_toml() {
-        for order in PLAY_ORDERS {
-            assert_eq!(Order::from(PlayOrder::from(order)), order);
-        }
-        for order in BUY_ORDERS {
-            assert_eq!(Order::from(BuyOrder::from(order)), order);
-        }
+    fn each_mode_goes_to_the_file_and_back() {
         for mode in MODES {
             assert_eq!(opening_mode(saved_mode(mode)), mode);
         }
+    }
+
+    #[test]
+    fn each_mode_offers_only_its_own_orders() {
+        assert!(
+            PLAY_ORDERS
+                .iter()
+                .all(|order| matches!(order, Order::Play(_)))
+        );
+        assert!(
+            BUY_ORDERS
+                .iter()
+                .all(|order| matches!(order, Order::Buy(_)))
+        );
+    }
+
+    #[test]
+    fn the_menu_names_the_orders_of_each_mode() {
+        let names =
+            |orders: &[Order]| -> Vec<String> { orders.iter().map(Order::to_string).collect() };
+
+        assert_eq!(names(&PLAY_ORDERS), ["Best match", "By positive reviews"]);
+        assert_eq!(
+            names(&BUY_ORDERS),
+            ["Best match", "Price", "Discount", "Newest"]
+        );
+    }
+
+    #[test]
+    fn the_list_starts_over_only_for_the_first_best_match_of_the_mode_shown() {
+        assert!(starts_over(true, true, true));
+        assert!(!starts_over(false, true, true));
+        assert!(!starts_over(true, false, true));
+        assert!(!starts_over(true, true, false));
+    }
+
+    #[test]
+    fn a_game_is_found_by_its_place_in_the_list_the_facade_made() {
+        let mut side = Side::new(
+            FilterOptions::default(),
+            Panel::new(
+                Vec::new(),
+                &FilterOptions::default(),
+                "€".to_string(),
+                &SearchOptions::default(),
+            ),
+        );
+        side.keep(RefineList {
+            games: vec![game(3, "Gamma"), game(1, "Alpha")],
+            passing: 2,
+            total: 5,
+            matches_waiting: false,
+        });
+
+        assert_eq!(
+            side.game(AppId(1)).map(|game| game.name.as_str()),
+            Some("Alpha")
+        );
+        assert_eq!(
+            side.game(AppId(3)).map(|game| game.name.as_str()),
+            Some("Gamma")
+        );
+        assert!(side.game(AppId(2)).is_none());
     }
 
     #[test]
