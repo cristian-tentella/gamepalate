@@ -94,11 +94,7 @@ impl From<BuyOrder> for ModeOrder {
 
 /// The share of positive reviews; a game without reviews goes last.
 fn positive(reviews: Option<&Reviews>) -> f64 {
-    reviews
-        .filter(|reviews| reviews.total > 0)
-        .map_or(-1.0, |reviews| {
-            f64::from(reviews.positive) / f64::from(reviews.total)
-        })
+    reviews.and_then(Reviews::positive_share).unwrap_or(-1.0)
 }
 
 fn total(reviews: Option<&Reviews>) -> u32 {
@@ -468,6 +464,25 @@ mod tests {
 
         assert_eq!(ids(&list), [3, 1, 2]);
         assert!(!list.matches_waiting);
+    }
+
+    #[test]
+    fn positive_share_puts_missing_reviews_last() {
+        assert_eq!(positive(None), -1.0);
+        assert_eq!(
+            positive(Some(&Reviews {
+                total: 0,
+                positive: 0
+            })),
+            -1.0
+        );
+        assert_eq!(
+            positive(Some(&Reviews {
+                total: 4,
+                positive: 3
+            })),
+            0.75
+        );
     }
 
     #[test]

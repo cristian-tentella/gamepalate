@@ -108,11 +108,7 @@ fn features_into(
     liked: &LikedCreators,
     features: &mut Vec<(usize, f64)>,
 ) {
-    let positive_share = if game.reviews.total == 0 {
-        0.0
-    } else {
-        game.reviews.positive as f64 / game.reviews.total as f64
-    };
+    let positive_share = game.reviews.positive_share().unwrap_or(0.0);
     let first = [
         (1.0 + game.reviews.total as f64).log10(),
         positive_share,
@@ -673,11 +669,7 @@ mod tests {
     // The features as they were, every place written out, and what read them: the reference
     // for the opinion on pairs
     fn features(game: &Game, tag_ids: &[TagId], liked: &LikedCreators) -> Vec<f64> {
-        let positive_share = if game.reviews.total == 0 {
-            0.0
-        } else {
-            game.reviews.positive as f64 / game.reviews.total as f64
-        };
+        let positive_share = game.reviews.positive_share().unwrap_or(0.0);
 
         let mut features = vec![0.0; 5 + tag_ids.len()];
         features[0] = (1.0 + game.reviews.total as f64).log10();

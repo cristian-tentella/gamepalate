@@ -87,6 +87,20 @@ pub struct Reviews {
     pub positive: u32,
 }
 
+impl Reviews {
+    pub fn positive_share(&self) -> Option<f64> {
+        (self.total > 0).then(|| f64::from(self.positive) / f64::from(self.total))
+    }
+
+    pub fn positive_percent(&self) -> Option<u8> {
+        if self.total == 0 {
+            return None;
+        }
+        let percent = (f64::from(self.positive) * 100.0 / f64::from(self.total)).round();
+        Some(percent.min(100.0) as u8)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Copy)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GameTag {
@@ -97,6 +111,36 @@ pub struct GameTag {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reviews(total: u32, positive: u32) -> Reviews {
+        Reviews { total, positive }
+    }
+
+    #[test]
+    fn positive_share_is_none_without_reviews() {
+        assert_eq!(reviews(0, 0).positive_share(), None);
+        assert_eq!(reviews(0, 0).positive_percent(), None);
+    }
+
+    #[test]
+    fn positive_share_is_the_plain_ratio() {
+        assert_eq!(reviews(1, 1).positive_share(), Some(1.0));
+        assert_eq!(reviews(4, 3).positive_share(), Some(0.75));
+    }
+
+    #[test]
+    fn positive_percent_rounds_to_a_whole_number() {
+        assert_eq!(reviews(1, 1).positive_percent(), Some(100));
+        assert_eq!(reviews(4, 3).positive_percent(), Some(75));
+        assert_eq!(reviews(200, 153).positive_percent(), Some(77));
+        assert_eq!(reviews(10, 0).positive_percent(), Some(0));
+    }
+
+    #[test]
+    fn positive_percent_stops_at_100_on_dirty_data() {
+        assert_eq!(reviews(10, 50).positive_percent(), Some(100));
+        assert_eq!(reviews(1, u32::MAX).positive_percent(), Some(100));
+    }
 
     fn price_with_discount(end: Option<Timestamp>) -> Price {
         Price {
