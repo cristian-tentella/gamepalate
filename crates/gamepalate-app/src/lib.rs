@@ -4,7 +4,9 @@ mod avif;
 mod capsules;
 pub mod catalog_file;
 mod catalog_search;
+pub mod cost;
 mod data_dir;
+pub mod deck_rating;
 mod details;
 pub mod discover;
 mod discover_place;
@@ -21,6 +23,7 @@ pub mod profile;
 pub mod ready;
 pub mod refresh;
 pub mod region;
+pub mod review_rules;
 pub mod settings;
 pub mod setup;
 pub mod signals;
@@ -36,6 +39,8 @@ pub use app::{
 };
 pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};
+pub use cost::{Cost, EndsIn, cost, ends_in};
+pub use deck_rating::{DeckRating, MIN_PROTONDB_REPORTS, deck_order, deck_rating};
 pub use details::GameDetails;
 pub use discover_place::{DiscoverPlace, LeftOut};
 pub use discover_queue::Queue;
@@ -96,5 +101,6 @@ pub use profile::{
     CorrectedGameView, CorrectionsView, FamilyView, HoursGame, ProfileView, SourceView, TagView,
     TasteView, VotesView,
 };
+pub use review_rules::{FEW_REVIEWS_GAP, FewReviews, few_reviews};
 pub use steam_account::SteamAccount;
 pub use tags::{GameTagsView, TagOfGame, UsedTag};
