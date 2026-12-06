@@ -1141,7 +1141,7 @@ fn games_count(count: usize) -> String {
 /// The price paid and, with a discount, the full price to strike through.
 fn price_lines(price: &Price, currency: &Currency) -> (String, Option<String>) {
     (
-        format::price(price, currency),
+        format::price(gamepalate_app::cost(price), currency),
         price
             .discount
             .map(|_| format::original_price(price, currency)),
@@ -1709,12 +1709,12 @@ mod tests {
 
         assert_eq!(
             price_lines(&full, &currency),
-            (format::price(&full, &currency), None)
+            (format::price(gamepalate_app::cost(&full), &currency), None)
         );
         assert_eq!(
             price_lines(&sale, &currency),
             (
-                format::price(&sale, &currency),
+                format::price(gamepalate_app::cost(&sale), &currency),
                 Some(format::original_price(&sale, &currency))
             )
         );

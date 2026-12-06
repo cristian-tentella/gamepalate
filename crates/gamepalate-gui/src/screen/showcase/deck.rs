@@ -43,10 +43,11 @@ fn icon<'a>(symbol: char, tone: Tone) -> Element<'a, Message> {
 /// says what Valve and ProtonDB say, then Valve's reasons; a click opens the game on ProtonDB.
 pub(super) fn chip_of(id: AppId, details: &GameDetails) -> Element<'_, Message> {
     let deck = details.store.steam_deck;
-    let runs = format::deck_rating(deck, details.protondb).map(format::DeckRating::runs);
+    let runs =
+        gamepalate_app::deck_rating(deck, details.protondb).map(gamepalate_app::DeckRating::runs);
     // The arrow, as on the other links of the app, says the click leaves for ProtonDB.
     let label = mouse_area(chip("Steam Deck ↗", style::deck_chip(runs)))
-        .on_press(Message::OpenLink(format::protondb_url(id)))
+        .on_press(Message::OpenLink(gamepalate_app::protondb_url(id)))
         .interaction(mouse::Interaction::Pointer);
 
     tooltip(
@@ -74,7 +75,7 @@ fn tip(
             .style(style::muted),
     ]
     .spacing(TIP_SPACING);
-    let reasons = format::deck_order(checks).into_iter().map(|check| {
+    let reasons = gamepalate_app::deck_order(checks).into_iter().map(|check| {
         let (symbol, tone) = check_look(check.result);
 
         row![icon(symbol, tone), text(check.text).size(font::NOTE_SIZE)]

@@ -134,8 +134,8 @@ pub fn link_key(key: &str) -> Option<Link> {
 pub fn open(link: Link, name: &str, store_url: &str) {
     let url = match link {
         Link::Steam => store_url.to_string(),
-        Link::Eneba => format::eneba_url(name),
-        Link::Hltb => format::hltb_url(name),
+        Link::Eneba => gamepalate_app::eneba_url(name),
+        Link::Hltb => gamepalate_app::hltb_url(name),
     };
     super::open(url);
 }
@@ -242,7 +242,7 @@ pub fn price_row<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     let discount = price.discount;
     let main = row![
-        text(format::price(price, currency))
+        text(format::price(gamepalate_app::cost(price), currency))
             .size(font::AMOUNT_SIZE)
             .font(font::SEMIBOLD)
             .line_height(font::PRICE_LINE_HEIGHT)

@@ -299,10 +299,9 @@ fn game_cell(game: &RecommendedGame) -> String {
 }
 
 fn reviews_cell(reviews: Reviews) -> String {
-    if reviews.total == 0 {
+    let Some(percent) = reviews.positive_percent() else {
         return "-".to_string();
-    }
-    let percent = (f64::from(reviews.positive) * 100.0 / f64::from(reviews.total)).round();
+    };
     format!("{percent}% ({})", integer(u64::from(reviews.total)))
 }
 
@@ -361,6 +360,14 @@ mod tests {
             tags_updated_at: UPDATED_AT,
             region: Region::ITALY,
         }
+    }
+
+    #[test]
+    fn the_reviews_cell_shows_a_rounded_percent_or_a_dash() {
+        let cell = |total, positive| reviews_cell(Reviews { total, positive });
+        assert_eq!(cell(0, 0), "-");
+        assert_eq!(cell(200, 153), "77% (200)");
+        assert_eq!(cell(4, 3), "75% (4)");
     }
 
     #[test]

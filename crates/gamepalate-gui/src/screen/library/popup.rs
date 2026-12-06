@@ -1,6 +1,6 @@
 use gamepalate_app::{
     AppId, FamilyChange, GameCorrection, GameTagsView, HoursSource, LibraryGameView, LibraryView,
-    names::folded,
+    Weight,
 };
 use iced::{
     Center, Element, Fill, Padding, Point, Size, Task,
@@ -219,33 +219,24 @@ fn ordinal(number: usize) -> String {
 }
 
 fn weight_line(game: &LibraryGameView, view: &LibraryView) -> String {
-    if game.counts {
-        let counting: Vec<&LibraryGameView> =
-            view.games.iter().filter(|other| other.counts).collect();
-        let name = folded(&game.name);
-        let heavier = counting
-            .iter()
-            .filter(|other| {
-                other.share > game.share
-                    || (other.share == game.share && folded(&other.name) < name)
-            })
-            .count();
-        format!(
+    match game.weight(view) {
+        Weight::Counts {
+            rank,
+            of,
+            times_average,
+        } => format!(
             "{} of {} · {} the average game",
-            ordinal(heavier + 1),
-            counting.len(),
-            format::affinity(game.share * counting.len() as f64)
-        )
-    } else if game.hours < view.min_hours {
-        format!(
+            ordinal(rank),
+            of,
+            format::affinity(times_average)
+        ),
+        Weight::UnderMinHours => format!(
             "{}, under the {} that count",
             hours(game.hours),
             hours_text(view.min_hours)
-        )
-    } else if game.correction.multiplier == Some(0.0) {
-        "Set to ×0, so it doesn't count".to_string()
-    } else {
-        "No tags, so it doesn't count".to_string()
+        ),
+        Weight::Zeroed => "Set to ×0, so it doesn't count".to_string(),
+        Weight::NoTags => "No tags, so it doesn't count".to_string(),
     }
 }
 
