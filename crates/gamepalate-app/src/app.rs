@@ -57,7 +57,6 @@ use crate::{
     log::{failed, known_converted},
 };
 pub use browse::BrowseRow;
-pub use game_order::{GameOrder, OrderKey, sort_games};
 pub use lists::ListError;
 pub use refine::{RefineGame, RefineList, RefineLists};
 pub use votes::{SaveChange, SaveError, VoteError, VotedGame};

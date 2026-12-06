@@ -346,34 +346,6 @@ impl Gamepalate {
             Timestamp(jiff::Timestamp::now().as_millisecond()),
         )
     }
-
-    pub fn voted_games(&self) -> Vec<VotedGame> {
-        self.with_inputs(|inputs| {
-            voted_games(
-                inputs.votes,
-                inputs.catalog,
-                inputs.off_catalog,
-                &owned_games(inputs.signals, inputs.corrections),
-                Timestamp(jiff::Timestamp::now().as_millisecond()),
-            )
-        })
-    }
-
-    /// The ids of the voted games that pass the filters in `options`, and nothing else: a
-    /// missing option is no limit.
-    pub fn votes_passing(
-        &self,
-        options: &FilterOptions,
-    ) -> Result<BTreeSet<AppId>, RecommendError> {
-        self.with_inputs(|inputs| {
-            votes_passing(
-                inputs,
-                options,
-                Timestamp(jiff::Timestamp::now().as_millisecond()),
-            )
-        })
-        .inspect_err(failed("could not filter the votes"))
-    }
 }
 
 #[cfg(test)]

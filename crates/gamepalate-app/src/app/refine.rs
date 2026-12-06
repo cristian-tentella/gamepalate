@@ -235,7 +235,7 @@ fn quality_weight(inputs: &SearchInputs, mode: RefineMode) -> f64 {
 
 impl Gamepalate {
     /// The games of a mode of Refine. `wishlist` adds the wishlist to Buy.
-    pub fn refine_games(&self, mode: RefineMode, wishlist: bool) -> Vec<RefineGame> {
+    fn refine_games(&self, mode: RefineMode, wishlist: bool) -> Vec<RefineGame> {
         self.with_inputs(|inputs| {
             rows(
                 &candidates(inputs, mode, wishlist),
@@ -254,7 +254,7 @@ impl Gamepalate {
 
     /// The games among `games` that the filters in `options` leave in: with a filter, only
     /// those of the Catalog.
-    pub fn refine_passing(
+    fn refine_passing(
         &self,
         games: &[AppId],
         options: &FilterOptions,
