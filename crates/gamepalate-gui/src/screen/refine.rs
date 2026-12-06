@@ -224,13 +224,13 @@ impl Refine {
             Message::Previous => return self.list.previous(),
             Message::Next => return self.list.next(),
             Message::Scrolled(viewport) => self.list.scrolled(viewport),
+            // The lists are asked again only here: asked when the other mode's Best match arrives,
+            // they would end the wait of this one under rows still in the order of their names
             Message::Matched(mode) => {
                 let first = self.side_of(mode).list.matches_waiting;
-                let errors = self.reload();
                 if starts_over(first, mode == self.mode, self.is_best_match(mode)) {
-                    return self.restarted(errors);
+                    return self.restart();
                 }
-                return self.show_toasts(errors);
             }
             Message::Vote(pick) => {
                 if let (Some(game), Some(kind)) = (self.current(), pick.ballot()) {
