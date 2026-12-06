@@ -853,11 +853,12 @@ impl App {
     }
 
     fn enter(&mut self, gamepalate: Arc<Gamepalate>) -> Task<Message> {
+        let old = self.gamepalate.as_deref().map(Gamepalate::revision);
         if let Screen::Discover(discover) = &mut self.screen {
-            discover.use_gamepalate(&gamepalate);
+            discover.use_gamepalate(old, &gamepalate);
         }
         if let Some(parked) = &mut self.parked {
-            parked.use_gamepalate(self.gamepalate.as_deref(), &gamepalate);
+            parked.use_gamepalate(old, &gamepalate);
         }
         let placed = self.new_gamepalate(&gamepalate);
         self.gamepalate = Some(gamepalate);

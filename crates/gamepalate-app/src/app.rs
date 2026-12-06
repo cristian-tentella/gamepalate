@@ -1,6 +1,7 @@
 mod account;
 mod browse;
 mod config;
+mod discover;
 mod families;
 mod library;
 mod lists;

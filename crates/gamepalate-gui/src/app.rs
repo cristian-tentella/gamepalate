@@ -96,29 +96,10 @@ pub struct App {
     game_page: Option<Box<GamePage>>,
     /// The game on the sheet was picked in Browse: the sheet goes back to it.
     game_from_browse: bool,
-    parked: Option<Parked>,
+    /// Discover set aside while another page is open, to come back to it as it was.
+    parked: Option<Box<Discover>>,
     /// Where the selection was in each segment of Votes, for the session.
     votes_places: votes::Places,
-}
-
-/// Discover set aside while another page is open, to come back to it as it was.
-struct Parked {
-    discover: Box<Discover>,
-    // The revision of the facade when Discover left, None when it must renew anyway
-    revision: Option<u64>,
-}
-
-impl Parked {
-    /// A facade with new prices takes the place of the one Discover left with.
-    fn use_gamepalate(&mut self, old: Option<&Gamepalate>, new: &Arc<Gamepalate>) {
-        self.discover.use_gamepalate(new);
-        let unchanged = self.revision.is_some() && self.revision == old.map(Gamepalate::revision);
-        self.revision = unchanged.then(|| new.revision());
-    }
-
-    fn renews(&self, gamepalate: &Gamepalate) -> bool {
-        self.revision != Some(gamepalate.revision())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,8 +239,8 @@ impl App {
     /// again once the page is in front.
     fn hold_trailers(&mut self) {
         if let Some(parked) = &mut self.parked {
-            parked.discover.stop_trailer();
-            parked.discover.cover(true);
+            parked.stop_trailer();
+            parked.cover(true);
         }
         let search_open = self.search.is_open();
         let covered = search_open || self.game_page.is_some();
@@ -327,7 +308,7 @@ impl App {
             Message::Discover(message) => {
                 let discover = match &mut self.screen {
                     Screen::Discover(screen) => Some(screen),
-                    _ => self.parked.as_mut().map(|parked| &mut parked.discover),
+                    _ => self.parked.as_mut(),
                 };
                 match discover {
                     Some(discover) => discover.update(message).map(Message::Discover),
@@ -552,7 +533,7 @@ impl App {
         let parked = self
             .parked
             .as_mut()
-            .map(|parked| parked.discover.place_trailers(place).map(Message::Discover));
+            .map(|parked| parked.place_trailers(place).map(Message::Discover));
         let screen = match &mut self.screen {
             Screen::Discover(screen) => Some(screen.place_trailers(place).map(Message::Discover)),
             Screen::Refine(screen) => Some(screen.place_trailers(place).map(Message::Refine)),
@@ -886,14 +867,8 @@ impl App {
         match page {
             Page::Discover => {
                 let (discover, task) = match self.parked.take() {
-                    Some(parked) => {
-                        let renews = parked.renews(&gamepalate);
-                        let mut discover = parked.discover;
-                        let task = if renews {
-                            discover.renew()
-                        } else {
-                            Task::none()
-                        };
+                    Some(mut discover) => {
+                        let task = discover.come_back();
                         (discover, task)
                     }
                     None => {
@@ -940,13 +915,10 @@ impl App {
         let left = std::mem::replace(&mut self.screen, screen);
         if matches!(self.screen, Screen::Discover(_)) {
             self.parked = None;
-        } else if let (Screen::Discover(mut discover), Some(gamepalate)) = (left, &self.gamepalate)
-        {
+        } else if let Screen::Discover(mut discover) = left {
             discover.stop_trailer();
-            self.parked = Some(Parked {
-                discover,
-                revision: Some(gamepalate.revision()),
-            });
+            discover.leave();
+            self.parked = Some(discover);
         }
     }
 

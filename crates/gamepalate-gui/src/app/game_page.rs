@@ -19,7 +19,7 @@ use super::search::standing_text;
 use crate::{
     font, format,
     screen::{
-        Toasts, discover,
+        Toasts,
         game::{self, Link, Pick, VOTE_HEIGHT},
         save_menu::{self, NO_LISTS, SaveMenu},
         sentence,
@@ -615,7 +615,7 @@ impl GamePage {
         let id = self.game.id;
 
         Task::perform(
-            async move { gamepalate.discover_place(id, &discover::saved_options(&gamepalate)) },
+            async move { gamepalate.discover_place(id, &gamepalate.discover_options()) },
             move |place| Message::Placed(asked, place),
         )
     }

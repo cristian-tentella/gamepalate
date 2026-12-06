@@ -6,7 +6,9 @@ pub mod catalog_file;
 mod catalog_search;
 mod data_dir;
 mod details;
+pub mod discover;
 mod discover_place;
+mod discover_queue;
 pub mod families;
 mod images;
 pub mod install;
@@ -35,6 +37,7 @@ pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};
 pub use details::GameDetails;
 pub use discover_place::{DiscoverPlace, LeftOut};
+pub use discover_queue::Queue;
 pub use families::{
     AutomaticFamilies, CreatedFamilies, FamiliesChanged, FamiliesRemade, FamiliesUndo,
     FamilyChange, FamilyChangeError, FamilyGame, MAX_FAMILIES, Remade, RemadeFamilies,
