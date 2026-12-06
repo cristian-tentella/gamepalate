@@ -377,7 +377,10 @@ pub fn row_price<'a, M: 'a>(
 
 fn row_amount(price: Option<Price>, coming: Option<String>, currency: &Currency) -> String {
     coming.unwrap_or_else(|| {
-        price.map_or_else(|| "—".to_string(), |price| format::price(&price, currency))
+        price.map_or_else(
+            || "—".to_string(),
+            |price| format::price(gamepalate_app::cost(&price), currency),
+        )
     })
 }
 
@@ -640,7 +643,7 @@ mod tests {
         assert_eq!(row_amount(None, None, &currency), "—");
         assert_eq!(
             row_amount(Some(price), None, &currency),
-            format::price(&price, &currency)
+            format::price(gamepalate_app::cost(&price), &currency)
         );
     }
 

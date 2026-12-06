@@ -371,17 +371,17 @@ impl Refine {
             Message::Undone(Err(error)) => return self.show_toast(error),
             Message::Play => {
                 if let Some(id) = self.list.current() {
-                    super::open(format::play_url(id));
+                    super::open(gamepalate_app::play_url(id));
                 }
             }
             Message::ShowInLibrary => {
                 if let Some(id) = self.list.current() {
-                    super::open(format::library_url(id));
+                    super::open(gamepalate_app::library_url(id));
                 }
             }
             Message::OpenInSteam => {
                 if let Some(id) = self.list.current() {
-                    super::open(format::store_client_url(id));
+                    super::open(gamepalate_app::store_client_url(id));
                 }
             }
             Message::SettingsSaved(Ok(())) => {}

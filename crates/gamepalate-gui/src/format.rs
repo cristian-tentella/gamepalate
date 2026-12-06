@@ -1,13 +1,11 @@
 use gamepalate_app::{
-    AppId, Blame, CheckResult, Controller, Currency, DeckCheck, DiscoverPlace, KnownFrom, LeftOut,
+    Blame, Controller, Cost, Currency, DiscoverPlace, EndsIn, FewReviews, KnownFrom, LeftOut,
     Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions, SteamDeck, Timestamp,
-    VoteKind, reviews::Review, settings::KeySource,
+    VoteKind, ends_in, reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
 use crate::screen::game::Pick;
-
-const FEW_REVIEWS_GAP: f64 = 5.0;
 
 /// Where the API key comes from, as Settings and the account popup say it.
 pub fn key_text(key: KeySource) -> &'static str {
@@ -180,11 +178,10 @@ pub fn currency_symbol(currency: &Currency) -> String {
     format!("{}{}", currency.prefix.trim(), currency.suffix.trim())
 }
 
-pub fn price(price: &Price, currency: &Currency) -> String {
-    match price.discount {
-        Some(discount) => currency.format(discount.final_cents),
-        None if price.original_cents == 0 => "Free".to_string(),
-        None => currency.format(price.original_cents),
+pub fn price(cost: Cost, currency: &Currency) -> String {
+    match cost {
+        Cost::Free => "Free".to_string(),
+        Cost::Cents(cents) => currency.format(cents),
     }
 }
 
@@ -219,42 +216,37 @@ pub fn original_price(price: &Price, currency: &Currency) -> String {
 }
 
 pub fn ends(end: Timestamp) -> Option<String> {
-    ends_in(end, &TimeZone::system(), jiff::Zoned::now().date())
+    ends_in(end, &TimeZone::system(), jiff::Zoned::now().date()).map(ends_text)
 }
 
-fn ends_in(end: Timestamp, zone: &TimeZone, today: Date) -> Option<String> {
-    let end = jiff::Timestamp::from_millisecond(end.0)
-        .ok()?
-        .to_zoned(zone.clone());
-    let days = today.until(end.date()).ok()?.get_days();
-    Some(match days {
-        ..=0 => "Ends today".to_string(),
-        1 => "Ends tomorrow".to_string(),
-        2..=7 => format!("Ends in {days} days"),
-        _ => end.strftime("Ends %-d %b").to_string(),
-    })
+fn ends_text(ends: EndsIn) -> String {
+    match ends {
+        EndsIn::Today => "Ends today".to_string(),
+        EndsIn::Tomorrow => "Ends tomorrow".to_string(),
+        EndsIn::Days(days) => format!("Ends in {days} days"),
+        EndsIn::On(date) => date.strftime("Ends %-d %b").to_string(),
+    }
 }
 
 /// When a discount ends, for a column headed «Ends». `zone` and `today` come once for a whole
 /// list, not once for each row.
 pub fn short_ends(end: Timestamp, zone: &TimeZone, today: Date) -> Option<String> {
-    let end = jiff::Timestamp::from_millisecond(end.0)
-        .ok()?
-        .to_zoned(zone.clone());
-    let days = today.until(end.date()).ok()?.get_days();
-    Some(match days {
-        ..=0 => "Today".to_string(),
-        1 => "Tomorrow".to_string(),
-        2..=7 => format!("In {days} days"),
-        _ => end.strftime("%-d %b").to_string(),
-    })
+    ends_in(end, zone, today).map(short_ends_text)
+}
+
+fn short_ends_text(ends: EndsIn) -> String {
+    match ends {
+        EndsIn::Today => "Today".to_string(),
+        EndsIn::Tomorrow => "Tomorrow".to_string(),
+        EndsIn::Days(days) => format!("In {days} days"),
+        EndsIn::On(date) => date.strftime("%-d %b").to_string(),
+    }
 }
 
 pub fn reviews(reviews: &Reviews) -> (String, String) {
-    if reviews.total == 0 {
+    let Some(percent) = reviews.positive_percent() else {
         return (String::new(), "No reviews yet".to_string());
-    }
-    let percent = (f64::from(reviews.positive) * 100.0 / f64::from(reviews.total)).round();
+    };
     let noun = if reviews.total == 1 {
         "review"
     } else {
@@ -309,24 +301,18 @@ pub fn affinity(affinity: f64) -> String {
     format!("{}×", times.trim_end_matches(".0"))
 }
 
-pub fn few_reviews(reviews: &Reviews, quality: f64) -> Option<String> {
-    if reviews.total == 0 {
-        return None;
-    }
-    let percent = (f64::from(reviews.positive) * 100.0 / f64::from(reviews.total)).round();
-    let counted = (quality * 100.0).round();
-    let (noun, verb) = if reviews.total == 1 {
+pub fn few_reviews(few: FewReviews) -> String {
+    let (noun, verb) = if few.total == 1 {
         ("review", "it counts")
     } else {
         ("reviews", "they count")
     };
 
-    (percent - counted >= FEW_REVIEWS_GAP).then(|| {
-        format!(
-            "Only {} {noun}, so {verb} as {counted}%",
-            count(reviews.total)
-        )
-    })
+    format!(
+        "Only {} {noun}, so {verb} as {}%",
+        count(few.total),
+        few.counted_percent
+    )
 }
 
 pub fn bet(every: usize) -> String {
@@ -364,64 +350,6 @@ pub fn proton_tier(tier: ProtonTier) -> &'static str {
     }
 }
 
-/// With fewer reports than this, ProtonDB says too little to change the rating.
-const MIN_PROTONDB_REPORTS: u32 = 5;
-
-/// How well a game runs on Steam Deck, from Valve's verdict and ProtonDB's tier together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeckRating {
-    Great,
-    Good,
-    Rough,
-    Broken,
-}
-
-/// Valve sets the band and ProtonDB picks within it: ProtonDB moves Valve's verdict by one step at
-/// most, and only with enough reports. Without Valve, ProtonDB alone decides. `None` when neither
-/// says anything useful.
-pub fn deck_rating(deck: Option<SteamDeck>, protondb: Option<ProtonDb>) -> Option<DeckRating> {
-    use ProtonTier::{Borked, Bronze, Gold, Native, Pending, Platinum, Silver};
-
-    let tier = protondb
-        .filter(|protondb| protondb.reports >= MIN_PROTONDB_REPORTS && protondb.tier != Pending)
-        .map(|protondb| protondb.tier);
-    let rating = match (deck, tier) {
-        (Some(SteamDeck::Verified), _) => DeckRating::Great,
-        (Some(SteamDeck::Playable), Some(Silver | Bronze | Borked)) => DeckRating::Rough,
-        (Some(SteamDeck::Playable), _) => DeckRating::Good,
-        (Some(SteamDeck::Unsupported), Some(Platinum | Native | Gold)) => DeckRating::Rough,
-        (Some(SteamDeck::Unsupported), _) => DeckRating::Broken,
-        (None, Some(Platinum | Native)) => DeckRating::Great,
-        (None, Some(Gold)) => DeckRating::Good,
-        (None, Some(Silver | Bronze)) => DeckRating::Rough,
-        (None, Some(Borked)) => DeckRating::Broken,
-        (None, Some(Pending) | None) => return None,
-    };
-
-    Some(rating)
-}
-
-impl DeckRating {
-    /// Good or better: the game runs well enough on Steam Deck.
-    pub fn runs(self) -> bool {
-        matches!(self, DeckRating::Great | DeckRating::Good)
-    }
-}
-
-/// The checks of the report in the order of the tooltip: what fails, what to watch, the notes,
-/// then what works. Inside each group the order is Valve's.
-pub fn deck_order(checks: &[DeckCheck]) -> Vec<&DeckCheck> {
-    let mut ordered: Vec<&DeckCheck> = checks.iter().collect();
-    ordered.sort_by_key(|check| match check.result {
-        CheckResult::Failed => 0,
-        CheckResult::Warning => 1,
-        CheckResult::Note => 2,
-        CheckResult::Passed => 3,
-    });
-
-    ordered
-}
-
 pub fn protondb_line(protondb: Option<ProtonDb>) -> String {
     match protondb {
         Some(ProtonDb { tier, reports }) if reports > 0 => {
@@ -431,10 +359,6 @@ pub fn protondb_line(protondb: Option<ProtonDb>) -> String {
         }
         _ => "ProtonDB: no reports".to_string(),
     }
-}
-
-pub fn protondb_url(id: AppId) -> String {
-    format!("https://www.protondb.com/app/{}", id.0)
 }
 
 pub fn developers(developers: &[String]) -> Option<String> {
@@ -646,46 +570,9 @@ fn percent(share: f64) -> String {
     format!("{:.0}%", share * 100.0)
 }
 
-pub fn eneba_url(name: &str) -> String {
-    format!(
-        "https://www.eneba.com/it/store/all?drms%5B%5D=steam&regions%5B%5D=global&regions%5B%5D=europe&sortBy=PRICE_ASC&text={}",
-        search_text(name)
-    )
-}
-
-pub fn hltb_url(name: &str) -> String {
-    format!("https://howlongtobeat.com/?q={}", search_text(name))
-}
-
-pub fn play_url(id: AppId) -> String {
-    format!("steam://rungameid/{}", id.0)
-}
-
-pub fn library_url(id: AppId) -> String {
-    format!("steam://nav/games/details/{}", id.0)
-}
-
-/// The store page of a game in the Steam client.
-pub fn store_client_url(id: AppId) -> String {
-    format!("steam://store/{}", id.0)
-}
-
-fn search_text(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !"™®©".contains(*c)).collect();
-    let mut encoded = String::new();
-    for byte in name.trim().bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
-    use gamepalate_app::{Discount, SortBy};
+    use gamepalate_app::{Discount, SortBy, cost};
 
     use super::*;
 
@@ -1070,8 +957,8 @@ mod tests {
             }),
         };
 
-        assert_eq!(super::price(&price, &Currency::italian()), "14,99€");
-        assert_eq!(super::price(&price, &dollars()), "$14.99");
+        assert_eq!(super::price(cost(&price), &Currency::italian()), "14,99€");
+        assert_eq!(super::price(cost(&price), &dollars()), "$14.99");
         assert_eq!(discount(40), "−40%");
     }
 
@@ -1088,7 +975,7 @@ mod tests {
             discount: None,
         };
 
-        assert_eq!(super::price(&price, &yen), "¥9,020");
+        assert_eq!(super::price(cost(&price), &yen), "¥9,020");
     }
 
     #[test]
@@ -1098,13 +985,15 @@ mod tests {
             discount: None,
         };
 
-        assert_eq!(super::price(&price, &Currency::italian()), "Free");
+        assert_eq!(super::price(cost(&price), &Currency::italian()), "Free");
     }
 
     #[test]
     fn says_when_the_discount_ends() {
         let today = Date::constant(2026, 11, 2);
-        let ends = |days: i64| ends_in(Timestamp(NOW.0 + days * 24 * HOUR), &TimeZone::UTC, today);
+        let ends = |days: i64| {
+            ends_in(Timestamp(NOW.0 + days * 24 * HOUR), &TimeZone::UTC, today).map(ends_text)
+        };
 
         assert_eq!(ends(0), Some("Ends today".to_string()));
         assert_eq!(ends(1), Some("Ends tomorrow".to_string()));
@@ -1185,30 +1074,24 @@ mod tests {
     }
 
     #[test]
-    fn warns_only_when_few_reviews_count_less() {
-        let few = Reviews {
-            total: 20,
-            positive: 19,
-        };
-        let many = Reviews {
-            total: 43_506,
-            positive: 40_461,
+    fn says_how_few_reviews_count() {
+        let few = |total, counted_percent| FewReviews {
+            total,
+            shown_percent: 95,
+            counted_percent,
         };
 
         assert_eq!(
-            few_reviews(&few, 0.764).unwrap(),
+            few_reviews(few(20, 76)),
             "Only 20 reviews, so they count as 76%"
         );
-        assert_eq!(few_reviews(&many, 0.927), None);
         assert_eq!(
-            few_reviews(
-                &Reviews {
-                    total: 0,
-                    positive: 0
-                },
-                0.0
-            ),
-            None
+            few_reviews(few(1, 40)),
+            "Only 1 review, so it counts as 40%"
+        );
+        assert_eq!(
+            few_reviews(few(1_234, 76)),
+            "Only 1,234 reviews, so they count as 76%"
         );
     }
 
@@ -1254,83 +1137,6 @@ mod tests {
     }
 
     #[test]
-    fn valve_sets_the_band_and_protondb_picks_within_it() {
-        let rating = |deck, tier| deck_rating(Some(deck), proton(tier, 100));
-
-        assert_eq!(
-            rating(SteamDeck::Verified, ProtonTier::Borked),
-            Some(DeckRating::Great)
-        );
-        assert_eq!(
-            rating(SteamDeck::Playable, ProtonTier::Platinum),
-            Some(DeckRating::Good)
-        );
-        assert_eq!(
-            rating(SteamDeck::Playable, ProtonTier::Silver),
-            Some(DeckRating::Rough)
-        );
-        assert_eq!(
-            rating(SteamDeck::Unsupported, ProtonTier::Platinum),
-            Some(DeckRating::Rough)
-        );
-        assert_eq!(
-            rating(SteamDeck::Unsupported, ProtonTier::Silver),
-            Some(DeckRating::Broken)
-        );
-    }
-
-    #[test]
-    fn without_valve_protondb_decides() {
-        let rating = |tier| deck_rating(None, proton(tier, 100));
-
-        assert_eq!(rating(ProtonTier::Native), Some(DeckRating::Great));
-        assert_eq!(rating(ProtonTier::Gold), Some(DeckRating::Good));
-        assert_eq!(rating(ProtonTier::Bronze), Some(DeckRating::Rough));
-        assert_eq!(rating(ProtonTier::Borked), Some(DeckRating::Broken));
-        assert_eq!(rating(ProtonTier::Pending), None);
-        assert_eq!(deck_rating(None, None), None);
-    }
-
-    #[test]
-    fn good_and_better_run() {
-        assert!(DeckRating::Great.runs());
-        assert!(DeckRating::Good.runs());
-        assert!(!DeckRating::Rough.runs());
-        assert!(!DeckRating::Broken.runs());
-    }
-
-    #[test]
-    fn a_few_protondb_reports_do_not_count() {
-        assert_eq!(deck_rating(None, proton(ProtonTier::Platinum, 4)), None);
-        assert_eq!(
-            deck_rating(Some(SteamDeck::Playable), proton(ProtonTier::Borked, 4)),
-            Some(DeckRating::Good)
-        );
-        assert_eq!(
-            deck_rating(None, proton(ProtonTier::Platinum, 5)),
-            Some(DeckRating::Great)
-        );
-    }
-
-    #[test]
-    fn the_tooltip_lists_failures_then_warnings_then_notes_then_what_works() {
-        let check = |result, text| DeckCheck { result, text };
-        let checks = [
-            check(CheckResult::Passed, "a"),
-            check(CheckResult::Note, "b"),
-            check(CheckResult::Warning, "c"),
-            check(CheckResult::Passed, "d"),
-            check(CheckResult::Failed, "e"),
-            check(CheckResult::Warning, "f"),
-        ];
-
-        let texts: Vec<&str> = deck_order(&checks).iter().map(|c| c.text).collect();
-
-        assert_eq!(texts, ["e", "c", "f", "b", "a", "d"]);
-        assert!(deck_order(&[]).is_empty());
-    }
-
-    #[test]
     fn the_protondb_line_counts_the_reports() {
         assert_eq!(
             protondb_line(proton(ProtonTier::Gold, 2797)),
@@ -1345,14 +1151,6 @@ mod tests {
             "ProtonDB: no reports"
         );
         assert_eq!(protondb_line(None), "ProtonDB: no reports");
-    }
-
-    #[test]
-    fn the_protondb_page_is_the_one_of_the_game() {
-        assert_eq!(
-            protondb_url(AppId(1085660)),
-            "https://www.protondb.com/app/1085660"
-        );
     }
 
     #[test]
@@ -1395,24 +1193,5 @@ mod tests {
             voted("Firewatch", Pick::Vote(VoteKind::NotForMe)),
             "Firewatch: voted Not for me"
         );
-    }
-
-    #[test]
-    fn searches_by_name_without_trademarks() {
-        assert_eq!(
-            hltb_url("Hades™ II: Café & Co. "),
-            "https://howlongtobeat.com/?q=Hades%20II%3A%20Caf%C3%A9%20%26%20Co."
-        );
-        assert!(eneba_url("Celeste").ends_with("&text=Celeste"));
-    }
-
-    #[test]
-    fn opens_a_game_in_steam_by_its_app_id() {
-        assert_eq!(play_url(AppId(1145360)), "steam://rungameid/1145360");
-        assert_eq!(
-            library_url(AppId(1145360)),
-            "steam://nav/games/details/1145360"
-        );
-        assert_eq!(store_client_url(AppId(1145360)), "steam://store/1145360");
     }
 }

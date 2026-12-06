@@ -978,7 +978,10 @@ impl Discover {
 
     fn why<'a>(&self, game: Shown<'a>) -> Option<Element<'a, Message>> {
         let lines = match game {
-            Shown::Released(game) => vec![format::few_reviews(&game.reviews, game.quality)?],
+            Shown::Released(game) => vec![format::few_reviews(gamepalate_app::few_reviews(
+                &game.reviews,
+                game.quality,
+            )?)],
             Shown::Upcoming(game) => creator_lines(
                 game.liked_developer.as_deref(),
                 game.liked_franchise.as_deref(),
