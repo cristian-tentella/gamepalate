@@ -15,6 +15,7 @@ pub mod families;
 mod images;
 pub mod install;
 pub mod library;
+pub mod links;
 mod lock;
 pub mod log;
 pub mod names;
@@ -76,6 +77,7 @@ pub use gamepalate_steam::{
     description::{Block, Span},
     transport::SteamError,
 };
+pub use links::{eneba_url, hltb_url, library_url, play_url, protondb_url, store_client_url};
 pub mod trailer {
     pub use gamepalate_steam::trailer::{
         AudioRendition, Manifest, Segments, TrailerDownloader, TrailerError, VideoRendition,
@@ -95,7 +97,7 @@ pub use gamepalate_store::gui::{
 pub use images::{DecodedImage, ImageKind, LoadImageError};
 pub use library::{
     FoundGame, GameCorrection, GameCorrectionError, GameStanding, GameView, LibraryGameView,
-    LibraryView, PlayedElsewhereError,
+    LibraryView, PlayedElsewhereError, Weight,
 };
 pub use profile::{
     CorrectedGameView, CorrectionsView, FamilyView, HoursGame, ProfileView, SourceView, TagView,

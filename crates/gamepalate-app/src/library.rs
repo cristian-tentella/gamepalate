@@ -22,7 +22,7 @@ use gamepalate_store::{
 
 use crate::{
     families::automatic_family_names,
-    names::{game_label, tag_name},
+    names::{folded, game_label, tag_name},
 };
 
 const GAME_TAGS: usize = 3;
@@ -58,6 +58,49 @@ pub struct LibraryGameView {
     pub correction: GameCorrection,
     pub families: Vec<String>,
     pub held_out: bool,
+}
+
+/// Why a game weighs what it does in the taste: its place among the games that count, or the
+/// reason it does not count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Weight {
+    Counts {
+        /// From 1, the heaviest first.
+        rank: usize,
+        of: usize,
+        times_average: f64,
+    },
+    UnderMinHours,
+    Zeroed,
+    NoTags,
+}
+
+impl LibraryGameView {
+    pub fn weight(&self, view: &LibraryView) -> Weight {
+        if self.counts {
+            let counting: Vec<&LibraryGameView> =
+                view.games.iter().filter(|other| other.counts).collect();
+            let name = folded(&self.name);
+            let heavier = counting
+                .iter()
+                .filter(|other| {
+                    other.share > self.share
+                        || (other.share == self.share && folded(&other.name) < name)
+                })
+                .count();
+            Weight::Counts {
+                rank: heavier + 1,
+                of: counting.len(),
+                times_average: self.share * counting.len() as f64,
+            }
+        } else if self.hours < view.min_hours {
+            Weight::UnderMinHours
+        } else if self.correction.multiplier == Some(0.0) {
+            Weight::Zeroed
+        } else {
+            Weight::NoTags
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1327,5 +1370,122 @@ mod tests {
             )
         );
         assert!(!path.exists());
+    }
+
+    fn weighed(id: u32, name: &str, counts: bool, share: f64, hours: f64) -> LibraryGameView {
+        LibraryGameView {
+            id: AppId(id),
+            name: name.to_string(),
+            owned_hours: None,
+            borrowed: false,
+            recent: false,
+            wishlist: false,
+            followed: false,
+            elsewhere: false,
+            elsewhere_only: false,
+            hours,
+            source: HoursSource::Played,
+            counts,
+            share,
+            tags: Vec::new(),
+            correction: GameCorrection::default(),
+            families: Vec::new(),
+            held_out: false,
+        }
+    }
+
+    fn view_with(games: Vec<LibraryGameView>) -> LibraryView {
+        LibraryView {
+            games,
+            families: Vec::new(),
+            automatic_families: Vec::new(),
+            min_hours: 2.0,
+            wishlist_hours: 0.0,
+            followed_hours: 0.0,
+            elsewhere_hours: 0.0,
+            dampen: 0.5,
+        }
+    }
+
+    #[test]
+    fn the_weight_ranks_the_games_that_count_heaviest_first() {
+        let view = view_with(vec![
+            weighed(1, "Beta", true, 0.3, 50.0),
+            weighed(2, "Alpha", true, 0.5, 80.0),
+            weighed(3, "Gamma", true, 0.2, 20.0),
+        ]);
+
+        assert_eq!(
+            view.games[1].weight(&view),
+            Weight::Counts {
+                rank: 1,
+                of: 3,
+                times_average: 1.5
+            }
+        );
+        assert_eq!(
+            view.games[2].weight(&view),
+            Weight::Counts {
+                rank: 3,
+                of: 3,
+                times_average: 0.6000000000000001
+            }
+        );
+    }
+
+    #[test]
+    fn the_weight_breaks_a_tie_by_name_without_case() {
+        let view = view_with(vec![
+            weighed(1, "beta", true, 0.25, 10.0),
+            weighed(2, "Alpha", true, 0.25, 10.0),
+            weighed(3, "Zed", true, 0.5, 10.0),
+        ]);
+        let rank = |game: &LibraryGameView| match game.weight(&view) {
+            Weight::Counts { rank, .. } => rank,
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(rank(&view.games[1]), 2);
+        assert_eq!(rank(&view.games[0]), 3);
+    }
+
+    #[test]
+    fn the_weight_does_not_count_the_games_that_do_not_count() {
+        let view = view_with(vec![
+            weighed(1, "Alpha", true, 1.0, 10.0),
+            weighed(2, "Aardvark", false, 0.0, 10.0),
+        ]);
+
+        assert_eq!(
+            view.games[0].weight(&view),
+            Weight::Counts {
+                rank: 1,
+                of: 1,
+                times_average: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_weight_says_why_a_game_does_not_count() {
+        let view = view_with(Vec::new());
+        let under = weighed(1, "A", false, 0.0, 1.0);
+        let zeroed = LibraryGameView {
+            correction: GameCorrection {
+                multiplier: Some(0.0),
+                hidden: false,
+            },
+            ..weighed(2, "B", false, 0.0, 10.0)
+        };
+        let untagged = weighed(3, "C", false, 0.0, 10.0);
+        let zeroed_and_under = LibraryGameView {
+            hours: 1.0,
+            ..zeroed.clone()
+        };
+
+        assert_eq!(under.weight(&view), Weight::UnderMinHours);
+        assert_eq!(zeroed.weight(&view), Weight::Zeroed);
+        assert_eq!(untagged.weight(&view), Weight::NoTags);
+        assert_eq!(zeroed_and_under.weight(&view), Weight::UnderMinHours);
     }
 }
