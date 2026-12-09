@@ -1,13 +1,15 @@
+mod ending;
 pub(crate) mod filters;
 
 use std::{sync::Arc, time::Duration};
 
 use gamepalate_app::{
-    AppId, Gamepalate, SaveChange, SearchOptions, TrailerPlace, UpcomingOptions, VoteKind,
+    AppId, Gamepalate, LooseningKind, SaveChange, SearchOptions, TrailerPlace, UpcomingOptions,
+    VoteKind,
     discover::{
         Action as GameAction, ActionError, Answer, Creator, DiscoverModel, DiscoverNote, Effects,
-        Empty, Event as DiscoverEvent, Input, ListOptions, ListState, Shown, Side, acts_on,
-        liked_creators,
+        Empty, Event as DiscoverEvent, Input, ListOptions, ListState, NEW_MIN_REVIEWS, Shown, Side,
+        acts_on, liked_creators,
     },
 };
 use iced::{
@@ -72,6 +74,7 @@ pub struct Discover {
     model: DiscoverModel,
     sources: Vec<Source>,
     panel: Panel,
+    new_panel: Panel,
     upcoming_panel: Panel,
     panel_open: bool,
     toasts: Toasts,
@@ -99,6 +102,8 @@ pub enum Message {
     CloseFilters,
     ResetFilters,
     UndoFilters,
+    KeepGoing,
+    Loosen(LooseningKind),
     Previous,
     Later,
     Vote(Pick),
@@ -134,7 +139,8 @@ impl Discover {
                 options,
             )
         };
-        let released_panel = panel(&start.options);
+        let released_panel = panel(&start.options).with_years();
+        let new_panel = panel(&start.new).for_new();
         let upcoming_panel = panel(&filters::upcoming_search(&start.upcoming)).for_upcoming();
         let sources = filters::sources(start.families.clone());
         let (model, effects) = DiscoverModel::open(start);
@@ -143,6 +149,7 @@ impl Discover {
             model,
             sources,
             panel: released_panel,
+            new_panel,
             upcoming_panel,
             panel_open: false,
             toasts: Toasts::default(),
@@ -226,6 +233,8 @@ impl Discover {
             Message::Undo => return self.input(Input::UndoPlayed),
             Message::ResetFilters => return self.input(Input::Reset),
             Message::UndoFilters => return self.input(Input::Undo),
+            Message::KeepGoing => return self.input(Input::KeepGoing),
+            Message::Loosen(kind) => return self.input(Input::Loosen(kind)),
             Message::Save => {
                 if let Some(id) = self.current().map(Shown::id)
                     && acts_on(self.model.side(), GameAction::Save)
@@ -282,11 +291,18 @@ impl Discover {
                 return self.input(Input::Change(ListOptions::Upcoming(options)));
             }
             Message::Sort(Sort(sort)) => {
-                let options = SearchOptions {
+                let sorted = |options: &SearchOptions| SearchOptions {
                     sort,
-                    ..self.model.released().options().clone()
+                    ..options.clone()
                 };
-                return self.input(Input::Change(ListOptions::Released(options)));
+                let options = match self.model.side() {
+                    Side::Released => {
+                        ListOptions::Released(sorted(self.model.released().options()))
+                    }
+                    Side::New => ListOptions::New(sorted(self.model.fresh().options())),
+                    Side::Upcoming => return Task::none(),
+                };
+                return self.input(Input::Change(options));
             }
             Message::Filters(message) => return self.change_filters(message),
             Message::ToggleFilters if self.panel_open => self.panel_open = false,
@@ -301,7 +317,12 @@ impl Discover {
                         ListOptions::Upcoming(self.model.upcoming().options().clone())
                     }
                 };
-                show_options(&mut self.panel, &mut self.upcoming_panel, &options);
+                show_options(
+                    &mut self.panel,
+                    &mut self.new_panel,
+                    &mut self.upcoming_panel,
+                    &options,
+                );
             }
             Message::CloseFilters => self.panel_open = false,
             Message::EndFlash(id) => {
@@ -350,7 +371,12 @@ impl Discover {
                 self.show_toast(error.to_string())
             }
             DiscoverEvent::ShowOptions(options) => {
-                show_options(&mut self.panel, &mut self.upcoming_panel, &options);
+                show_options(
+                    &mut self.panel,
+                    &mut self.new_panel,
+                    &mut self.upcoming_panel,
+                    &options,
+                );
                 Task::none()
             }
             DiscoverEvent::OptionsNotSaved(error) => self.show_toast(error.to_string()),
@@ -486,18 +512,18 @@ impl Discover {
         );
         let layout = Layout::new(game_size, showcase::max_screenshot_width(scale));
         let (left, right) = bar_edges(size.width, layout.width());
-        let upcoming = self.model.side() == Side::Upcoming;
-        let released_options = self.model.released().options();
+        let side = self.model.side();
+        let upcoming = side == Side::Upcoming;
         let upcoming_options = self.model.upcoming().options();
-        let search = if upcoming {
-            filters::upcoming_search(upcoming_options)
-        } else {
-            released_options.clone()
+        let search = match side {
+            Side::Released => self.model.released().options().clone(),
+            Side::New => self.model.fresh().options().clone(),
+            Side::Upcoming => filters::upcoming_search(upcoming_options),
         };
-        let updating = if upcoming {
-            self.model.upcoming().is_updating()
-        } else {
-            self.model.released().is_updating()
+        let updating = match side {
+            Side::Released => self.model.released().is_updating(),
+            Side::New => self.model.fresh().is_updating(),
+            Side::Upcoming => self.model.upcoming().is_updating(),
         };
         let summary = if updating {
             Some("Updating…".to_string())
@@ -517,7 +543,7 @@ impl Discover {
             .menu_style(style::menu)
             .into()
         } else {
-            let (sorts, sort) = filters::sorts(released_options);
+            let (sorts, sort) = filters::sorts(&search);
             pick_list(sorts, Some(sort), Message::Sort)
                 .text_size(font::NOTE_SIZE)
                 .padding([4, 8])
@@ -525,10 +551,16 @@ impl Discover {
                 .menu_style(style::menu)
                 .into()
         };
-        let sides = game::segmented(vec![
-            ("Released", !upcoming, Message::Side(Side::Released)),
-            ("Upcoming", upcoming, Message::Side(Side::Upcoming)),
-        ]);
+        let sides = game::segmented(
+            [
+                ("Released", Side::Released),
+                ("New", Side::New),
+                ("Upcoming", Side::Upcoming),
+            ]
+            .into_iter()
+            .map(|(name, choice)| (name, choice == side, Message::Side(choice)))
+            .collect(),
+        );
         let from = row![
             text("From").size(font::NOTE_SIZE).style(style::muted),
             container(
@@ -602,10 +634,10 @@ impl Discover {
             .width(Fill)
             .height(FILTERS_HEIGHT)
             .align_y(Center);
-        let panel = if upcoming {
-            &self.upcoming_panel
-        } else {
-            &self.panel
+        let panel = match side {
+            Side::Released => &self.panel,
+            Side::New => &self.new_panel,
+            Side::Upcoming => &self.upcoming_panel,
         };
         let popup = self.panel_open.then(|| {
             let panel = container(scrollable(panel.view().map(Message::Filters)).spacing(8))
@@ -624,10 +656,10 @@ impl Discover {
             .width(Fill)
             .height(Fill)
             .clip(true);
-        let shown = if upcoming {
-            self.model.upcoming().queue().is_some()
-        } else {
-            self.model.released().queue().is_some()
+        let shown = match side {
+            Side::Released => self.model.released().queue().is_some(),
+            Side::New => self.model.fresh().queue().is_some(),
+            Side::Upcoming => self.model.upcoming().queue().is_some(),
         };
         let veil = (updating && shown).then(|| {
             container(text("Updating…").style(style::muted))
@@ -635,18 +667,26 @@ impl Discover {
                 .style(style::veil)
         });
         let main = stack![game].push(veil).push(toast);
-        let votes = container(
-            container(self.vote_row(size.width - left - right, layout)).height(VOTE_HEIGHT),
-        )
-        .padding(
-            padding::top(VOTES_PADDING)
-                .bottom(VOTES_PADDING)
-                .left(left)
-                .right(right),
-        )
-        .width(Fill);
+        // The page at the end has no game to vote on.
+        let votes = self.model.running_low().is_none().then(|| {
+            container(
+                container(self.vote_row(size.width - left - right, layout)).height(VOTE_HEIGHT),
+            )
+            .padding(
+                padding::top(VOTES_PADDING)
+                    .bottom(VOTES_PADDING)
+                    .left(left)
+                    .right(right),
+            )
+            .width(Fill)
+        });
 
-        let below = stack![column![main, style::separator(), votes]].push(popup);
+        let below = stack![
+            column![main]
+                .push(votes.is_some().then(style::separator))
+                .push(votes)
+        ]
+        .push(popup);
 
         column![filters, style::separator(), below].into()
     }
@@ -663,7 +703,7 @@ impl Discover {
             save_space + if compact { 0.0 } else { HINT_WIDTH },
         );
         let game = self.current();
-        let released = self.model.side() == Side::Released;
+        let released = self.model.side() != Side::Upcoming;
         let hints = (!compact).then(|| {
             let moves: Element<'_, Message> = if released {
                 game::moves(
@@ -744,7 +784,7 @@ impl Discover {
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
         let action = match self.model.side() {
             Side::Released => self.panel.update(self.model.released().options(), message),
-            Side::New => self.panel.update(self.model.fresh().options(), message),
+            Side::New => self.new_panel.update(self.model.fresh().options(), message),
             Side::Upcoming => {
                 let search = filters::upcoming_search(self.model.upcoming().options());
                 self.upcoming_panel.update(&search, message)
@@ -936,6 +976,12 @@ impl Discover {
     }
 
     fn game(&self, layout: Layout, height: f32, scale: f32) -> Element<'_, Message> {
+        if let Some(low) = self.model.running_low() {
+            let failed = matches!(self.model.fresh().state(), ListState::Failed(_));
+            let new = ending::offers_new(&low, failed).then(|| self.new_min_reviews());
+
+            return ending::view(&low, new);
+        }
         let content = match self.model.side() {
             Side::Released => self.list(self.model.released().state(), layout, height, scale),
             Side::New => self.list(self.model.fresh().state(), layout, height, scale),
@@ -967,6 +1013,17 @@ impl Discover {
                 Some(game) => self.card(queue.is_waiting(), game, layout, height, scale),
             },
         }
+    }
+
+    /// The minimum reviews of New, as its options have them or the config says.
+    fn new_min_reviews(&self) -> u32 {
+        self.model
+            .fresh()
+            .options()
+            .filters
+            .min_reviews
+            .or(self.gamepalate.config_filters().min_reviews)
+            .unwrap_or(NEW_MIN_REVIEWS)
     }
 
     fn empty(&self) -> Element<'_, Message> {
@@ -1059,19 +1116,25 @@ impl Discover {
     }
 }
 
+fn show_options(
+    released: &mut Panel,
+    new: &mut Panel,
+    upcoming: &mut Panel,
+    options: &ListOptions,
+) {
+    match options {
+        ListOptions::Released(options) => released.show(options),
+        ListOptions::New(options) => new.show(options),
+        ListOptions::Upcoming(options) => upcoming.show(&filters::upcoming_search(options)),
+    }
+}
+
 fn small_button(label: &str, message: Message) -> Element<'_, Message> {
     button(text(label).size(font::NOTE_SIZE))
         .style(style::primary)
         .padding([4, 12])
         .on_press(message)
         .into()
-}
-
-fn show_options(released: &mut Panel, upcoming: &mut Panel, options: &ListOptions) {
-    match options {
-        ListOptions::Released(options) | ListOptions::New(options) => released.show(options),
-        ListOptions::Upcoming(options) => upcoming.show(&filters::upcoming_search(options)),
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1706,18 +1769,29 @@ mod tests {
             )
         };
         let plain = SearchOptions::default();
-        let mut released = panel(&plain);
+        let mut released = panel(&plain).with_years();
+        let mut new = panel(&plain).for_new();
         let mut upcoming = panel(&plain).for_upcoming();
         let mut back = SearchOptions::default();
         back.filters.max_price_cents = Some(1500);
+        let mut fresh = SearchOptions::default();
+        fresh.filters.min_reviews = Some(100);
 
         show_options(
             &mut released,
+            &mut new,
             &mut upcoming,
             &ListOptions::Released(back.clone()),
         );
         show_options(
             &mut released,
+            &mut new,
+            &mut upcoming,
+            &ListOptions::New(fresh),
+        );
+        show_options(
+            &mut released,
+            &mut new,
             &mut upcoming,
             &ListOptions::Upcoming(UpcomingOptions {
                 without_early_access: Some(true),
@@ -1729,6 +1803,12 @@ mod tests {
             panic!("the panel of Released shows the options");
         };
         assert_eq!(shown.filters.max_price_cents, Some(1500));
+        assert_eq!(shown.filters.min_reviews, None);
+        let Action::Search(shown) = new.update(&plain, filters::Message::Done) else {
+            panic!("the panel of New shows the options");
+        };
+        assert_eq!(shown.filters.min_reviews, Some(100));
+        assert_eq!(shown.filters.max_price_cents, None);
         let Action::Search(shown) = upcoming.update(&plain, filters::Message::Done) else {
             panic!("the panel of Upcoming shows the options");
         };

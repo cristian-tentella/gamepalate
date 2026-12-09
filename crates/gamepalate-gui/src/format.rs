@@ -1,7 +1,7 @@
 use gamepalate_app::{
     Blame, Controller, Cost, Currency, DiscoverPlace, EndsIn, FewReviews, KnownFrom, LeftOut,
-    Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions, SteamDeck, Timestamp,
-    VoteKind, ends_in, reviews::Review, settings::KeySource,
+    LooseningKind, Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions,
+    SteamDeck, Timestamp, VoteKind, ends_in, reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -100,6 +100,13 @@ pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
     if let Some(percent) = filters.min_positive_percent {
         parts.push(format!("≥ {percent}% positive"));
     }
+    match (filters.release_from_year, filters.release_to_year) {
+        (Some(first), Some(last)) if first == last => parts.push(format!("Released in {first}")),
+        (Some(first), Some(last)) => parts.push(format!("Released {first}–{last}")),
+        (Some(first), None) => parts.push(format!("Released ≥ {first}")),
+        (None, Some(last)) => parts.push(format!("Released ≤ {last}")),
+        (None, None) => {}
+    }
     match filters.without_early_access {
         Some(true) => parts.push("No early access".to_string()),
         Some(false) => parts.push("Early access included".to_string()),
@@ -131,6 +138,63 @@ pub fn empty_because(blame: Option<&Blame>) -> String {
         "No game passes your filters. Try loosening {}, which removed {games}.",
         blame.filter
     )
+}
+
+/// The line of the panel of New that says what it shows.
+pub fn new_note(days: u32) -> String {
+    format!("New shows the games out in the last {days} days")
+}
+
+/// The title of the page that takes the place of the game when Released runs low.
+pub fn end_title(left: usize) -> &'static str {
+    match left {
+        0 => "No game passes your filters",
+        _ => "You've seen most of what passes your filters",
+    }
+}
+
+pub fn end_note(left: usize) -> String {
+    match left {
+        0 => "Each choice below brings games back".to_string(),
+        1 => "Only 1 game is left. Each choice below brings more.".to_string(),
+        left => format!(
+            "Only {} games are left. Each choice below brings more.",
+            grouped(left)
+        ),
+    }
+}
+
+pub fn new_releases_line(days: u32, min_reviews: u32) -> String {
+    format!(
+        "Out in the last {days} days, at least {} reviews",
+        count(min_reviews)
+    )
+}
+
+/// What a step that widens the filters does.
+pub fn loosening(kind: LooseningKind) -> String {
+    match kind {
+        LooseningKind::MinReviews(min) => format!("Lower the minimum reviews to {}", count(min)),
+        LooseningKind::MinPositivePercent(percent) => format!("Accept {percent}% positive"),
+        LooseningKind::AnyReleaseYear => "Show every release year".to_string(),
+    }
+}
+
+/// The games a step brings back.
+pub fn gain(games: usize) -> String {
+    format!("+{}", grouped(games))
+}
+
+pub fn keep_going(left: usize) -> String {
+    match left {
+        1 => "Keep going with the 1 game left".to_string(),
+        left => format!("Keep going with the {} games left", grouped(left)),
+    }
+}
+
+/// A number of games, with the separator of the thousands.
+pub fn grouped(number: usize) -> String {
+    count(u32::try_from(number).unwrap_or(u32::MAX))
 }
 
 pub fn votes_this_session(session: usize) -> String {
@@ -956,6 +1020,86 @@ mod tests {
             filters(&options, &Currency::italian()),
             Some("4,99€–20,00€ · ≥ 1,000 reviews · Tags: Metroidvania, Souls-like".to_string())
         );
+    }
+
+    #[test]
+    fn names_the_release_years_after_the_positive_reviews() {
+        let years = |first, last| {
+            let mut options = SearchOptions::default();
+            options.filters.min_positive_percent = Some(85);
+            options.filters.release_from_year = first;
+            options.filters.release_to_year = last;
+            options.filters.tags = vec!["Puzzle".to_string()];
+            filters(&options, &Currency::italian())
+        };
+
+        assert_eq!(
+            years(Some(2024), Some(2026)),
+            Some("≥ 85% positive · Released 2024–2026 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(Some(2024), None),
+            Some("≥ 85% positive · Released ≥ 2024 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(None, Some(2019)),
+            Some("≥ 85% positive · Released ≤ 2019 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(Some(2019), Some(2019)),
+            Some("≥ 85% positive · Released in 2019 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(None, None),
+            Some("≥ 85% positive · Tags: Puzzle".to_string())
+        );
+    }
+
+    #[test]
+    fn the_end_of_released_says_how_many_games_are_left() {
+        assert_eq!(
+            end_title(109),
+            "You've seen most of what passes your filters"
+        );
+        assert_eq!(
+            end_note(109),
+            "Only 109 games are left. Each choice below brings more."
+        );
+        assert_eq!(
+            end_note(1),
+            "Only 1 game is left. Each choice below brings more."
+        );
+        assert_eq!(end_title(0), "No game passes your filters");
+        assert_eq!(end_note(0), "Each choice below brings games back");
+        assert_eq!(keep_going(109), "Keep going with the 109 games left");
+        assert_eq!(keep_going(1), "Keep going with the 1 game left");
+    }
+
+    #[test]
+    fn the_ways_to_find_more_say_what_they_do_and_what_they_bring() {
+        assert_eq!(
+            loosening(LooseningKind::MinReviews(200)),
+            "Lower the minimum reviews to 200"
+        );
+        assert_eq!(
+            loosening(LooseningKind::MinReviews(1_000)),
+            "Lower the minimum reviews to 1,000"
+        );
+        assert_eq!(
+            loosening(LooseningKind::MinPositivePercent(80)),
+            "Accept 80% positive"
+        );
+        assert_eq!(
+            loosening(LooseningKind::AnyReleaseYear),
+            "Show every release year"
+        );
+        assert_eq!(gain(1058), "+1,058");
+        assert_eq!(gain(9), "+9");
+        assert_eq!(
+            new_releases_line(90, 100),
+            "Out in the last 90 days, at least 100 reviews"
+        );
+        assert_eq!(new_note(90), "New shows the games out in the last 90 days");
     }
 
     #[test]
