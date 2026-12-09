@@ -53,6 +53,15 @@ pub struct VoteError {
     pub(super) source: VotesError,
 }
 
+/// Why the note of a vote did not change.
+#[derive(Debug, thiserror::Error)]
+pub enum NoteError {
+    #[error("only a game with a vote can have a note")]
+    NoVote,
+    #[error(transparent)]
+    Vote(#[from] VoteError),
+}
+
 /// What changes in Save on a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveChange {
@@ -91,6 +100,30 @@ fn saved_vote(
 ) -> Result<Votes, VoteError> {
     let mut changed = votes.clone();
     cast(&mut changed, id, vote);
+    save_votes(path, &changed, name).map_err(|source| VoteError {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(changed)
+}
+
+/// The votes with the note of `id` set to `note`, normalized; without a vote, nothing is saved.
+fn noted_vote(
+    path: &Path,
+    votes: &Votes,
+    id: AppId,
+    note: Option<String>,
+    name: impl Fn(AppId) -> Option<String>,
+) -> Result<Votes, NoteError> {
+    let vote = votes.get(&id).ok_or(NoteError::NoVote)?;
+    let mut changed = votes.clone();
+    changed.insert(
+        id,
+        Vote {
+            note: note.as_deref().and_then(note_text),
+            ..vote.clone()
+        },
+    );
     save_votes(path, &changed, name).map_err(|source| VoteError {
         path: path.to_path_buf(),
         source,
@@ -139,6 +172,9 @@ fn saved_change(
                 SaveChange::RemoveFrom(list) => {
                     saved.lists.remove(&list);
                 }
+            }
+            if new_vote.note.is_some() {
+                saved.note = new_vote.note.clone();
             }
             if saved == *vote {
                 return Ok(changed);
@@ -248,14 +284,28 @@ pub(super) fn games_passing(
         .collect())
 }
 
+/// The most characters of a note.
+pub const MAX_NOTE_CHARS: usize = 140;
+
+/// A note as it is kept: one line, trimmed, cut at [`MAX_NOTE_CHARS`] characters. None when
+/// nothing is left, which is no note.
+pub fn note_text(text: &str) -> Option<String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let note: String = line.chars().take(MAX_NOTE_CHARS).collect();
+    let note = note.trim_end();
+    (!note.is_empty()).then(|| note.to_string())
+}
+
 impl Gamepalate {
     /// `searched` marks a vote given to a game looked up by name rather than recommended.
+    /// `note` is kept as it is given (see [`note_text`]); without one, the note the game had stays.
     pub fn vote(
         &self,
         id: AppId,
         kind: VoteKind,
         bet: bool,
         searched: bool,
+        note: Option<String>,
     ) -> Result<(), VoteError> {
         let mut votes = self.write_votes();
         let now = jiff::Zoned::now();
@@ -269,6 +319,7 @@ impl Gamepalate {
                 at: Some(at),
                 bet,
                 searched,
+                note,
                 ..Vote::new(kind, &date)
             },
             |id| self.saved_name(id),
@@ -288,6 +339,7 @@ impl Gamepalate {
         change: SaveChange,
         bet: bool,
         searched: bool,
+        note: Option<String>,
     ) -> Result<(), SaveError> {
         let owned = change.saves()
             && self.with_inputs(|inputs| {
@@ -300,6 +352,7 @@ impl Gamepalate {
             at: Some(Timestamp(now.timestamp().as_millisecond())),
             bet,
             searched,
+            note,
             ..Vote::new(VoteKind::WouldTry, &now.date().to_string())
         };
         *votes = saved_change(
@@ -313,6 +366,17 @@ impl Gamepalate {
             |id| self.saved_name(id),
         )
         .inspect_err(failed("could not change the saved game"))?;
+        Ok(())
+    }
+
+    /// Changes the note of the game's vote, and takes it off when `note` is None or empty. The
+    /// game needs a vote, or nothing is saved.
+    pub fn set_note(&self, id: AppId, note: Option<String>) -> Result<(), NoteError> {
+        let mut votes = self.write_votes();
+        *votes = noted_vote(&self.data_dir.join("votes.toml"), &votes, id, note, |id| {
+            self.saved_name(id)
+        })
+        .inspect_err(failed("could not save the note"))?;
         Ok(())
     }
 
@@ -395,6 +459,114 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains(
             "620 = { vote = \"would_try\", date = \"2026-10-30\", at = 1762500000000, bet = true } # Portal 2"
         ));
+    }
+
+    #[test]
+    fn a_note_is_one_trimmed_line_of_at_most_140_characters() {
+        assert_eq!(
+            note_text(
+                "  a 
+	 b   c "
+            ),
+            Some("a b c".to_string())
+        );
+        assert_eq!(
+            note_text(
+                " 
+ "
+            ),
+            None
+        );
+        assert_eq!(note_text(""), None);
+        let long = "é".repeat(300);
+        let note = note_text(&long).unwrap();
+        assert_eq!(note.chars().count(), MAX_NOTE_CHARS);
+        assert_eq!(note, "é".repeat(140));
+        assert_eq!(
+            note_text(&format!("{} x", "a".repeat(139))),
+            Some("a".repeat(139))
+        );
+    }
+
+    fn noted(path: &Path, votes: &Votes, note: Option<&str>) -> Result<Votes, NoteError> {
+        noted_vote(path, votes, AppId(620), note.map(str::to_string), |_| None)
+    }
+
+    #[test]
+    fn a_note_is_set_on_a_vote_and_taken_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("votes.toml");
+        let votes = vote_in(&path, &Votes::new()).unwrap();
+
+        let votes = noted(&path, &votes, Some("  wait   for a sale ")).unwrap();
+        assert_eq!(votes[&AppId(620)].note.as_deref(), Some("wait for a sale"));
+        assert_eq!(
+            gamepalate_store::votes::load_votes(&path).unwrap().votes,
+            votes
+        );
+
+        let votes = noted(&path, &votes, Some("   ")).unwrap();
+        assert_eq!(votes[&AppId(620)].note, None);
+        assert!(votes[&AppId(620)].bet);
+    }
+
+    #[test]
+    fn a_note_on_a_game_without_a_vote_is_refused_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("votes.toml");
+
+        let error = noted(&path, &Votes::new(), Some("x")).unwrap_err();
+
+        assert!(matches!(error, NoteError::NoVote));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_change_of_vote_keeps_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("votes.toml");
+        let vote = |kind, note: Option<&str>| Vote {
+            note: note.map(str::to_string),
+            ..Vote::new(kind, "2026-12-09")
+        };
+        let name = |_| None;
+
+        let votes = saved_vote(
+            &path,
+            &Votes::new(),
+            AppId(1),
+            vote(VoteKind::Later, Some("why")),
+            name,
+        )
+        .unwrap();
+        let votes = saved_vote(
+            &path,
+            &votes,
+            AppId(1),
+            vote(VoteKind::WouldTry, None),
+            name,
+        )
+        .unwrap();
+        assert_eq!(votes[&AppId(1)].note.as_deref(), Some("why"));
+
+        let votes = saved_vote(
+            &path,
+            &votes,
+            AppId(1),
+            vote(VoteKind::NotForMe, Some("new")),
+            name,
+        )
+        .unwrap();
+        assert_eq!(votes[&AppId(1)].note.as_deref(), Some("new"));
+        let votes = saved_vote(
+            &path,
+            &votes,
+            AppId(1),
+            vote(VoteKind::WouldTry, None),
+            name,
+        )
+        .unwrap();
+        assert_eq!(votes[&AppId(1)].note.as_deref(), Some("new"));
     }
 
     const NOW: i64 = 1_794_835_200_000;

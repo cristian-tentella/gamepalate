@@ -380,6 +380,7 @@ impl Discover {
                 ActionError::Vote(error) => error.to_string(),
                 ActionError::Played(error) => sentence(&error.to_string()),
                 ActionError::Save(error) => error.to_string(),
+                ActionError::Note(error) => error.to_string(),
             }),
         }
     }

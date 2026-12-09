@@ -163,7 +163,7 @@ impl GamePage {
                     false,
                     move |gamepalate| {
                         gamepalate
-                            .vote(id, kind, false, true)
+                            .vote(id, kind, false, true, None)
                             .map_err(|error| error.to_string())
                     },
                 ),
@@ -174,7 +174,7 @@ impl GamePage {
                 false,
                 move |gamepalate| {
                     gamepalate
-                        .vote(id, VoteKind::Later, false, true)
+                        .vote(id, VoteKind::Later, false, true, None)
                         .map_err(|error| error.to_string())
                 },
             ),
@@ -310,7 +310,7 @@ impl GamePage {
         };
         self.save(text, false, move |gamepalate| {
             gamepalate
-                .save(id, change, false, true)
+                .save(id, change, false, true, None)
                 .map_err(|error| error.to_string())
         })
     }

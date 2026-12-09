@@ -240,7 +240,7 @@ impl Refine {
                     let save = Task::perform(
                         async move {
                             gamepalate
-                                .vote(id, kind, false, false)
+                                .vote(id, kind, false, false, None)
                                 .map_err(|error| error.to_string())
                         },
                         Message::VoteSaved,
@@ -819,7 +819,7 @@ impl Refine {
         let save = Task::perform(
             async move {
                 gamepalate
-                    .save(id, change, false, false)
+                    .save(id, change, false, false, None)
                     .map_err(|error| error.to_string())
             },
             Message::VoteSaved,
