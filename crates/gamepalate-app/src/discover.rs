@@ -18,8 +18,8 @@ use gamepalate_core::{
 };
 
 use crate::{
-    ListError, PlayedElsewhereError, RecommendError, SaveChange, SaveError, VoteError,
-    discover_queue::Queue,
+    ListError, NoteError, PlayedElsewhereError, RecommendError, SaveChange, SaveError, VoteError,
+    discover_queue::Queue, note_text,
 };
 
 // One counter for the whole process: a Discover put aside and a new one get the same answers.
@@ -227,6 +227,12 @@ pub enum Request {
         id: AppId,
         kind: VoteKind,
         bet: bool,
+        note: Option<String>,
+    },
+    /// Changes the note of the vote of a game saved here.
+    SetNote {
+        id: AppId,
+        note: Option<String>,
     },
     /// Marks the game played elsewhere; `name` comes back with the answer.
     Played {
@@ -250,6 +256,7 @@ pub struct Saving {
     pub id: AppId,
     pub change: SaveChange,
     pub bet: bool,
+    pub note: Option<String>,
     /// The lists of the game saved here before the change, to go back to if it fails.
     pub before: Option<BTreeSet<ListId>>,
 }
@@ -281,6 +288,7 @@ pub enum Answer {
         id: AppId,
         result: Result<ListId, Arc<ListError>>,
     },
+    NoteSet(Result<(), Arc<NoteError>>),
 }
 
 /// A page of a list, with the number of the search that asked for it.
@@ -341,6 +349,7 @@ pub enum ActionError {
     Vote(Arc<VoteError>),
     Played(Arc<PlayedElsewhereError>),
     Save(Arc<SaveError>),
+    Note(Arc<NoteError>),
 }
 
 /// The requests to run and the events to show after one step.
@@ -749,6 +758,8 @@ pub enum Input {
     Later,
     Played,
     UndoPlayed,
+    /// The note of the game shown, as written; empty takes it away.
+    Note(String),
     Save {
         id: AppId,
         change: SaveChange,
@@ -785,6 +796,22 @@ pub enum Empty<'a> {
     NoUpcomingMatch { can_undo: bool },
 }
 
+/// The note of the game shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoverNote<'a> {
+    /// Written before the vote, and sent with it.
+    Pending(&'a str),
+    /// On the vote of a game saved here.
+    Saved(&'a str),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ShownNote {
+    id: AppId,
+    text: String,
+    saved: bool,
+}
+
 /// Discover without its view: the two lists and the one shown.
 pub struct DiscoverModel {
     side: Side,
@@ -805,6 +832,8 @@ pub struct DiscoverModel {
     saved: HashMap<AppId, BTreeSet<ListId>>,
     // The last change to Save of each game: only its answer has the lists of now
     saving: HashMap<AppId, u64>,
+    // The note of the game shown: it goes with its vote, and is lost when another game is shown
+    note: Option<ShownNote>,
 }
 
 impl DiscoverModel {
@@ -824,6 +853,7 @@ impl DiscoverModel {
             played: None,
             saved: HashMap::new(),
             saving: HashMap::new(),
+            note: None,
         };
         let effects = model.released.find();
 
@@ -831,6 +861,19 @@ impl DiscoverModel {
     }
 
     pub fn update(&mut self, input: Input) -> Effects {
+        let effects = self.step(input);
+        let shown = self.current().map(|game| game.id());
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|note| Some(note.id) != shown)
+        {
+            self.note = None;
+        }
+        effects
+    }
+
+    fn step(&mut self, input: Input) -> Effects {
         match input {
             Input::Side(side) => self.choose_side(side),
             Input::Change(ListOptions::Released(options)) => self.released.change(options),
@@ -859,6 +902,7 @@ impl DiscoverModel {
                 Some(id) => Effects::request(Request::UndoPlayed { id }),
                 None => Effects::none(),
             },
+            Input::Note(text) => self.write_note(&text),
             Input::Save { id, change } => self.save(id, change),
             Input::CreateList { id, name } => {
                 if self.shown_for(Action::Save).map(Shown::id) == Some(id) {
@@ -879,6 +923,10 @@ impl DiscoverModel {
                     Effects::none()
                 }
                 Err(error) => Effects::event(Event::ActionFailed(ActionError::Vote(error))),
+            },
+            Input::Answer(Answer::NoteSet(result)) => match result {
+                Ok(()) => Effects::none(),
+                Err(error) => Effects::event(Event::ActionFailed(ActionError::Note(error))),
             },
             Input::Answer(Answer::Played { name, result }) => self.played_saved(name, result),
             Input::Answer(Answer::PlayedUndone(result)) => Effects::event(match result {
@@ -951,6 +999,15 @@ impl DiscoverModel {
         self.saved.get(&id)
     }
 
+    /// The note of the game shown, if it has one.
+    pub fn note(&self) -> Option<DiscoverNote<'_>> {
+        let note = self.note.as_ref()?;
+        Some(match note.saved {
+            true => DiscoverNote::Saved(&note.text),
+            false => DiscoverNote::Pending(&note.text),
+        })
+    }
+
     /// The game shown, from the side shown.
     pub fn current(&self) -> Option<Shown<'_>> {
         match self.side {
@@ -1003,6 +1060,27 @@ impl DiscoverModel {
         }
     }
 
+    // A game with a vote here sends its note at once; any other keeps it for its vote.
+    fn write_note(&mut self, text: &str) -> Effects {
+        let Some(id) = self.current().map(|game| game.id()) else {
+            return Effects::none();
+        };
+        let note = note_text(text);
+        let saved = self.saved.contains_key(&id);
+        self.note = note.clone().map(|text| ShownNote { id, text, saved });
+        if saved {
+            Effects::request(Request::SetNote { id, note })
+        } else {
+            Effects::none()
+        }
+    }
+
+    // The note to send with the vote of the game `id`; one already on the vote stays there.
+    fn take_note(&mut self, id: AppId) -> Option<String> {
+        let note = self.note.take_if(|note| note.id == id)?;
+        (!note.saved).then_some(note.text)
+    }
+
     fn vote(&mut self, kind: VoteKind) -> Effects {
         let Some(game) = self.shown_for(Action::Vote(kind)) else {
             return Effects::none();
@@ -1012,9 +1090,16 @@ impl DiscoverModel {
             self.saved.remove(&id);
         }
 
-        Effects::request(Request::Vote { id, kind, bet })
-            .and(Effects::event(Event::Voted { name, kind }))
-            .and(self.advance())
+        let note = self.take_note(id);
+
+        Effects::request(Request::Vote {
+            id,
+            kind,
+            bet,
+            note,
+        })
+        .and(Effects::event(Event::Voted { name, kind }))
+        .and(self.advance())
     }
 
     fn later(&mut self) -> Effects {
@@ -1023,11 +1108,13 @@ impl DiscoverModel {
         };
         let (id, bet) = (game.id(), game.bet());
         self.saved.remove(&id);
+        let note = self.take_note(id);
 
         Effects::request(Request::Vote {
             id,
             kind: VoteKind::Later,
             bet,
+            note,
         })
         .and(self.advance())
     }
@@ -1039,6 +1126,7 @@ impl DiscoverModel {
         let (id, name) = (game.id(), game.name().to_string());
         self.played = Some(id);
         self.saved.remove(&id);
+        self.note = None;
 
         Effects::request(Request::Played { id, name })
             .and(Effects::event(Event::MarkedPlayed))
@@ -1077,6 +1165,11 @@ impl DiscoverModel {
         let (name, bet) = (game.name().to_string(), game.bet());
         let before = self.saved.get(&id).cloned();
         let newly_saved = moves_on(before.as_ref(), change);
+        let note = if newly_saved {
+            self.take_note(id)
+        } else {
+            None
+        };
         change_saved(&mut self.saved, id, change);
         let number = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
         self.saving.insert(id, number);
@@ -1085,6 +1178,7 @@ impl DiscoverModel {
             id,
             change,
             bet,
+            note,
             before,
         }))
         .and(Effects::event(Event::SaveChanged {
@@ -1740,6 +1834,7 @@ mod tests {
                 id: AppId(1),
                 kind: VoteKind::NotForMe,
                 bet: true,
+                note: None,
             }]
         );
         assert!(matches!(effects.events.as_slice(), [Event::Voted { .. }]));
@@ -1748,6 +1843,133 @@ mod tests {
         model.update(voted(VoteKind::NotForMe));
         assert_eq!(model.votes_this_session(), 1);
         assert_eq!(model.votes_last_day(), 5);
+    }
+
+    fn votes_with_note(effects: &Effects) -> Vec<Option<String>> {
+        effects
+            .requests
+            .iter()
+            .filter_map(|request| match request {
+                Request::Vote { note, .. } => Some(note.clone()),
+                Request::Save(save) => Some(save.note.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_note_written_before_the_vote_goes_with_it_and_not_to_the_next_game() {
+        for input in [
+            Input::Vote(VoteKind::WouldTry),
+            Input::Vote(VoteKind::NotForMe),
+            Input::Later,
+        ] {
+            let mut model = discover();
+            assert!(
+                model
+                    .update(Input::Note(
+                        "  wait   for
+a sale "
+                            .into()
+                    ))
+                    .requests
+                    .is_empty()
+            );
+            assert_eq!(model.note(), Some(DiscoverNote::Pending("wait for a sale")));
+
+            let effects = model.update(input.clone());
+
+            assert_eq!(
+                votes_with_note(&effects),
+                [Some("wait for a sale".to_string())]
+            );
+            assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
+            assert_eq!(model.note(), None, "{input:?}");
+            assert_eq!(
+                votes_with_note(&model.update(Input::Vote(VoteKind::NotForMe))),
+                [None]
+            );
+        }
+    }
+
+    #[test]
+    fn a_note_goes_with_save_and_then_the_next_game_has_none() {
+        let mut model = discover();
+        model.update(Input::Note("a friend says act two".into()));
+
+        let effects = save(&mut model, SaveChange::Save);
+
+        assert_eq!(
+            votes_with_note(&effects),
+            [Some("a friend says act two".to_string())]
+        );
+        assert_eq!(model.note(), None);
+    }
+
+    #[test]
+    fn a_note_is_lost_with_played_and_with_another_game_shown() {
+        let mut model = discover();
+        model.update(Input::Note("lost".into()));
+        let effects = model.update(Input::Played);
+        assert!(votes_with_note(&effects).is_empty());
+        assert_eq!(model.note(), None);
+
+        model.update(Input::Note("lost too".into()));
+        model.update(Input::Previous);
+        assert_eq!(model.note(), None);
+        model.update(Input::Side(Side::Upcoming));
+        assert_eq!(model.note(), None);
+    }
+
+    #[test]
+    fn an_empty_note_takes_the_pending_note_away() {
+        let mut model = discover();
+        model.update(Input::Note("one".into()));
+        model.update(Input::Note("  ".into()));
+
+        assert_eq!(model.note(), None);
+        assert_eq!(
+            votes_with_note(&model.update(Input::Vote(VoteKind::WouldTry))),
+            [None]
+        );
+    }
+
+    #[test]
+    fn a_note_written_on_a_saved_game_is_set_on_its_vote() {
+        let mut model = discover();
+        model.saved.insert(AppId(1), BTreeSet::new());
+
+        let effects = model.update(Input::Note("later".into()));
+
+        assert_eq!(
+            effects.requests,
+            [Request::SetNote {
+                id: AppId(1),
+                note: Some("later".to_string()),
+            }]
+        );
+        assert_eq!(model.note(), Some(DiscoverNote::Saved("later")));
+        let effects = model.update(Input::Note(String::new()));
+        assert_eq!(
+            effects.requests,
+            [Request::SetNote {
+                id: AppId(1),
+                note: None,
+            }]
+        );
+        assert_eq!(model.note(), None);
+    }
+
+    #[test]
+    fn a_failed_note_is_an_event() {
+        let mut model = discover();
+        let effects = model.update(Input::Answer(Answer::NoteSet(Err(Arc::new(
+            NoteError::NoVote,
+        )))));
+        assert!(matches!(
+            effects.events.as_slice(),
+            [Event::ActionFailed(ActionError::Note(_))]
+        ));
     }
 
     #[test]

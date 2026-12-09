@@ -43,6 +43,7 @@ const COMPACT_BACKLOG_WIDTH: f32 = 140.0;
 pub const GROUP_SPACING: f32 = 12.0;
 /// What Save takes in the row of the votes: its square and the space before it.
 pub const SAVE_SPACE: f32 = VOTE_HEIGHT + GROUP_SPACING;
+pub const NOTE_SPACE: f32 = VOTE_HEIGHT + GROUP_SPACING;
 pub const LINKS_WIDTH: f32 = 340.0;
 pub const ACTION_SPACING: f32 = 16.0;
 const KEYCAP_SIZE: f32 = 18.0;
@@ -530,6 +531,10 @@ pub fn save_key(key: &str) -> bool {
     key.eq_ignore_ascii_case("s")
 }
 
+pub fn note_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("n")
+}
+
 /// Save on its own: a square with only the glyph, filled like a chosen vote while the game
 /// is saved. Save is no vote in place of the others, so it stays out of their group.
 pub fn save_button<'a, Message: Clone + 'a>(
@@ -562,11 +567,12 @@ pub fn save_button<'a, Message: Clone + 'a>(
 }
 
 /// The two verdicts as one segmented group, then Played on its own unless `played` is false, then
-/// Save if there is one.
+/// Save and the note if there are any.
 pub fn vote_buttons<'a, Message: 'a>(
     button: impl Fn(&'a str, Pick) -> Element<'a, Message>,
     played: bool,
     save: Option<Element<'a, Message>>,
+    note: Option<Element<'a, Message>>,
 ) -> Row<'a, Message> {
     let [would_try, not_for_me, played_button] = PICKS.map(|(key, pick)| button(key, pick));
     let seam = || rule::vertical(1).style(style::vote_seam);
@@ -578,6 +584,7 @@ pub fn vote_buttons<'a, Message: 'a>(
     row![verdicts]
         .push(played.then_some(played_button))
         .push(save)
+        .push(note)
         .spacing(GROUP_SPACING)
         .align_y(Center)
 }
@@ -904,6 +911,15 @@ mod tests {
         assert_eq!(pick_key("3"), Some(Pick::Played));
         for key in ["4", "5", "6", "7"] {
             assert_eq!(pick_key(key), None);
+        }
+    }
+
+    #[test]
+    fn n_is_the_note_in_either_case() {
+        assert!(note_key("n"));
+        assert!(note_key("N"));
+        for key in ["1", "s", "nn", ""] {
+            assert!(!note_key(key));
         }
     }
 

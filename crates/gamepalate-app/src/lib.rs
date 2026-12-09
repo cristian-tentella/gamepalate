@@ -34,9 +34,9 @@ pub mod steam_client;
 pub mod tags;
 pub mod update;
 pub use app::{
-    BetsSummary, BrowseRow, Gamepalate, ListError, OpenError, RecommendError, RefineGame,
-    RefineList, RefineLists, SaveChange, SaveError, SectionOf, VoteError, VotedGame, VotesCounts,
-    VotesEmpty, VotesList, VotesSection,
+    BetsSummary, BrowseRow, Gamepalate, ListError, MAX_NOTE_CHARS, NoteError, OpenError,
+    RecommendError, RefineGame, RefineList, RefineLists, SaveChange, SaveError, SectionOf,
+    VoteError, VotedGame, VotesCounts, VotesEmpty, VotesList, VotesSection, note_text,
 };
 pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};

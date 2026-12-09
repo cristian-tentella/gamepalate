@@ -19,6 +19,7 @@ pub(crate) mod game;
 mod game_list;
 pub mod library;
 mod list_edit;
+pub(crate) mod note_menu;
 pub mod profile;
 pub mod refine;
 pub(crate) mod save_menu;

@@ -24,6 +24,7 @@ use super::{
     game::{self, Link, Pick},
     game_list::{self, GameList, Layout, PageKey, Step},
     library::handle,
+    note_menu::{self, Current, NoteMenu},
     save_menu::{self, SaveMenu},
     sentence,
     showcase::{self, Showcase, images::Images},
@@ -66,6 +67,7 @@ pub struct Refine {
     /// The game hidden last in Play, which Undo shows again.
     hidden: Option<AppId>,
     save_menu: SaveMenu,
+    note_menu: NoteMenu,
     showcase: Showcase,
 }
 
@@ -102,6 +104,8 @@ pub enum Message {
     VoteSaved(Result<(), String>),
     Save,
     SaveMenu(save_menu::Message),
+    Note,
+    NoteMenu(note_menu::Message),
     ListCreated(AppId, Result<ListId, String>),
     Played,
     PlayedSaved(AppId, String, Result<bool, String>),
@@ -148,6 +152,7 @@ impl Refine {
             played: None,
             hidden: None,
             save_menu: SaveMenu::new(gamepalate),
+            note_menu: NoteMenu::default(),
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
         };
         let errors: Vec<String> = refine.reload();
@@ -181,6 +186,7 @@ impl Refine {
         }
         let task = self.handle(message);
         self.save_menu.keep_for(self.current().map(|game| game.id));
+        self.note_menu.keep_for(self.current().map(|game| game.id));
 
         Task::batch([task, self.load(), self.load_capsules()])
     }
@@ -240,7 +246,7 @@ impl Refine {
                     let save = Task::perform(
                         async move {
                             gamepalate
-                                .vote(id, kind, false, false)
+                                .vote(id, kind, false, false, None)
                                 .map_err(|error| error.to_string())
                         },
                         Message::VoteSaved,
@@ -253,8 +259,30 @@ impl Refine {
             Message::VoteSaved(Err(error)) => return self.show_toast(error),
             Message::Save => {
                 if let Some(id) = self.current().map(|game| game.id) {
+                    self.note_menu.close();
                     self.save_menu.open(&self.gamepalate, id);
                 }
+            }
+            Message::Note => {
+                if let Some(game) = self.current()
+                    && let Some(vote) = &game.vote
+                {
+                    let (id, note) = (game.id, vote.note.clone());
+                    self.save_menu.close();
+                    return self
+                        .note_menu
+                        .open(id, note.as_deref())
+                        .map(Message::NoteMenu);
+                }
+            }
+            Message::NoteMenu(message) => {
+                let id = self.note_menu.game();
+                let (Some(id), Some(text)) = (id, self.note_menu.update(message)) else {
+                    return Task::none();
+                };
+                let (toast, save) =
+                    note_menu::write(&self.gamepalate, id, text, Message::VoteSaved);
+                return Task::batch([save, self.show_toast(toast.to_string())]);
             }
             Message::SaveMenu(message) => {
                 let Some(game) = self
@@ -413,6 +441,9 @@ impl Refine {
         }
         if self.save_menu.is_open() {
             return Subscription::batch([save_menu::keys().map(Message::SaveMenu), trailer]);
+        }
+        if self.note_menu.is_open() {
+            return Subscription::batch([note_menu::keys().map(Message::NoteMenu), trailer]);
         }
         Subscription::batch([
             keyboard::listen().filter_map(key_message),
@@ -659,6 +690,10 @@ impl Refine {
                     game::SAVE_SPACE
                 } else {
                     0.0
+                } + if game.is_some_and(|game| game.vote.is_some()) {
+                    game::NOTE_SPACE
+                } else {
+                    0.0
                 };
                 let vote_width = game::vote_width(width, game::OPEN_IN_STEAM_SPACE + save_space);
                 let votes = game::vote_buttons(
@@ -685,6 +720,14 @@ impl Refine {
                         let (saved, lists) = saved_of(game);
                         self.save_menu
                             .save(saved, &lists, Some(Message::Save), Message::SaveMenu)
+                    }),
+                    game.and_then(|game| game.vote.as_ref()).map(|vote| {
+                        let current = Current {
+                            text: vote.note.as_deref(),
+                            waits: false,
+                        };
+                        self.note_menu
+                            .note(current, Some(Message::Note), Message::NoteMenu)
                     }),
                 )
                 .width(Fill);
@@ -819,7 +862,7 @@ impl Refine {
         let save = Task::perform(
             async move {
                 gamepalate
-                    .save(id, change, false, false)
+                    .save(id, change, false, false, None)
                     .map_err(|error| error.to_string())
             },
             Message::VoteSaved,
@@ -1036,7 +1079,10 @@ fn empty_text(mode: RefineMode) -> &'static str {
 
 /// The messages that vote, which Play has none of.
 fn votes(message: &Message) -> bool {
-    matches!(message, Message::Vote(_) | Message::Played | Message::Save)
+    matches!(
+        message,
+        Message::Vote(_) | Message::Played | Message::Save | Message::Note
+    )
 }
 
 fn scrolled_by_popup(message: Message, popup_open: bool) -> Message {
@@ -1057,6 +1103,7 @@ fn stopped_by_popup(message: &Message) -> bool {
             | Message::Vote(_)
             | Message::Played
             | Message::Save
+            | Message::Note
             | Message::Open(_)
             | Message::ToggleFilters
     )
@@ -1075,6 +1122,7 @@ fn acts_on_the_page(message: &Message) -> bool {
             | Message::Vote(_)
             | Message::Played
             | Message::Save
+            | Message::Note
             | Message::Open(_)
     ) || matches!(message, Message::Showcase(message) if game_list::acts_on_the_page(message))
 }
@@ -1133,6 +1181,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
     match key {
         Key::Character(character) if game::save_key(&character) => Some(Message::Save),
+        Key::Character(character) if game::note_key(&character) => Some(Message::Note),
         Key::Character(character) => game::pick_key(&character)
             .map(|pick| match pick {
                 Pick::Played => Message::Played,
@@ -1269,6 +1318,7 @@ mod tests {
         assert!(votes(&Message::Vote(Pick::Vote(VoteKind::WouldTry))));
         assert!(votes(&Message::Played));
         assert!(votes(&Message::Save));
+        assert!(votes(&Message::Note));
         assert!(!votes(&Message::Undo));
         assert!(!votes(&Message::Hide));
         assert!(!votes(&Message::Play));
@@ -1298,6 +1348,10 @@ mod tests {
         assert!(matches!(
             key_message(pressed(character("3"))),
             Some(Message::Played)
+        ));
+        assert!(matches!(
+            key_message(pressed(character("n"))),
+            Some(Message::Note)
         ));
         assert!(matches!(
             key_message(pressed(character("f"))),

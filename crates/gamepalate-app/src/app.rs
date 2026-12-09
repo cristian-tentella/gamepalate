@@ -59,7 +59,9 @@ use crate::{
 pub use browse::BrowseRow;
 pub use lists::ListError;
 pub use refine::{RefineGame, RefineList, RefineLists};
-pub use votes::{SaveChange, SaveError, VoteError, VotedGame};
+pub use votes::{
+    MAX_NOTE_CHARS, NoteError, SaveChange, SaveError, VoteError, VotedGame, note_text,
+};
 pub use votes_list::{BetsSummary, SectionOf, VotesCounts, VotesEmpty, VotesList, VotesSection};
 
 pub(crate) const GUI_FILE: &str = "gui.toml";

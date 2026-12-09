@@ -5,7 +5,10 @@ use iced::{
     overlay::menu,
     padding,
     theme::palette,
-    widget::{button, container, pick_list, progress_bar, rule, slider, text, text_input, toggler},
+    widget::{
+        button, container, pick_list, progress_bar, rule, slider, text, text_editor, text_input,
+        toggler,
+    },
 };
 
 /// Set once tiny-skia draws the window. iced_tiny_skia 0.14.1 paints the shadow of a quad without
@@ -1121,6 +1124,31 @@ pub fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
             ..style.border
         },
         ..style
+    }
+}
+
+/// The editor of a note, with no box of its own inside the popup that draws one.
+pub fn bare_editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    text_editor::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
+        ..text_editor::default(theme, status)
+    }
+}
+
+/// The dot on the note button of a game whose note waits for the vote: the accent, ringed in the
+/// background so it shows on a filled button.
+pub fn note_dot(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+
+    container::Style {
+        background: Some(palette.primary.strong.color.into()),
+        border: Border {
+            color: palette.background.base.color,
+            width: 2.0,
+            radius: 999.0.into(),
+        },
+        ..container::Style::default()
     }
 }
 

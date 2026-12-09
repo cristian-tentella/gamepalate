@@ -26,6 +26,7 @@ const HEADER: &str = "\
 # searched = true  the vote was given to a game you looked up, not to a recommendation
 # saved = true  you are thinking of buying it (only on would_try)
 # lists = [..]   the lists of a saved game (ids from lists.toml)
+# note        a few words of yours on the game
 # at          when the vote was cast, in milliseconds since 1970 (for the last 24 hours and the 7 days of a later)
 ";
 
@@ -66,6 +67,9 @@ pub enum VotesError {
 
     #[error("the vote for {0} has lists = [], which can only name some lists")]
     ListsEmpty(u32),
+
+    #[error("the vote for {0} has note = \"\", which can only be some text")]
+    NoteEmpty(u32),
 }
 
 #[derive(Deserialize)]
@@ -90,6 +94,7 @@ struct VoteEntry {
     // The name of `saved` until 0.31: read, and written as `saved`.
     starred: Option<bool>,
     lists: Option<Vec<u32>>,
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,9 +186,12 @@ fn votes_text(votes: &Votes, name: impl Fn(AppId) -> Option<String>) -> String {
             let ids: Vec<String> = vote.lists.iter().map(|id| id.0.to_string()).collect();
             format!(", lists = [{}]", ids.join(", "))
         };
+        let note = vote.note.as_ref().map_or(String::new(), |note| {
+            format!(", note = {}", toml::Value::String(note.clone()))
+        });
         let _ = write!(
             text,
-            "{} = {{ vote = \"{}\", date = \"{}\"{at}{bet}{searched}{saved}{lists} }}",
+            "{} = {{ vote = \"{}\", date = \"{}\"{at}{bet}{searched}{saved}{lists}{note} }}",
             id.0,
             kind_name(vote.kind),
             vote.date
@@ -257,6 +265,11 @@ fn vote_from_entry(appid: u32, entry: VoteEntry) -> Result<Option<Vote>, VotesEr
         Some(lists) => lists.into_iter().map(ListId).collect(),
     };
 
+    let note = match entry.note {
+        Some(note) if note.is_empty() => return Err(VotesError::NoteEmpty(appid)),
+        note => note,
+    };
+
     Ok(entry.vote.kind().map(|kind| Vote {
         kind,
         date: entry.date,
@@ -265,6 +278,7 @@ fn vote_from_entry(appid: u32, entry: VoteEntry) -> Result<Option<Vote>, VotesEr
         searched,
         saved,
         lists,
+        note,
     }))
 }
 
@@ -650,9 +664,77 @@ mod tests {
 
     #[test]
     fn parse_votes_rejects_an_unknown_key() {
-        let result =
-            parse_votes(r#"votes = { 10 = { vote = "later", date = "2026-10-07", note = "" } }"#);
+        let result = parse_votes(
+            r#"votes = { 10 = { vote = "later", date = "2026-10-07", color = "red" } }"#,
+        );
         assert!(matches!(result, Err(VotesError::Toml(_))));
+    }
+
+    #[test]
+    fn a_note_survives_saving_and_loading() {
+        let notes = [
+            "Wait for a sale under 15 €",
+            r#"A friend says "act two" is the good one, C:\games"#,
+            "è bello, 日本語 ✓ 🎮",
+            "written by hand\non two lines,\ta tab and 'quotes'",
+        ];
+        let mut votes = Votes::new();
+        for (i, note) in notes.iter().enumerate() {
+            votes.insert(
+                AppId(10 + i as u32),
+                Vote {
+                    note: Some(note.to_string()),
+                    ..Vote::new(VoteKind::Later, "2026-12-05")
+                },
+            );
+        }
+        votes.insert(AppId(99), Vote::new(VoteKind::WouldTry, "2026-12-05"));
+
+        let text = votes_text(&votes, |_| Some("A name".to_string()));
+
+        assert_eq!(parse_votes(&text).unwrap().votes, votes);
+    }
+
+    #[test]
+    fn the_note_comes_after_the_other_signs() {
+        let votes = Votes::from([(
+            AppId(10),
+            Vote {
+                saved: true,
+                lists: BTreeSet::from([ListId(2)]),
+                note: Some("Wait for a sale".to_string()),
+                ..Vote::new(VoteKind::WouldTry, "2026-12-05")
+            },
+        )]);
+
+        let text = votes_text(&votes, |_| None);
+
+        assert!(text.contains("saved = true, lists = [2], note = \"Wait for a sale\" }"));
+    }
+
+    #[test]
+    fn parse_votes_rejects_an_empty_note() {
+        let error =
+            parse_votes(r#"votes = { 10 = { vote = "later", date = "2026-10-07", note = "" } }"#)
+                .unwrap_err();
+        assert!(matches!(error, VotesError::NoteEmpty(10)));
+        assert!(error.to_string().contains("10"));
+    }
+
+    #[test]
+    fn a_note_longer_than_the_limit_written_by_hand_is_read() {
+        let long = "a".repeat(300);
+        let votes = parse_votes(&format!(
+            r#"votes = {{ 10 = {{ vote = "later", date = "2026-10-07", note = "{long}" }} }}"#
+        ))
+        .unwrap()
+        .votes;
+        assert_eq!(votes[&AppId(10)].note.as_deref(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn the_header_explains_the_note() {
+        assert!(HEADER.contains("# note        a few words of yours on the game"));
     }
 
     #[test]

@@ -75,8 +75,13 @@ impl Gamepalate {
                 self.change_gui_settings(|settings| settings.upcoming = upcoming)
                     .map_err(Arc::new),
             ),
-            Request::Vote { id, kind, bet } => {
-                let result = self.vote(id, kind, bet, false).map_err(Arc::new);
+            Request::Vote {
+                id,
+                kind,
+                bet,
+                note,
+            } => {
+                let result = self.vote(id, kind, bet, false, note).map_err(Arc::new);
                 Answer::Voted {
                     kind,
                     result,
@@ -94,7 +99,7 @@ impl Gamepalate {
             ),
             Request::Save(save) => {
                 let result = self
-                    .save(save.id, save.change, save.bet, false)
+                    .save(save.id, save.change, save.bet, false, save.note.clone())
                     .map(|()| self.saved_lists(save.id))
                     .map_err(Arc::new);
                 Answer::Saved {
@@ -102,6 +107,9 @@ impl Gamepalate {
                     result,
                     votes_last_day: self.votes_in_last_day(),
                 }
+            }
+            Request::SetNote { id, note } => {
+                Answer::NoteSet(self.set_note(id, note).map_err(Arc::new))
             }
             Request::CreateList { id, name } => Answer::ListCreated {
                 id,

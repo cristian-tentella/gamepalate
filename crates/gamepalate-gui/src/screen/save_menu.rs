@@ -247,7 +247,7 @@ impl SaveMenu {
             .as_ref()
             .map(|open| self.menu(open, saved, lists).map(map.clone()));
 
-        anchored(button, menu, map(Message::Close))
+        anchored(button, menu, map(Message::Close), Placing::Below)
     }
 
     fn menu(&self, open: &Open, saved: bool, lists: &BTreeSet<ListId>) -> Element<'_, Message> {
@@ -374,26 +374,44 @@ pub(super) fn anchored<'a, M: Clone + 'a>(
     button: Element<'a, M>,
     menu: Option<Element<'a, M>>,
     on_close: M,
+    placing: Placing,
 ) -> Element<'a, M> {
     Element::new(Anchored {
         button,
         menu,
         on_close,
+        placing,
     })
 }
 
-/// Where the menu goes: under its button, or above it when there is no room below, and inside the
-/// window.
-fn place(anchor: Rectangle, menu: Size, window: Size) -> Point {
-    let x = anchor.x.min(window.width - menu.width).max(0.0);
-    let below = anchor.y + anchor.height + GAP;
-    let y = if below + menu.height <= window.height {
-        below
-    } else {
-        (anchor.y - GAP - menu.height).max(0.0)
-    };
+/// Which side of its button an overlay prefers. It goes to the other side when there is no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Placing {
+    /// Under the button, from its left edge: the menus.
+    Below,
+    /// Above the button, centered on it: the note.
+    Above,
+}
 
-    Point::new(x, y)
+/// Where the menu goes: on the side `placing` prefers, or on the other when there is no room, and
+/// inside the window.
+fn place(anchor: Rectangle, menu: Size, window: Size, placing: Placing) -> Point {
+    let left = match placing {
+        Placing::Below => anchor.x,
+        Placing::Above => anchor.x + (anchor.width - menu.width) / 2.0,
+    };
+    let x = left.min(window.width - menu.width).max(0.0);
+    let below = anchor.y + anchor.height + GAP;
+    let above = anchor.y - GAP - menu.height;
+    let fits_below = below + menu.height <= window.height;
+    let fits_above = above >= 0.0;
+    let under = match placing {
+        Placing::Below => fits_below,
+        Placing::Above => !fits_above && fits_below,
+    };
+    let y = if under { below } else { above };
+
+    Point::new(x, y.max(0.0))
 }
 
 /// See [`anchored`].
@@ -401,6 +419,7 @@ struct Anchored<'a, M> {
     button: Element<'a, M>,
     menu: Option<Element<'a, M>>,
     on_close: M,
+    placing: Placing,
 }
 
 impl<M: Clone> Widget<M, Theme, iced::Renderer> for Anchored<'_, M> {
@@ -523,6 +542,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Anchored<'_, M> {
                 tree: menu_tree,
                 anchor: layout.bounds() + offset,
                 on_close: self.on_close.clone(),
+                placing: self.placing,
             }))),
             _ => {
                 self.button
@@ -538,6 +558,7 @@ struct Menu<'a, 'b, M> {
     tree: &'a mut Tree,
     anchor: Rectangle,
     on_close: M,
+    placing: Placing,
 }
 
 impl<M: Clone> overlay::Overlay<M, Theme, iced::Renderer> for Menu<'_, '_, M> {
@@ -547,7 +568,7 @@ impl<M: Clone> overlay::Overlay<M, Theme, iced::Renderer> for Menu<'_, '_, M> {
             .menu
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
-        let position = place(self.anchor, node.size(), bounds);
+        let position = place(self.anchor, node.size(), bounds, self.placing);
 
         layout::Node::with_children(bounds, vec![node.move_to(position)])
     }
@@ -885,19 +906,43 @@ mod tests {
         let window = Size::new(1000.0, 700.0);
         let menu = Size::new(240.0, 200.0);
         let save = |x, y| Rectangle::new(Point::new(x, y), Size::new(36.0, 36.0));
+        let below = |anchor, menu, window| place(anchor, menu, window, Placing::Below);
 
         assert_eq!(
-            place(save(400.0, 100.0), menu, window),
+            below(save(400.0, 100.0), menu, window),
             Point::new(400.0, 142.0)
         );
         assert_eq!(
-            place(save(400.0, 640.0), menu, window),
+            below(save(400.0, 640.0), menu, window),
             Point::new(400.0, 434.0)
         );
-        assert_eq!(place(save(900.0, 100.0), menu, window).x, 760.0);
+        assert_eq!(below(save(900.0, 100.0), menu, window).x, 760.0);
         assert_eq!(
-            place(save(0.0, 300.0), Size::new(240.0, 900.0), window),
+            below(save(0.0, 300.0), Size::new(240.0, 900.0), window),
             Point::new(0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn the_note_goes_above_its_button_centered_and_under_it_when_there_is_no_room() {
+        let window = Size::new(1000.0, 700.0);
+        let field = Size::new(280.0, 100.0);
+        let button = |x, y| Rectangle::new(Point::new(x, y), Size::new(36.0, 36.0));
+        let above = |anchor| place(anchor, field, window, Placing::Above);
+
+        assert_eq!(above(button(400.0, 300.0)), Point::new(278.0, 194.0));
+        assert_eq!(above(button(400.0, 60.0)), Point::new(278.0, 102.0));
+        assert_eq!(above(button(0.0, 300.0)).x, 0.0);
+        assert_eq!(above(button(990.0, 300.0)).x, 720.0);
+        // Not above and not under: above, as high as the window allows
+        assert_eq!(
+            place(
+                button(400.0, 20.0),
+                Size::new(280.0, 900.0),
+                window,
+                Placing::Above
+            ),
+            Point::new(278.0, 0.0)
         );
     }
 }
