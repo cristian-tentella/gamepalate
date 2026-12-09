@@ -2360,6 +2360,8 @@ a sale "
             },
             stale_prices: false,
             empty_because: None,
+            left: 0,
+            loosenings: Vec::new(),
             without_vote_model: false,
             continuation: Continuation::default(),
         }

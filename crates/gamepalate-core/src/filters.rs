@@ -9,7 +9,7 @@ use crate::{
     game::{Game, GameTag, Price},
     ids::{AppId, TagId},
     signals::Signals,
-    timestamp::Timestamp,
+    timestamp::{Timestamp, utc_year},
     votes::{VoteKind, Votes, standing},
 };
 
@@ -25,6 +25,10 @@ pub struct FilterOptions {
     pub min_positive_percent: Option<u8>,
     pub without_voted: bool,
     pub without_early_access: Option<bool>,
+    pub release_from_year: Option<i32>,
+    pub release_to_year: Option<i32>,
+    // The window of New. A list sets it when it searches; it is never saved.
+    pub released_within_days: Option<u32>,
     pub min_price_cents: Option<u32>,
     pub max_price_cents: Option<u32>,
     pub only_discounted: bool,
@@ -42,6 +46,8 @@ pub enum RefineMode {
     Buy,
 }
 
+const DAY_MS: i64 = 86_400_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Owned,
@@ -55,6 +61,8 @@ pub enum Filter {
     MinPositivePercent(u8),
     Voted,
     EarlyAccess,
+    ReleaseYears { from: Option<i32>, to: Option<i32> },
+    ReleasedWithin(u32),
     MinPrice(u32),
     MaxPrice(u32),
     OnlyDiscounted,
@@ -77,6 +85,8 @@ impl Filter {
             Filter::MinPositivePercent(_) => "min positive percent",
             Filter::Voted => "voted games",
             Filter::EarlyAccess => "early access",
+            Filter::ReleaseYears { .. } => "release years",
+            Filter::ReleasedWithin(_) => "release date",
             Filter::MinPrice(_) => "min price",
             Filter::MaxPrice(_) => "max price",
             Filter::OnlyDiscounted => "only discounted",
@@ -116,6 +126,13 @@ impl Filter {
             }
             Filter::Voted => standing(context.votes, game.id, now).is_none(),
             Filter::EarlyAccess => !game.is_early_access,
+            Filter::ReleaseYears { from, to } => game.release_date.is_some_and(|date| {
+                let year = utc_year(date);
+                from.is_none_or(|from| year >= from) && to.is_none_or(|to| year <= to)
+            }),
+            Filter::ReleasedWithin(days) => game
+                .release_date
+                .is_some_and(|date| now.ms_since(date) <= i64::from(*days) * DAY_MS),
             Filter::MinPrice(min) => price.final_cents() >= *min,
             Filter::MaxPrice(max) => price.final_cents() <= *max,
             Filter::OnlyDiscounted => discount_percent(price) > 0,
@@ -370,10 +387,25 @@ pub fn active_filters(
     {
         filters.push(Filter::EarlyAccess);
     }
+    filters.extend(release_filters(options));
     filters.extend(price_filters(options));
     filters.extend(tag_filters(options, catalog)?);
 
     Ok(filters)
+}
+
+fn release_filters(options: &FilterOptions) -> Vec<Filter> {
+    let mut filters = Vec::new();
+    if options.release_from_year.is_some() || options.release_to_year.is_some() {
+        filters.push(Filter::ReleaseYears {
+            from: options.release_from_year,
+            to: options.release_to_year,
+        });
+    }
+    if let Some(days) = options.released_within_days {
+        filters.push(Filter::ReleasedWithin(days));
+    }
+    filters
 }
 
 fn price_and_tag_filters(
@@ -433,6 +465,12 @@ pub fn chosen_filters(
     }
     if options.without_early_access == Some(true) {
         filters.push(Filter::EarlyAccess);
+    }
+    if options.release_from_year.is_some() || options.release_to_year.is_some() {
+        filters.push(Filter::ReleaseYears {
+            from: options.release_from_year,
+            to: options.release_to_year,
+        });
     }
     filters.extend(price_and_tag_filters(options, catalog)?);
 
@@ -495,6 +533,75 @@ pub fn apply_filters(
             discarded,
         }),
     }
+}
+
+/// A way to widen the filters by one step, and the games it brings back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LooseningKind {
+    MinReviews(u32),
+    MinPositivePercent(u8),
+    AnyReleaseYear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loosening {
+    pub kind: LooseningKind,
+    pub games: usize,
+}
+
+/// The steps that widen the filters, each alone with the others as they are, with the games
+/// each brings back over the `candidates` of now: half the minimum reviews, five points less
+/// of positive reviews, no release years. The ones that bring nothing are left out; the
+/// biggest comes first, and a tie keeps this order. A tag error can't happen here if the
+/// options already made their filters.
+pub fn loosenings(
+    options: &FilterOptions,
+    config: &Config,
+    catalog: &Catalog,
+    context: &FilterContext,
+    candidates: usize,
+    now: Timestamp,
+) -> Result<Vec<Loosening>, TagNameError> {
+    let min_reviews = options.min_reviews.unwrap_or(config.relevance.min_reviews);
+    let min_positive = options
+        .min_positive_percent
+        .unwrap_or(config.results.min_positive_percent);
+    let mut kinds = Vec::new();
+    if min_reviews >= 2 {
+        kinds.push(LooseningKind::MinReviews(min_reviews / 2));
+    }
+    if min_positive >= 5 {
+        kinds.push(LooseningKind::MinPositivePercent(min_positive - 5));
+    }
+    if options.release_from_year.is_some() || options.release_to_year.is_some() {
+        kinds.push(LooseningKind::AnyReleaseYear);
+    }
+
+    let mut found = Vec::new();
+    for kind in kinds {
+        let mut wider = options.clone();
+        match kind {
+            LooseningKind::MinReviews(min) => wider.min_reviews = Some(min),
+            LooseningKind::MinPositivePercent(min) => wider.min_positive_percent = Some(min),
+            LooseningKind::AnyReleaseYear => {
+                wider.release_from_year = None;
+                wider.release_to_year = None;
+            }
+        }
+        let filters = active_filters(&wider, config, catalog)?;
+        let brought = apply_filters(catalog, &filters, context, now)
+            .candidates
+            .len()
+            .saturating_sub(candidates);
+        if brought > 0 {
+            found.push(Loosening {
+                kind,
+                games: brought,
+            });
+        }
+    }
+    found.sort_by_key(|loosening| std::cmp::Reverse(loosening.games));
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -595,6 +702,9 @@ mod tests {
             min_positive_percent: Some(85),
             without_voted: true,
             without_early_access: Some(true),
+            release_from_year: Some(2020),
+            release_to_year: Some(2024),
+            released_within_days: None,
             min_price_cents: Some(500),
             max_price_cents: Some(2000),
             only_discounted: true,
@@ -612,6 +722,10 @@ mod tests {
                 Filter::MaxReviews(5000),
                 Filter::MinPositivePercent(85),
                 Filter::EarlyAccess,
+                Filter::ReleaseYears {
+                    from: Some(2020),
+                    to: Some(2024)
+                },
                 Filter::MinPrice(500),
                 Filter::MaxPrice(2000),
                 Filter::MinDiscount(30),
@@ -972,6 +1086,300 @@ mod tests {
         assert_eq!(
             buy_games(true, &signals, &catalog, &context),
             BTreeSet::from([AppId(31)])
+        );
+    }
+
+    // 2024-06-15T12:00:00Z
+    const NOW: Timestamp = Timestamp(1_718_452_800_000);
+
+    fn dated_catalog(games: &[(u32, u32, u32, Option<Timestamp>)]) -> Catalog {
+        use crate::{catalog::Freshness, currency::Currency, game::Reviews, region::Region};
+
+        Catalog::new(
+            games
+                .iter()
+                .map(|&(id, total, positive, release_date)| Game {
+                    id: AppId(id),
+                    name: format!("game {id}"),
+                    price: Price {
+                        original_cents: 999,
+                        discount: None,
+                    },
+                    reviews: Reviews { total, positive },
+                    is_early_access: false,
+                    tags: Vec::new(),
+                    developers: Vec::new(),
+                    franchises: Vec::new(),
+                    release_date,
+                })
+                .collect(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        )
+    }
+
+    fn passing(filter: &Filter, release_date: Option<Timestamp>) -> bool {
+        let catalog = dated_catalog(&[(1, 100, 90, release_date)]);
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: vec![],
+            borrowed: vec![],
+            recent: vec![],
+            wishlist: vec![],
+            followed: vec![],
+        };
+        let votes = Votes::new();
+        let corrections = Corrections::default();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let game = &catalog.games()[0];
+        filter.passes(game, game.price.as_of(NOW), &context, NOW)
+    }
+
+    fn year_start(year: i64) -> Timestamp {
+        // days from 1970 to the 1st of January, with the leap days in between
+        let leap_days = (year - 1) / 4 - (year - 1) / 100 + (year - 1) / 400 - 477;
+        Timestamp(((year - 1970) * 365 + leap_days) * DAY_MS)
+    }
+
+    #[test]
+    fn release_years_include_both_ends() {
+        let years = |from, to| Filter::ReleaseYears { from, to };
+        let in_2024 = Some(year_start(2024));
+
+        assert!(passing(&years(Some(2024), Some(2024)), in_2024));
+        assert!(passing(&years(Some(2023), Some(2025)), in_2024));
+        assert!(!passing(&years(Some(2025), None), in_2024));
+        assert!(!passing(&years(None, Some(2023)), in_2024));
+        assert!(passing(&years(Some(2024), None), in_2024));
+        assert!(passing(&years(None, Some(2024)), in_2024));
+        assert!(!passing(
+            &years(Some(2024), None),
+            Some(Timestamp(year_start(2024).0 - 1))
+        ));
+    }
+
+    #[test]
+    fn a_game_without_a_date_fails_both_release_filters() {
+        assert!(!passing(
+            &Filter::ReleaseYears {
+                from: Some(1970),
+                to: None
+            },
+            None
+        ));
+        assert!(!passing(&Filter::ReleasedWithin(90), None));
+    }
+
+    #[test]
+    fn the_new_window_ends_at_the_ninetieth_day() {
+        let at = |days: i64, extra: i64| Some(Timestamp(NOW.0 - days * DAY_MS - extra));
+
+        assert!(passing(&Filter::ReleasedWithin(90), at(90, 0)));
+        assert!(!passing(&Filter::ReleasedWithin(90), at(90, 1)));
+        assert!(passing(&Filter::ReleasedWithin(90), at(0, 0)));
+        assert!(passing(&Filter::ReleasedWithin(90), at(-1, 0)));
+    }
+
+    #[test]
+    fn the_release_filters_are_blamable_and_come_after_early_access() {
+        let options = FilterOptions {
+            without_early_access: Some(true),
+            release_from_year: Some(2020),
+            released_within_days: Some(90),
+            min_price_cents: Some(500),
+            ..FilterOptions::default()
+        };
+
+        let filters = active_filters(&options, &Config::default(), &catalog_with_tags()).unwrap();
+
+        let position = |wanted: &Filter| filters.iter().position(|f| f == wanted).unwrap();
+        let years = Filter::ReleaseYears {
+            from: Some(2020),
+            to: None,
+        };
+        assert!(position(&Filter::EarlyAccess) < position(&years));
+        assert!(position(&years) < position(&Filter::ReleasedWithin(90)));
+        assert!(position(&Filter::ReleasedWithin(90)) < position(&Filter::MinPrice(500)));
+        assert!(years.is_blamable());
+        assert!(Filter::ReleasedWithin(90).is_blamable());
+        assert_eq!(years.name(), "release years");
+        assert_eq!(Filter::ReleasedWithin(90).name(), "release date");
+    }
+
+    #[test]
+    fn no_years_is_no_filter_and_votes_take_the_years_only() {
+        let none = active_filters(
+            &FilterOptions::default(),
+            &Config::default(),
+            &catalog_with_tags(),
+        )
+        .unwrap();
+        assert!(
+            !none
+                .iter()
+                .any(|f| matches!(f, Filter::ReleaseYears { .. }))
+        );
+
+        let options = FilterOptions {
+            release_to_year: Some(2019),
+            ..FilterOptions::default()
+        };
+        assert_eq!(
+            chosen_filters(&options, &catalog_with_tags()).unwrap(),
+            vec![Filter::ReleaseYears {
+                from: None,
+                to: Some(2019)
+            }]
+        );
+    }
+
+    fn nothing_known() -> (Signals, Votes, Corrections) {
+        let signals = Signals {
+            read_at: Timestamp(0),
+            library: vec![],
+            borrowed: vec![],
+            recent: vec![],
+            wishlist: vec![],
+            followed: vec![],
+        };
+        (signals, Votes::new(), Corrections::default())
+    }
+
+    #[test]
+    fn each_loosening_is_counted_with_the_other_filters_as_they_are() {
+        let old = Some(year_start(2018));
+        let recent = Some(year_start(2024));
+        // 1 passes; 2 fails the reviews (150 < 200, half is 100); 3 fails the share (82%, 85
+        // asked); 4 fails the years; 5 fails the reviews and the years; 6 fails the reviews, the
+        // share and the years
+        let catalog = dated_catalog(&[
+            (1, 300, 270, recent),
+            (2, 150, 135, recent),
+            (3, 300, 246, recent),
+            (4, 300, 270, old),
+            (5, 150, 135, old),
+            (6, 150, 120, old),
+        ]);
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let options = FilterOptions {
+            min_reviews: Some(200),
+            min_positive_percent: Some(85),
+            release_from_year: Some(2024),
+            ..FilterOptions::default()
+        };
+        let config = Config::default();
+        let filters = active_filters(&options, &config, &catalog).unwrap();
+        let candidates = apply_filters(&catalog, &filters, &context, NOW)
+            .candidates
+            .len();
+        assert_eq!(candidates, 1);
+
+        let found = loosenings(&options, &config, &catalog, &context, candidates, NOW).unwrap();
+
+        assert_eq!(
+            found,
+            vec![
+                Loosening {
+                    kind: LooseningKind::MinReviews(100),
+                    games: 1
+                },
+                Loosening {
+                    kind: LooseningKind::MinPositivePercent(80),
+                    games: 1
+                },
+                Loosening {
+                    kind: LooseningKind::AnyReleaseYear,
+                    games: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_biggest_loosening_comes_first_and_the_empty_ones_are_left_out() {
+        let recent = Some(year_start(2024));
+        let old = Some(year_start(2018));
+        let catalog = dated_catalog(&[
+            (1, 300, 270, recent),
+            (2, 300, 270, old),
+            (3, 300, 270, old),
+            (4, 150, 135, recent),
+        ]);
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let options = FilterOptions {
+            min_reviews: Some(200),
+            min_positive_percent: Some(0),
+            release_from_year: Some(2024),
+            ..FilterOptions::default()
+        };
+        let config = Config::default();
+
+        let found = loosenings(&options, &config, &catalog, &context, 1, NOW).unwrap();
+
+        // the share is 0, so there is nothing to widen there
+        assert_eq!(
+            found,
+            vec![
+                Loosening {
+                    kind: LooseningKind::AnyReleaseYear,
+                    games: 2
+                },
+                Loosening {
+                    kind: LooseningKind::MinReviews(100),
+                    games: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_thresholds_in_use_come_from_the_config_when_the_options_have_none() {
+        let catalog = dated_catalog(&[(1, 30, 30, None)]);
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let mut config = Config::default();
+        config.relevance.min_reviews = 40;
+        config.results.min_positive_percent = 100;
+
+        let found = loosenings(
+            &FilterOptions::default(),
+            &config,
+            &catalog,
+            &context,
+            0,
+            NOW,
+        )
+        .unwrap();
+
+        assert_eq!(
+            found,
+            vec![Loosening {
+                kind: LooseningKind::MinReviews(20),
+                games: 1
+            }]
+        );
+
+        config.relevance.min_reviews = 1;
+        config.results.min_positive_percent = 4;
+        assert_eq!(
+            loosenings(
+                &FilterOptions::default(),
+                &config,
+                &catalog,
+                &context,
+                1,
+                NOW
+            )
+            .unwrap(),
+            vec![]
         );
     }
 }

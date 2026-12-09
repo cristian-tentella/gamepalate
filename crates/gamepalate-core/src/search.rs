@@ -11,7 +11,10 @@ use crate::{
     effective_hours::hours_by_source,
     explanation::{KnownFrom, KnownGame, known_from, known_games, similar_to, specific_tags},
     families::{Families, Family},
-    filters::{Blame, FilterContext, FilterOptions, TagNameError, active_filters, apply_filters},
+    filters::{
+        Blame, FilterContext, FilterOptions, Loosening, TagNameError, active_filters,
+        apply_filters, loosenings,
+    },
     game::{Price, Reviews},
     game_vector::GameVector,
     ids::AppId,
@@ -26,6 +29,13 @@ use crate::{
     turns::{ListKind, Pick, Turns, turn_shares, with_bets},
     votes::Votes,
 };
+
+/// The days New looks back (scheda 83).
+pub const NEW_DAYS: u32 = 90;
+
+/// Under this many games left that pass the filters, Discover shows the ways to find more
+/// (scheda 83).
+pub const RUNNING_LOW: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(
@@ -128,6 +138,10 @@ pub struct Recommendation {
     pub freshness: Freshness,
     pub stale_prices: bool,
     pub empty_because: Option<Blame>,
+    // The games that pass the filters and no page has shown yet, this page included
+    pub left: usize,
+    // The ways to widen the filters, only when `left` is under `RUNNING_LOW`
+    pub loosenings: Vec<Loosening>,
     pub without_vote_model: bool,
     // To pass as it is to the next page
     pub continuation: Continuation,
@@ -417,6 +431,23 @@ pub fn recommend_from(
     let relevance = inputs.config.relevance;
     let sort = options.sort;
     let filter_outcome = apply_filters(inputs.catalog, &filters, &filter_context, now);
+    let left = filter_outcome
+        .candidates
+        .iter()
+        .filter(|id| !continuation.shown.contains(id))
+        .count();
+    let loosenings = if left < RUNNING_LOW {
+        loosenings(
+            &options.filters,
+            inputs.config,
+            inputs.catalog,
+            &filter_context,
+            filter_outcome.candidates.len(),
+            now,
+        )?
+    } else {
+        Vec::new()
+    };
 
     let rankings: Vec<Vec<RankedGame>> = tastes
         .iter()
@@ -522,6 +553,8 @@ pub fn recommend_from(
             None
         },
         games,
+        left,
+        loosenings,
         family: options.family.clone(),
         saved_signals_from: inputs.signals.read_at,
         freshness: inputs.catalog.freshness,
@@ -542,6 +575,7 @@ mod tests {
     use crate::{
         currency::Currency,
         families::Family,
+        filters::LooseningKind,
         game::{Game, GameTag},
         game_vector::game_vectors,
         ids::TagId,
@@ -668,6 +702,100 @@ mod tests {
             .iter()
             .map(|game| (game.position, game.id.0, game.from_family.clone()))
             .collect()
+    }
+
+    #[test]
+    fn the_games_left_are_the_candidates_no_page_has_shown() {
+        let options = SearchOptions::default();
+
+        let first = recommendation(Region::ITALY, &options);
+        let shown = Continuation {
+            shown: HashSet::from([AppId(2), AppId(4)]),
+            ..Continuation::default()
+        };
+        let next = recommendation_from(Region::ITALY, &options, None, shown);
+
+        // game 1 is owned and game 3 is in a Family
+        assert_eq!(first.left, 4);
+        assert_eq!(next.left, 2);
+    }
+
+    #[test]
+    fn the_loosenings_are_there_only_under_the_running_low_mark() {
+        let options = SearchOptions {
+            filters: FilterOptions {
+                min_reviews: Some(6000),
+                ..FilterOptions::default()
+            },
+            ..SearchOptions::default()
+        };
+
+        let tight = recommendation(Region::ITALY, &options);
+        let plain = recommendation(Region::ITALY, &SearchOptions::default());
+
+        assert_eq!(tight.left, 0);
+        assert_eq!(
+            tight.loosenings,
+            vec![Loosening {
+                kind: LooseningKind::MinReviews(3000),
+                games: 4
+            }]
+        );
+        assert!(plain.left < RUNNING_LOW);
+        assert_eq!(plain.loosenings, Vec::new());
+    }
+
+    #[test]
+    fn many_games_left_leave_the_loosenings_empty() {
+        let games: Vec<Game> = (1..=300).map(|id| game(id, 1)).collect();
+        let catalog = Catalog::new(
+            games,
+            BTreeMap::new(),
+            BTreeMap::from([(TagId(1), 1.0)]),
+            Freshness {
+                prices_updated_at: NOW,
+                tags_updated_at: NOW,
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        );
+        let vectors = game_vectors(&catalog);
+        let signals = Signals {
+            read_at: NOW,
+            library: vec![LibraryGame {
+                id: AppId(1),
+                total_hours: 20.0,
+                last_played: None,
+            }],
+            borrowed: vec![],
+            recent: Vec::new(),
+            wishlist: Vec::new(),
+            followed: Vec::new(),
+        };
+        let config = Config::default();
+        let inputs = SearchInputs {
+            catalog: &catalog,
+            game_vectors: &vectors,
+            signals: &signals,
+            votes: &Votes::new(),
+            corrections: &Corrections::default(),
+            families: &Families::default(),
+            off_catalog: &OffCatalogGames::new(),
+            config: &config,
+        };
+        let options = SearchOptions {
+            filters: FilterOptions {
+                min_reviews: Some(5000),
+                ..FilterOptions::default()
+            },
+            ..SearchOptions::default()
+        };
+
+        let recommendation = recommend(&inputs, &options, NOW).unwrap();
+
+        assert_eq!(recommendation.left, 299);
+        assert!(recommendation.left >= RUNNING_LOW);
+        assert_eq!(recommendation.loosenings, Vec::new());
     }
 
     fn recommendation(region: Region, options: &SearchOptions) -> Recommendation {

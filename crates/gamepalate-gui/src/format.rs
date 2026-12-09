@@ -521,6 +521,9 @@ pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
             LeftOut::ManyReviews(max) => format!("more than {} reviews", count(*max)),
             LeftOut::LowPositive(min) => format!("under {min}% positive"),
             LeftOut::EarlyAccess => "early access".to_string(),
+            LeftOut::ReleasedBefore(year) => format!("it came out before {year}"),
+            LeftOut::ReleasedAfter(year) => format!("it came out after {year}"),
+            LeftOut::NotNew => "it didn't come out in the last 90 days".to_string(),
             LeftOut::Price => "outside your price range".to_string(),
             LeftOut::Discount => "not discounted enough".to_string(),
             LeftOut::MissingTag(tag) => format!("no tag {tag}"),
@@ -697,6 +700,17 @@ mod tests {
         assert_eq!(
             discover_place(&DiscoverPlace::LeftOut(LeftOut::LowPositive(70)), false),
             "Not in Discover: under 70% positive"
+        );
+        assert_eq!(
+            discover_place(
+                &DiscoverPlace::LeftOut(LeftOut::ReleasedBefore(2024)),
+                false
+            ),
+            "Not in Discover: it came out before 2024"
+        );
+        assert_eq!(
+            discover_place(&DiscoverPlace::LeftOut(LeftOut::ReleasedAfter(2019)), false),
+            "Not in Discover: it came out after 2019"
         );
         assert_eq!(
             discover_place(&DiscoverPlace::NoMatch, false),
