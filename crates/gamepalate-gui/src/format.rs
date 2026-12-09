@@ -143,6 +143,9 @@ pub fn empty_because(blame: Option<&Blame>) -> String {
     )
 }
 
+/// The windows of the menu of Released, in days.
+pub const WINDOWS: [u32; 6] = [1, 7, 30, 90, 180, 365];
+
 /// A window of days in words, as the summary and the reason say it: «last week», «last 45 days».
 pub fn window(days: u32) -> String {
     match days {
@@ -153,6 +156,21 @@ pub fn window(days: u32) -> String {
         180 => "last 6 months".to_string(),
         365 => "last year".to_string(),
         days => format!("last {days} days"),
+    }
+}
+
+/// A window of the menu: the same words, with a capital.
+pub fn window_choice(days: Option<u32>) -> String {
+    match days {
+        None => "Any time".to_string(),
+        Some(days) => {
+            let words = window(days);
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or(words)
+        }
     }
 }
 
@@ -1116,13 +1134,23 @@ mod tests {
 
     #[test]
     fn a_window_is_said_the_same_in_the_menu_the_summary_and_the_reason() {
-        assert_eq!(window(1), "last day");
-        assert_eq!(window(7), "last week");
-        assert_eq!(window(30), "last month");
-        assert_eq!(window(90), "last 3 months");
-        assert_eq!(window(180), "last 6 months");
-        assert_eq!(window(365), "last year");
+        let said: Vec<_> = WINDOWS.iter().map(|&days| window(days)).collect();
+        assert_eq!(
+            said,
+            [
+                "last day",
+                "last week",
+                "last month",
+                "last 3 months",
+                "last 6 months",
+                "last year"
+            ]
+        );
         assert_eq!(window(45), "last 45 days");
+        assert_eq!(window_choice(None), "Any time");
+        assert_eq!(window_choice(Some(1)), "Last day");
+        assert_eq!(window_choice(Some(90)), "Last 3 months");
+        assert_eq!(window_choice(Some(45)), "Last 45 days");
 
         let mut options = SearchOptions::default();
         options.filters.min_positive_percent = Some(85);
