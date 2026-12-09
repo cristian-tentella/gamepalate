@@ -15,6 +15,8 @@ pub struct Vote {
     pub saved: bool,
     /// The lists the saved game is in. Empty when the game is not saved.
     pub lists: BTreeSet<ListId>,
+    /// A few words of yours on the game. Stays when the vote changes.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -54,7 +56,8 @@ impl VoteKind {
 
 /// Saves `vote` in place of the old one. A bet stays a bet, and Save stays on a Would try with
 /// its lists: when the game is unsaved, the lists go with it. `searched` is the new vote's own: a
-/// vote from Discover after a search is a vote from Discover.
+/// vote from Discover after a search is a vote from Discover. The note stays too, for every kind
+/// of vote, unless the new vote has its own.
 pub fn cast(votes: &mut Votes, id: AppId, vote: Vote) {
     debug_assert!(
         !vote.saved || vote.kind == VoteKind::WouldTry,
@@ -66,6 +69,10 @@ pub fn cast(votes: &mut Votes, id: AppId, vote: Vote) {
     );
     // A game found with a search was not recommended, so its vote does not answer a bet.
     let bet = !vote.searched && (vote.bet || votes.get(&id).is_some_and(|old| old.bet));
+    let note = vote
+        .note
+        .clone()
+        .or_else(|| votes.get(&id).and_then(|old| old.note.clone()));
     let old = votes.get(&id).filter(|old| old.saved);
     let saved = vote.kind == VoteKind::WouldTry && (vote.saved || old.is_some());
     let lists = if saved {
@@ -81,6 +88,7 @@ pub fn cast(votes: &mut Votes, id: AppId, vote: Vote) {
             bet,
             saved,
             lists,
+            note,
             ..vote
         },
     );
@@ -91,7 +99,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub const LATER_DAYS: i64 = 7;
 
 impl Vote {
-    /// A vote cast on `date`, without a time, a bet, a search, Save or a list.
+    /// A vote cast on `date`, without a time, a bet, a search, Save, a list or a note.
     pub fn new(kind: VoteKind, date: &str) -> Vote {
         Vote {
             kind,
@@ -101,6 +109,7 @@ impl Vote {
             searched: false,
             saved: false,
             lists: BTreeSet::new(),
+            note: None,
         }
     }
 
@@ -240,6 +249,55 @@ mod tests {
             votes[&AppId(620)],
             vote(VoteKind::WouldTry, "2026-10-30", None)
         );
+    }
+
+    #[test]
+    fn a_note_stays_with_every_kind_of_vote() {
+        for old in [VoteKind::WouldTry, VoteKind::Later, VoteKind::NotForMe] {
+            for new in [VoteKind::WouldTry, VoteKind::Later, VoteKind::NotForMe] {
+                let mut votes = Votes::new();
+                cast(
+                    &mut votes,
+                    AppId(620),
+                    Vote {
+                        note: Some("old".to_string()),
+                        ..vote(old, "2026-11-13", None)
+                    },
+                );
+
+                cast(&mut votes, AppId(620), vote(new, "2026-11-14", None));
+
+                assert_eq!(
+                    votes[&AppId(620)].note.as_deref(),
+                    Some("old"),
+                    "{old:?} {new:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_note_replaces_the_old_one() {
+        let mut votes = Votes::new();
+        cast(
+            &mut votes,
+            AppId(620),
+            Vote {
+                note: Some("old".to_string()),
+                ..vote(VoteKind::Later, "2026-11-13", None)
+            },
+        );
+
+        cast(
+            &mut votes,
+            AppId(620),
+            Vote {
+                note: Some("new".to_string()),
+                ..vote(VoteKind::NotForMe, "2026-11-14", None)
+            },
+        );
+
+        assert_eq!(votes[&AppId(620)].note.as_deref(), Some("new"));
     }
 
     #[test]
