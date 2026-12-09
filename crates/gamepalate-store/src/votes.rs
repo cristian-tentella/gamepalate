@@ -675,7 +675,8 @@ mod tests {
         let notes = [
             "Wait for a sale under 15 €",
             r#"A friend says "act two" is the good one, C:\games"#,
-            "è bello, 日本語 ✓",
+            "è bello, 日本語 ✓ 🎮",
+            "written by hand\non two lines,\ta tab and 'quotes'",
         ];
         let mut votes = Votes::new();
         for (i, note) in notes.iter().enumerate() {
