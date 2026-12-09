@@ -260,6 +260,9 @@ impl Discover {
                         self.model.released().options(),
                         source,
                     )),
+                    Side::New => {
+                        ListOptions::New(filters::with_source(self.model.fresh().options(), source))
+                    }
                     Side::Upcoming => {
                         let options = self.model.upcoming().options();
                         let search = filters::upcoming_search(options);
@@ -293,6 +296,7 @@ impl Discover {
                     Side::Released => {
                         ListOptions::Released(self.model.released().options().clone())
                     }
+                    Side::New => ListOptions::New(self.model.fresh().options().clone()),
                     Side::Upcoming => {
                         ListOptions::Upcoming(self.model.upcoming().options().clone())
                     }
@@ -740,6 +744,7 @@ impl Discover {
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
         let action = match self.model.side() {
             Side::Released => self.panel.update(self.model.released().options(), message),
+            Side::New => self.panel.update(self.model.fresh().options(), message),
             Side::Upcoming => {
                 let search = filters::upcoming_search(self.model.upcoming().options());
                 self.upcoming_panel.update(&search, message)
@@ -755,6 +760,7 @@ impl Discover {
                 self.panel_open = false;
                 let options = match self.model.side() {
                     Side::Released => ListOptions::Released(search),
+                    Side::New => ListOptions::New(search),
                     Side::Upcoming => ListOptions::Upcoming(filters::with_search(
                         self.model.upcoming().options(),
                         search,
@@ -932,6 +938,7 @@ impl Discover {
     fn game(&self, layout: Layout, height: f32, scale: f32) -> Element<'_, Message> {
         let content = match self.model.side() {
             Side::Released => self.list(self.model.released().state(), layout, height, scale),
+            Side::New => self.list(self.model.fresh().state(), layout, height, scale),
             Side::Upcoming => self.list(self.model.upcoming().state(), layout, height, scale),
         };
 
@@ -1062,7 +1069,7 @@ fn small_button(label: &str, message: Message) -> Element<'_, Message> {
 
 fn show_options(released: &mut Panel, upcoming: &mut Panel, options: &ListOptions) {
     match options {
-        ListOptions::Released(options) => released.show(options),
+        ListOptions::Released(options) | ListOptions::New(options) => released.show(options),
         ListOptions::Upcoming(options) => upcoming.show(&filters::upcoming_search(options)),
     }
 }
