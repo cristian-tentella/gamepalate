@@ -137,6 +137,7 @@ impl RecommendArgs {
                 without_voted: self.without_voted,
                 tags: self.tags.clone(),
                 without_tags: self.without_tags.clone(),
+                ..FilterOptions::default()
             },
             only_bets: self.only_bets,
             family: self.family.clone(),

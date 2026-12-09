@@ -668,6 +668,80 @@ tags = [\"Puzzle\"]",
     }
 
     #[test]
+    fn the_years_and_the_window_are_saved_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        let mut settings = GuiSettings::default();
+        settings.search.filters.release_from_year = Some(2024);
+        settings.search.filters.release_to_year = Some(2026);
+        settings.search.filters.released_within_days = Some(30);
+
+        save_gui_settings(&path, &settings).unwrap();
+
+        assert_eq!(load_gui_settings(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(
+            "release_from_year = 2024
+"
+        ));
+        assert!(text.contains(
+            "release_to_year = 2026
+"
+        ));
+        assert!(text.contains(
+            "released_within_days = 30
+"
+        ));
+    }
+
+    #[test]
+    fn a_file_without_years_or_window_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"
+[search.filters]
+min_reviews = 400
+",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.search.filters.min_reviews, Some(400));
+        assert_eq!(settings.search.filters.release_from_year, None);
+        assert_eq!(settings.search.filters.released_within_days, None);
+
+        save_gui_settings(&path, &settings).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("release_"));
+    }
+
+    #[test]
+    fn a_new_section_from_an_earlier_build_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"
+[new]
+sort = \"soonest\"
+[search.filters]
+min_reviews = 400
+",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.search.filters.min_reviews, Some(400));
+        save_gui_settings(&path, &settings).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("[new"));
+    }
+
+    #[test]
     fn the_refine_settings_are_saved_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");

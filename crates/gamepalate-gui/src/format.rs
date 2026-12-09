@@ -1,7 +1,7 @@
 use gamepalate_app::{
     Blame, Controller, Cost, Currency, DiscoverPlace, EndsIn, FewReviews, KnownFrom, LeftOut,
-    Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions, SteamDeck, Timestamp,
-    VoteKind, ends_in, reviews::Review, settings::KeySource,
+    LooseningKind, Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions,
+    SteamDeck, Timestamp, VoteKind, ends_in, reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -100,6 +100,16 @@ pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
     if let Some(percent) = filters.min_positive_percent {
         parts.push(format!("≥ {percent}% positive"));
     }
+    match (filters.release_from_year, filters.release_to_year) {
+        (Some(first), Some(last)) if first == last => parts.push(format!("Released in {first}")),
+        (Some(first), Some(last)) => parts.push(format!("Released {first}–{last}")),
+        (Some(first), None) => parts.push(format!("Released ≥ {first}")),
+        (None, Some(last)) => parts.push(format!("Released ≤ {last}")),
+        (None, None) => {}
+    }
+    if let Some(days) = filters.released_within_days {
+        parts.push(format!("Released in the {}", window(days)));
+    }
     match filters.without_early_access {
         Some(true) => parts.push("No early access".to_string()),
         Some(false) => parts.push("Early access included".to_string()),
@@ -131,6 +141,90 @@ pub fn empty_because(blame: Option<&Blame>) -> String {
         "No game passes your filters. Try loosening {}, which removed {games}.",
         blame.filter
     )
+}
+
+/// The windows of the menu of Released, in days.
+pub const WINDOWS: [u32; 6] = [1, 7, 30, 90, 180, 365];
+
+/// A window of days in words, as the summary and the reason say it: «last week», «last 45 days».
+pub fn window(days: u32) -> String {
+    match days {
+        1 => "last day".to_string(),
+        7 => "last week".to_string(),
+        30 => "last month".to_string(),
+        90 => "last 3 months".to_string(),
+        180 => "last 6 months".to_string(),
+        365 => "last year".to_string(),
+        days => format!("last {days} days"),
+    }
+}
+
+/// A window of the menu: the same words, with a capital.
+pub fn window_choice(days: Option<u32>) -> String {
+    match days {
+        None => "Any time".to_string(),
+        Some(days) => {
+            let words = window(days);
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or(words)
+        }
+    }
+}
+
+/// The title of the page that takes the place of the game when Released runs low.
+pub fn end_title(left: usize) -> &'static str {
+    match left {
+        0 => "No game passes your filters",
+        _ => "You've seen most of what passes your filters",
+    }
+}
+
+pub fn end_note(left: usize) -> String {
+    match left {
+        0 => "Each choice below brings games back".to_string(),
+        1 => "Only 1 game is left. Each choice below brings more.".to_string(),
+        left => format!(
+            "Only {} games are left. Each choice below brings more.",
+            grouped(left)
+        ),
+    }
+}
+
+pub fn new_releases_line(days: u32, min_reviews: u32) -> String {
+    format!(
+        "Out in the last {days} days, at least {} reviews",
+        count(min_reviews)
+    )
+}
+
+/// What a step that widens the filters does.
+pub fn loosening(kind: LooseningKind) -> String {
+    match kind {
+        LooseningKind::MinReviews(min) => format!("Lower the minimum reviews to {}", count(min)),
+        LooseningKind::MinPositivePercent(percent) => format!("Accept {percent}% positive"),
+        LooseningKind::AnyReleaseDate => "Show every release date".to_string(),
+        LooseningKind::NewReleases => "New releases".to_string(),
+    }
+}
+
+/// The games a step brings back.
+pub fn gain(games: usize) -> String {
+    format!("+{}", grouped(games))
+}
+
+pub fn keep_going(left: usize) -> String {
+    match left {
+        1 => "Keep going with the 1 game left".to_string(),
+        left => format!("Keep going with the {} games left", grouped(left)),
+    }
+}
+
+/// A number of games, with the separator of the thousands.
+pub fn grouped(number: usize) -> String {
+    count(u32::try_from(number).unwrap_or(u32::MAX))
 }
 
 pub fn votes_this_session(session: usize) -> String {
@@ -521,6 +615,10 @@ pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
             LeftOut::ManyReviews(max) => format!("more than {} reviews", count(*max)),
             LeftOut::LowPositive(min) => format!("under {min}% positive"),
             LeftOut::EarlyAccess => "early access".to_string(),
+            LeftOut::ReleasedBefore(year) => format!("it came out before {year}"),
+            LeftOut::ReleasedAfter(year) => format!("it came out after {year}"),
+            LeftOut::NoReleaseDate => "it has no release date".to_string(),
+            LeftOut::NotNew(days) => format!("it didn't come out in the {}", window(*days)),
             LeftOut::Price => "outside your price range".to_string(),
             LeftOut::Discount => "not discounted enough".to_string(),
             LeftOut::MissingTag(tag) => format!("no tag {tag}"),
@@ -697,6 +795,21 @@ mod tests {
         assert_eq!(
             discover_place(&DiscoverPlace::LeftOut(LeftOut::LowPositive(70)), false),
             "Not in Discover: under 70% positive"
+        );
+        assert_eq!(
+            discover_place(
+                &DiscoverPlace::LeftOut(LeftOut::ReleasedBefore(2024)),
+                false
+            ),
+            "Not in Discover: it came out before 2024"
+        );
+        assert_eq!(
+            discover_place(&DiscoverPlace::LeftOut(LeftOut::ReleasedAfter(2019)), false),
+            "Not in Discover: it came out after 2019"
+        );
+        assert_eq!(
+            discover_place(&DiscoverPlace::LeftOut(LeftOut::NoReleaseDate), false),
+            "Not in Discover: it has no release date"
         );
         assert_eq!(
             discover_place(&DiscoverPlace::NoMatch, false),
@@ -936,6 +1049,124 @@ mod tests {
         assert_eq!(
             filters(&options, &Currency::italian()),
             Some("4,99€–20,00€ · ≥ 1,000 reviews · Tags: Metroidvania, Souls-like".to_string())
+        );
+    }
+
+    #[test]
+    fn names_the_release_years_after_the_positive_reviews() {
+        let years = |first, last| {
+            let mut options = SearchOptions::default();
+            options.filters.min_positive_percent = Some(85);
+            options.filters.release_from_year = first;
+            options.filters.release_to_year = last;
+            options.filters.tags = vec!["Puzzle".to_string()];
+            filters(&options, &Currency::italian())
+        };
+
+        assert_eq!(
+            years(Some(2024), Some(2026)),
+            Some("≥ 85% positive · Released 2024–2026 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(Some(2024), None),
+            Some("≥ 85% positive · Released ≥ 2024 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(None, Some(2019)),
+            Some("≥ 85% positive · Released ≤ 2019 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(Some(2019), Some(2019)),
+            Some("≥ 85% positive · Released in 2019 · Tags: Puzzle".to_string())
+        );
+        assert_eq!(
+            years(None, None),
+            Some("≥ 85% positive · Tags: Puzzle".to_string())
+        );
+    }
+
+    #[test]
+    fn the_end_of_released_says_how_many_games_are_left() {
+        assert_eq!(
+            end_title(109),
+            "You've seen most of what passes your filters"
+        );
+        assert_eq!(
+            end_note(109),
+            "Only 109 games are left. Each choice below brings more."
+        );
+        assert_eq!(
+            end_note(1),
+            "Only 1 game is left. Each choice below brings more."
+        );
+        assert_eq!(end_title(0), "No game passes your filters");
+        assert_eq!(end_note(0), "Each choice below brings games back");
+        assert_eq!(keep_going(109), "Keep going with the 109 games left");
+        assert_eq!(keep_going(1), "Keep going with the 1 game left");
+    }
+
+    #[test]
+    fn the_ways_to_find_more_say_what_they_do_and_what_they_bring() {
+        assert_eq!(
+            loosening(LooseningKind::MinReviews(200)),
+            "Lower the minimum reviews to 200"
+        );
+        assert_eq!(
+            loosening(LooseningKind::MinReviews(1_000)),
+            "Lower the minimum reviews to 1,000"
+        );
+        assert_eq!(
+            loosening(LooseningKind::MinPositivePercent(80)),
+            "Accept 80% positive"
+        );
+        assert_eq!(
+            loosening(LooseningKind::AnyReleaseDate),
+            "Show every release date"
+        );
+        assert_eq!(gain(1058), "+1,058");
+        assert_eq!(gain(9), "+9");
+        assert_eq!(
+            new_releases_line(90, 100),
+            "Out in the last 90 days, at least 100 reviews"
+        );
+        assert_eq!(loosening(LooseningKind::NewReleases), "New releases");
+    }
+
+    #[test]
+    fn a_window_is_said_the_same_in_the_menu_the_summary_and_the_reason() {
+        let said: Vec<_> = WINDOWS.iter().map(|&days| window(days)).collect();
+        assert_eq!(
+            said,
+            [
+                "last day",
+                "last week",
+                "last month",
+                "last 3 months",
+                "last 6 months",
+                "last year"
+            ]
+        );
+        assert_eq!(window(45), "last 45 days");
+        assert_eq!(window_choice(None), "Any time");
+        assert_eq!(window_choice(Some(1)), "Last day");
+        assert_eq!(window_choice(Some(90)), "Last 3 months");
+        assert_eq!(window_choice(Some(45)), "Last 45 days");
+
+        let mut options = SearchOptions::default();
+        options.filters.min_positive_percent = Some(85);
+        options.filters.released_within_days = Some(7);
+        assert_eq!(
+            filters(&options, &Currency::italian()),
+            Some("≥ 85% positive · Released in the last week".to_string())
+        );
+        options.filters.released_within_days = Some(45);
+        assert_eq!(
+            filters(&options, &Currency::italian()),
+            Some("≥ 85% positive · Released in the last 45 days".to_string())
+        );
+        assert_eq!(
+            discover_place(&DiscoverPlace::LeftOut(LeftOut::NotNew(7)), false),
+            "Not in Discover: it didn't come out in the last week"
         );
     }
 

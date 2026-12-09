@@ -1,9 +1,11 @@
+mod ending;
 pub(crate) mod filters;
 
 use std::{sync::Arc, time::Duration};
 
 use gamepalate_app::{
-    AppId, Gamepalate, SaveChange, SearchOptions, TrailerPlace, UpcomingOptions, VoteKind,
+    AppId, Gamepalate, LooseningKind, SaveChange, SearchOptions, TrailerPlace, UpcomingOptions,
+    VoteKind,
     discover::{
         Action as GameAction, ActionError, Answer, Creator, DiscoverModel, DiscoverNote, Effects,
         Empty, Event as DiscoverEvent, Input, ListOptions, ListState, Shown, Side, acts_on,
@@ -99,6 +101,8 @@ pub enum Message {
     CloseFilters,
     ResetFilters,
     UndoFilters,
+    KeepGoing,
+    Loosen(LooseningKind),
     Previous,
     Later,
     Vote(Pick),
@@ -134,7 +138,7 @@ impl Discover {
                 options,
             )
         };
-        let released_panel = panel(&start.options);
+        let released_panel = panel(&start.options).with_release_date();
         let upcoming_panel = panel(&filters::upcoming_search(&start.upcoming)).for_upcoming();
         let sources = filters::sources(start.families.clone());
         let (model, effects) = DiscoverModel::open(start);
@@ -226,6 +230,8 @@ impl Discover {
             Message::Undo => return self.input(Input::UndoPlayed),
             Message::ResetFilters => return self.input(Input::Reset),
             Message::UndoFilters => return self.input(Input::Undo),
+            Message::KeepGoing => return self.input(Input::KeepGoing),
+            Message::Loosen(kind) => return self.input(Input::Loosen(kind)),
             Message::Save => {
                 if let Some(id) = self.current().map(Shown::id)
                     && acts_on(self.model.side(), GameAction::Save)
@@ -631,18 +637,26 @@ impl Discover {
                 .style(style::veil)
         });
         let main = stack![game].push(veil).push(toast);
-        let votes = container(
-            container(self.vote_row(size.width - left - right, layout)).height(VOTE_HEIGHT),
-        )
-        .padding(
-            padding::top(VOTES_PADDING)
-                .bottom(VOTES_PADDING)
-                .left(left)
-                .right(right),
-        )
-        .width(Fill);
+        // The page at the end has no game to vote on.
+        let votes = self.model.running_low().is_none().then(|| {
+            container(
+                container(self.vote_row(size.width - left - right, layout)).height(VOTE_HEIGHT),
+            )
+            .padding(
+                padding::top(VOTES_PADDING)
+                    .bottom(VOTES_PADDING)
+                    .left(left)
+                    .right(right),
+            )
+            .width(Fill)
+        });
 
-        let below = stack![column![main, style::separator(), votes]].push(popup);
+        let below = stack![
+            column![main]
+                .push(votes.is_some().then(style::separator))
+                .push(votes)
+        ]
+        .push(popup);
 
         column![filters, style::separator(), below].into()
     }
@@ -930,6 +944,9 @@ impl Discover {
     }
 
     fn game(&self, layout: Layout, height: f32, scale: f32) -> Element<'_, Message> {
+        if let Some(low) = self.model.running_low() {
+            return ending::view(&low);
+        }
         let content = match self.model.side() {
             Side::Released => self.list(self.model.released().state(), layout, height, scale),
             Side::Upcoming => self.list(self.model.upcoming().state(), layout, height, scale),
@@ -1699,7 +1716,7 @@ mod tests {
             )
         };
         let plain = SearchOptions::default();
-        let mut released = panel(&plain);
+        let mut released = panel(&plain).with_release_date();
         let mut upcoming = panel(&plain).for_upcoming();
         let mut back = SearchOptions::default();
         back.filters.max_price_cents = Some(1500);

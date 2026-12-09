@@ -6,7 +6,8 @@ use gamepalate_app::{
 use iced::{
     Center, Element, Fill, Theme, padding,
     widget::{
-        button, checkbox, column, combo_box, container, row, space, text, text_input, tooltip,
+        button, checkbox, column, combo_box, container, pick_list, row, space, text, text_input,
+        tooltip,
     },
 };
 
@@ -15,10 +16,14 @@ use crate::{font, format, style};
 const LABEL_WIDTH: f32 = 64.0;
 const NUMBER_WIDTH: f32 = 72.0;
 const RANGE_WIDTH: f32 = 196.0;
+const WINDOW_WIDTH: f32 = 148.0;
 const TAG_WIDTH: f32 = 196.0;
 const SPACING: f32 = 12.0;
 const PANEL_WIDTH: f32 = 520.0;
 const INFO: char = '\u{E88E}';
+// The years the fields of Released take.
+const FIRST_YEAR: i32 = 1970;
+const LAST_YEAR: i32 = 2100;
 // A longer family name ends in … so the From menu keeps its width.
 const FAMILY_NAME_CHARS: usize = 26;
 
@@ -147,6 +152,30 @@ pub fn with_source(options: &SearchOptions, source: Source) -> SearchOptions {
     }
 }
 
+/// A choice of the menu of the last days; none is any time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window(pub Option<u32>);
+
+impl fmt::Display for Window {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&format::window_choice(self.0))
+    }
+}
+
+/// The choices of the menu, and the window of the options if the list has none for it: a
+/// number of days written by hand in gui.toml shows as it is.
+fn windows(current: Option<u32>) -> Vec<Window> {
+    let mut days = format::WINDOWS.to_vec();
+    if let Some(current) = current.filter(|current| !days.contains(current)) {
+        days.push(current);
+        days.sort_unstable();
+    }
+
+    std::iter::once(Window(None))
+        .chain(days.into_iter().map(|days| Window(Some(days))))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     MaxPrice,
@@ -155,15 +184,19 @@ pub enum Field {
     MinReviews,
     MaxReviews,
     MinPositive,
+    FirstYear,
+    LastYear,
 }
 
-const FIELDS: [Field; 6] = [
+const FIELDS: [Field; 8] = [
     Field::MaxPrice,
     Field::MinPrice,
     Field::MinDiscount,
     Field::MinReviews,
     Field::MaxReviews,
     Field::MinPositive,
+    Field::FirstYear,
+    Field::LastYear,
 ];
 
 #[derive(Debug, Clone)]
@@ -173,6 +206,7 @@ pub enum Message {
     OnlyBets(bool),
     EarlyAccess(bool),
     Input(Field, String),
+    Window(Window),
     AddTag(String),
     RemoveTag(String),
     AddWithoutTag(String),
@@ -191,17 +225,18 @@ pub enum Action {
 
 pub struct Panel {
     without_early_access: bool,
-    placeholders: [String; 6],
+    placeholders: [String; 8],
     currency: String,
     filters: FilterOptions,
     only_bets: bool,
     offers_bets: bool,
     for_owned: bool,
     for_upcoming: bool,
+    offers_release_date: bool,
     // Include your wishlist, when the list offers it, and as it was when the panel opened.
     wishlist: Option<bool>,
     shown_wishlist: Option<bool>,
-    texts: [String; 6],
+    texts: [String; 8],
     error: Option<(Field, String)>,
     tags: combo_box::State<String>,
     without_tags: combo_box::State<String>,
@@ -223,6 +258,7 @@ impl Panel {
             offers_bets: true,
             for_owned: false,
             for_upcoming: false,
+            offers_release_date: false,
             wishlist: None,
             shown_wishlist: None,
             texts: Default::default(),
@@ -252,6 +288,12 @@ impl Panel {
     pub fn for_upcoming(mut self) -> Panel {
         self.for_upcoming = true;
         self.offers_bets = false;
+        self
+    }
+
+    /// The panel with the release date, the last days or the years, which only Released has.
+    pub fn with_release_date(mut self) -> Panel {
+        self.offers_release_date = true;
         self
     }
 
@@ -293,6 +335,12 @@ impl Panel {
             Message::Input(field, value) => {
                 self.texts[index(field)] = value;
                 self.forget_error(field);
+            }
+            Message::Window(Window(days)) => {
+                filters.released_within_days = days;
+                for field in [Field::FirstYear, Field::LastYear] {
+                    self.forget_error(field);
+                }
             }
             Message::AddTag(tag) => add(&mut filters.tags, tag),
             Message::RemoveTag(tag) => filters.tags.retain(|kept| *kept != tag),
@@ -362,6 +410,28 @@ impl Panel {
                 .align_y(Center),
             &[Field::MinReviews, Field::MaxReviews, Field::MinPositive],
         );
+
+        let released = self.offers_release_date.then(|| {
+            let window = filters.released_within_days;
+            let years = window.is_none();
+            self.line(
+                "Released",
+                row![
+                    pick_list(windows(window), Some(Window(window)), Message::Window)
+                        .text_size(font::BAR_SIZE)
+                        .padding([5, 8])
+                        .width(WINDOW_WIDTH)
+                        .style(style::dropdown)
+                        .menu_style(style::menu),
+                    self.number(Field::FirstYear, years),
+                    text("–").size(font::BAR_SIZE),
+                    self.number(Field::LastYear, years),
+                ]
+                .spacing(6)
+                .align_y(Center),
+                &[Field::FirstYear, Field::LastYear],
+            )
+        });
 
         let tags = row![
             label("Tags"),
@@ -440,6 +510,7 @@ impl Panel {
             .push(wishlist)
             .push((!self.for_owned && !self.for_upcoming).then_some(price))
             .push((!self.for_upcoming).then_some(reviews))
+            .push(released)
             .push(tags)
             .push(choices)
             .push(actions)
@@ -559,7 +630,7 @@ fn tag_picker<'a>(
     .into()
 }
 
-fn placeholders(defaults: &FilterOptions) -> [String; 6] {
+fn placeholders(defaults: &FilterOptions) -> [String; 8] {
     FIELDS.map(|field| {
         match field {
             Field::MinReviews => defaults.min_reviews.map(format::count),
@@ -567,6 +638,8 @@ fn placeholders(defaults: &FilterOptions) -> [String; 6] {
                 .min_positive_percent
                 .filter(|percent| *percent != 0)
                 .map(|percent| percent.to_string()),
+            Field::FirstYear => Some("from".to_string()),
+            Field::LastYear => Some("to".to_string()),
             Field::MaxPrice | Field::MinPrice | Field::MinDiscount | Field::MaxReviews => None,
         }
         .unwrap_or_else(|| "any".to_string())
@@ -586,7 +659,7 @@ fn index(field: Field) -> usize {
         .expect("every field is listed")
 }
 
-fn texts(filters: &FilterOptions) -> [String; 6] {
+fn texts(filters: &FilterOptions) -> [String; 8] {
     FIELDS.map(|field| {
         match field {
             Field::MaxPrice => filters.max_price_cents.map(price_text),
@@ -595,6 +668,8 @@ fn texts(filters: &FilterOptions) -> [String; 6] {
             Field::MinReviews => filters.min_reviews.map(|n| n.to_string()),
             Field::MaxReviews => filters.max_reviews.map(|n| n.to_string()),
             Field::MinPositive => filters.min_positive_percent.map(|n| n.to_string()),
+            Field::FirstYear => filters.release_from_year.map(|year| year.to_string()),
+            Field::LastYear => filters.release_to_year.map(|year| year.to_string()),
         }
         .unwrap_or_default()
     })
@@ -609,7 +684,7 @@ fn price_text(cents: u32) -> String {
 
 fn with_texts(
     filters: &FilterOptions,
-    texts: &[String; 6],
+    texts: &[String; 8],
 ) -> Result<FilterOptions, (Field, String)> {
     let parsed = |field, parse: fn(&str) -> Result<u32, String>| {
         optional(texts[index(field)].trim(), parse).map_err(|error| (field, error))
@@ -622,7 +697,28 @@ fn with_texts(
         None
     };
 
+    // With a window the years are off: their texts stay, and none of them counts.
+    let release_year = |field| {
+        if filters.released_within_days.is_some() {
+            return Ok(None);
+        }
+        optional(texts[index(field)].trim(), year).map_err(|error| (field, error))
+    };
+    let release_from_year = release_year(Field::FirstYear)?;
+    let release_to_year = release_year(Field::LastYear)?;
+    if release_from_year
+        .zip(release_to_year)
+        .is_some_and(|(first, last)| first > last)
+    {
+        return Err((
+            Field::LastYear,
+            "The first year comes after the last".to_string(),
+        ));
+    }
+
     Ok(FilterOptions {
+        release_from_year,
+        release_to_year,
         max_price_cents: parsed(Field::MaxPrice, parse_price)?,
         min_price_cents: parsed(Field::MinPrice, parse_price)?,
         min_discount_percent,
@@ -648,6 +744,15 @@ fn percent(text: &str) -> Result<u8, String> {
         .ok()
         .filter(|percent| *percent <= 100)
         .ok_or_else(|| format!("\"{text}\" is not a percent from 0 to 100"))
+}
+
+fn year(text: &str) -> Result<i32, String> {
+    text.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
+        .filter(|year| (FIRST_YEAR..=LAST_YEAR).contains(year))
+        .ok_or_else(|| format!("\"{text}\" is not a year"))
 }
 
 fn count(text: &str) -> Result<u32, String> {
@@ -938,6 +1043,244 @@ mod tests {
 
         type_in(&mut panel, &options, Field::MinPositive, "80");
         assert_eq!(panel.error, None);
+    }
+
+    #[test]
+    fn the_years_are_empty_one_or_two() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+
+        assert_eq!(panel.update(&options, Message::Done), Action::Close);
+
+        type_in(&mut panel, &options, Field::FirstYear, "2024");
+        let from = done(&mut panel, &options);
+        assert_eq!(
+            (from.filters.release_from_year, from.filters.release_to_year),
+            (Some(2024), None)
+        );
+
+        type_in(&mut panel, &options, Field::FirstYear, "");
+        type_in(&mut panel, &options, Field::LastYear, "2019");
+        let to = done(&mut panel, &options);
+        assert_eq!(
+            (to.filters.release_from_year, to.filters.release_to_year),
+            (None, Some(2019))
+        );
+
+        type_in(&mut panel, &options, Field::FirstYear, "2020");
+        type_in(&mut panel, &options, Field::LastYear, "2020");
+        let both = done(&mut panel, &options);
+        assert_eq!(
+            (both.filters.release_from_year, both.filters.release_to_year),
+            (Some(2020), Some(2020))
+        );
+    }
+
+    #[test]
+    fn the_years_ignore_the_spaces_around_them() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        type_in(&mut panel, &options, Field::FirstYear, " 2024 ");
+        type_in(&mut panel, &options, Field::LastYear, "	2026");
+
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(changed.filters.release_from_year, Some(2024));
+        assert_eq!(changed.filters.release_to_year, Some(2026));
+    }
+
+    #[test]
+    fn a_wrong_year_points_at_its_field() {
+        let options = SearchOptions::default();
+        for (field, text) in [
+            (Field::FirstYear, "20x"),
+            (Field::FirstYear, "1969"),
+            (Field::FirstYear, "-2024"),
+            (Field::LastYear, "2101"),
+            (Field::LastYear, "twenty"),
+            (Field::LastYear, "20 24"),
+        ] {
+            let mut panel = panel(&options);
+            type_in(&mut panel, &options, field, text);
+
+            assert_eq!(panel.update(&options, Message::Done), Action::Stay);
+            assert_eq!(
+                panel.error,
+                Some((field, format!("\"{}\" is not a year", text.trim())))
+            );
+        }
+    }
+
+    #[test]
+    fn the_limits_of_the_years_are_years() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        type_in(&mut panel, &options, Field::FirstYear, "1970");
+        type_in(&mut panel, &options, Field::LastYear, "2100");
+
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(changed.filters.release_from_year, Some(1970));
+        assert_eq!(changed.filters.release_to_year, Some(2100));
+    }
+
+    #[test]
+    fn a_first_year_after_the_last_is_a_mistake_of_the_last() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+        type_in(&mut panel, &options, Field::FirstYear, "2026");
+        type_in(&mut panel, &options, Field::LastYear, "2020");
+
+        assert_eq!(panel.update(&options, Message::Done), Action::Stay);
+        assert_eq!(
+            panel.error,
+            Some((
+                Field::LastYear,
+                "The first year comes after the last".to_string()
+            ))
+        );
+
+        type_in(&mut panel, &options, Field::LastYear, "2026");
+        assert_eq!(panel.error, None);
+        assert_eq!(
+            done(&mut panel, &options).filters.release_to_year,
+            Some(2026)
+        );
+    }
+
+    #[test]
+    fn the_years_of_the_options_are_shown_and_reset_empties_them() {
+        let mut options = SearchOptions::default();
+        options.filters.release_from_year = Some(2024);
+        options.filters.release_to_year = Some(2026);
+        let mut panel = panel(&options).with_release_date();
+
+        assert_eq!(panel.texts[index(Field::FirstYear)], "2024");
+        assert_eq!(panel.texts[index(Field::LastYear)], "2026");
+        assert_eq!(panel.placeholders[index(Field::FirstYear)], "from");
+        assert_eq!(panel.placeholders[index(Field::LastYear)], "to");
+
+        panel.update(&options, Message::Reset);
+        let reset = done(&mut panel, &options);
+
+        assert_eq!(reset.filters.release_from_year, None);
+        assert_eq!(reset.filters.release_to_year, None);
+    }
+
+    #[test]
+    fn only_the_panel_of_released_offers_the_release_date() {
+        let options = SearchOptions::default();
+
+        assert!(!panel(&options).offers_release_date);
+        assert!(panel(&options).with_release_date().offers_release_date);
+    }
+
+    #[test]
+    fn the_menu_has_any_time_and_the_six_windows_and_a_number_written_by_hand() {
+        let said = |current| {
+            windows(current)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            said(None),
+            [
+                "Any time",
+                "Last day",
+                "Last week",
+                "Last month",
+                "Last 3 months",
+                "Last 6 months",
+                "Last year"
+            ]
+        );
+        assert_eq!(said(Some(30)), said(None));
+        assert_eq!(
+            said(Some(45)),
+            [
+                "Any time",
+                "Last day",
+                "Last week",
+                "Last month",
+                "Last 45 days",
+                "Last 3 months",
+                "Last 6 months",
+                "Last year"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_goes_into_the_options_and_takes_the_years_out() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options).with_release_date();
+        type_in(&mut panel, &options, Field::FirstYear, "2020");
+        type_in(&mut panel, &options, Field::LastYear, "2024");
+
+        panel.update(&options, Message::Window(Window(Some(7))));
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(changed.filters.released_within_days, Some(7));
+        assert_eq!(changed.filters.release_from_year, None);
+        assert_eq!(changed.filters.release_to_year, None);
+    }
+
+    #[test]
+    fn the_years_keep_their_texts_while_the_window_is_on_and_come_back_with_any_time() {
+        let mut options = SearchOptions::default();
+        options.filters.release_from_year = Some(2020);
+        options.filters.release_to_year = Some(2024);
+        let mut panel = panel(&options).with_release_date();
+
+        panel.update(&options, Message::Window(Window(Some(30))));
+        assert_eq!(panel.texts[index(Field::FirstYear)], "2020");
+        assert_eq!(panel.texts[index(Field::LastYear)], "2024");
+
+        panel.update(&options, Message::Window(Window(None)));
+        // The options are as they were: the years count again, and nothing changed.
+        assert_eq!(panel.update(&options, Message::Done), Action::Close);
+        type_in(&mut panel, &options, Field::FirstYear, "2021");
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(changed.filters.released_within_days, None);
+        assert_eq!(changed.filters.release_from_year, Some(2021));
+        assert_eq!(changed.filters.release_to_year, Some(2024));
+    }
+
+    #[test]
+    fn a_wrong_year_does_not_count_while_the_window_is_on() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options).with_release_date();
+        type_in(&mut panel, &options, Field::FirstYear, "20x");
+        panel.update(&options, Message::Window(Window(Some(90))));
+
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(panel.error, None);
+        assert_eq!(changed.filters.released_within_days, Some(90));
+        panel.update(&options, Message::Window(Window(None)));
+        assert_eq!(panel.update(&options, Message::Done), Action::Stay);
+        assert_eq!(
+            panel.error,
+            Some((Field::FirstYear, "\"20x\" is not a year".to_string()))
+        );
+        panel.update(&options, Message::Window(Window(Some(90))));
+        assert_eq!(panel.error, None);
+    }
+
+    #[test]
+    fn the_window_of_the_options_is_shown_and_reset_goes_back_to_any_time() {
+        let mut options = SearchOptions::default();
+        options.filters.released_within_days = Some(45);
+        let mut panel = panel(&options).with_release_date();
+        assert_eq!(panel.filters.released_within_days, Some(45));
+
+        panel.update(&options, Message::Reset);
+        let reset = done(&mut panel, &options);
+
+        assert_eq!(reset.filters.released_within_days, None);
     }
 
     #[test]
