@@ -94,10 +94,16 @@ impl NoteMenu {
                 let before = open.content.text();
                 let pasted = matches!(action, Action::Edit(Edit::Paste(_)));
                 let edits = action.is_edit();
+                let cursor = open.content.cursor();
                 open.content.perform(action);
                 if edits && let Some(fixed) = fitted(&before, &open.content.text(), pasted) {
+                    let refused = fixed == before;
                     open.content = Content::with_text(&fixed);
-                    end_of(&mut open.content);
+                    if refused {
+                        open.content.move_to(cursor);
+                    } else {
+                        end_of(&mut open.content);
+                    }
                 }
             }
         }
@@ -328,6 +334,21 @@ mod tests {
         assert_eq!(
             text_of(&menu),
             format!("{}b", "a".repeat(MAX_NOTE_CHARS - 1))
+        );
+    }
+
+    #[test]
+    fn a_character_refused_at_the_limit_leaves_the_cursor_where_it_was() {
+        let mut menu = menu(&"a".repeat(MAX_NOTE_CHARS));
+        menu.update(Message::Edit(Action::Move(
+            text_editor::Motion::DocumentStart,
+        )));
+        type_in(&mut menu, "b");
+        menu.update(Message::Edit(Action::Edit(Edit::Delete)));
+        type_in(&mut menu, "c");
+        assert_eq!(
+            text_of(&menu),
+            format!("c{}", "a".repeat(MAX_NOTE_CHARS - 1))
         );
     }
 
