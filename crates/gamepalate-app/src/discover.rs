@@ -2620,6 +2620,30 @@ a sale "
     }
 
     #[test]
+    fn every_release_date_is_saved_and_one_undo_brings_back_the_years_and_the_window() {
+        let (mut model, before) = low_with_dates(steps());
+
+        let effects = model.update(Input::Loosen(LooseningKind::AnyReleaseDate));
+        let [Request::Recommend { search, .. }] = effects.requests.as_slice() else {
+            panic!("one search: {effects:?}");
+        };
+        let effects = model.update(Input::Answer(Answer::Released(first(
+            *search,
+            low_page(4..=6, 129),
+        ))));
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::SaveOptions(ListOptions::Released(saved))]
+                if saved.filters.released_within_days.is_none()
+                    && saved.filters.release_from_year.is_none()
+        ));
+
+        model.update(Input::Undo);
+
+        assert_eq!(model.released().options(), &before);
+    }
+
+    #[test]
     fn a_step_the_page_does_not_offer_is_not_applied() {
         let (mut model, _) = discover_with(low_page(1..=3, 109));
 
