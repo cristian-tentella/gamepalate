@@ -21,6 +21,7 @@ use crate::{
     screen::{
         Toasts,
         game::{self, Link, Pick, VOTE_HEIGHT},
+        note_menu::{self, Current, NoteMenu},
         save_menu::{self, NO_LISTS, SaveMenu},
         sentence,
         showcase::{self, Showcase},
@@ -48,6 +49,7 @@ pub struct GamePage {
     played: bool,
     changed: bool,
     save_menu: SaveMenu,
+    note_menu: NoteMenu,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,8 @@ pub enum Message {
     Played,
     Save,
     SaveMenu(save_menu::Message),
+    Note,
+    NoteMenu(note_menu::Message),
     ListCreated(Result<ListId, String>),
     RemoveVote,
     AddToFamily(String),
@@ -107,6 +111,7 @@ impl GamePage {
             played: false,
             changed: false,
             save_menu: SaveMenu::new(gamepalate),
+            note_menu: NoteMenu::default(),
         };
         let task = Task::batch([page.load(), page.find_place()]);
 
@@ -191,10 +196,31 @@ impl GamePage {
                 ),
             Message::Played => Task::none(),
             Message::Save if offers_save(&self.game) => {
+                self.note_menu.close();
                 self.save_menu.open(&self.gamepalate, id);
                 Task::none()
             }
             Message::Save => Task::none(),
+            Message::Note => match &self.game.vote {
+                Some(vote) => {
+                    self.save_menu.close();
+                    self.note_menu
+                        .open(id, vote.note.as_deref())
+                        .map(Message::NoteMenu)
+                }
+                None => Task::none(),
+            },
+            Message::NoteMenu(message) => match self.note_menu.update(message) {
+                Some(text) => {
+                    let toast = format::note_toast(gamepalate_app::note_text(&text).is_some());
+                    self.save(toast.to_string(), false, move |gamepalate| {
+                        gamepalate
+                            .set_note(id, Some(text))
+                            .map_err(|error| error.to_string())
+                    })
+                }
+                None => Task::none(),
+            },
             Message::SaveMenu(message) => {
                 let (saved, lists) = match &self.game.vote {
                     Some(vote) => (vote.saved, vote.lists.clone()),
@@ -322,6 +348,9 @@ impl GamePage {
         }
         if self.save_menu.is_open() {
             return Subscription::batch([save_menu::keys().map(Message::SaveMenu), trailer]);
+        }
+        if self.note_menu.is_open() {
+            return Subscription::batch([note_menu::keys().map(Message::NoteMenu), trailer]);
         }
         Subscription::batch([keyboard::listen().filter_map(key_message), trailer])
     }
@@ -512,9 +541,12 @@ impl GamePage {
             self.gamepalate.elsewhere_hours(),
         );
         let save = offers_save(game);
+        let noted = game.vote.is_some();
         let vote_width = game::vote_width(
             width,
-            BESIDE_VOTES + if save { game::SAVE_SPACE } else { 0.0 },
+            BESIDE_VOTES
+                + if save { game::SAVE_SPACE } else { 0.0 }
+                + if noted { game::NOTE_SPACE } else { 0.0 },
         );
         let votes = game::vote_buttons(
             |key, pick| {
@@ -544,6 +576,14 @@ impl GamePage {
                     Some(Message::Save),
                     Message::SaveMenu,
                 )
+            }),
+            game.vote.as_ref().map(|vote| {
+                let current = Current {
+                    text: vote.note.as_deref(),
+                    waits: false,
+                };
+                self.note_menu
+                    .note(current, Some(Message::Note), Message::NoteMenu)
             }),
         )
         .push(
@@ -698,6 +738,7 @@ fn stopped_by_popup(message: &Message) -> bool {
             | Message::Later
             | Message::Played
             | Message::Save
+            | Message::Note
             | Message::RemoveVote
             | Message::AddToFamily(_)
             | Message::Open(_)
@@ -750,6 +791,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             Some(Message::Showcase(showcase::Message::ScrollDown))
         }
         Key::Character(key) if game::save_key(key.as_str()) => Some(Message::Save),
+        Key::Character(key) if game::note_key(key.as_str()) => Some(Message::Note),
         Key::Character(key) => game::pick_key(key.as_str())
             .map(|pick| match pick {
                 Pick::Played => Message::Played,
@@ -843,6 +885,22 @@ mod tests {
             ));
         }
         assert!(key_message(pressed_with(Key::Character("s".into()), Modifiers::CTRL)).is_none());
+    }
+
+    #[test]
+    fn n_opens_the_note_in_either_case_and_ctrl_n_does_nothing() {
+        for key in ["n", "N"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::Note)
+            ));
+        }
+        assert!(key_message(pressed_with(Key::Character("n".into()), Modifiers::CTRL)).is_none());
+    }
+
+    #[test]
+    fn an_open_popup_stops_the_note() {
+        assert!(stopped_by_popup(&Message::Note));
     }
 
     #[test]

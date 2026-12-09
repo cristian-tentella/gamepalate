@@ -136,7 +136,7 @@ impl ListEdit {
             .filter(|(open, _)| *open == list)
             .map(|(_, edit)| popup(edit, name, games).map(map.clone()));
 
-        save_menu::anchored(title, popup, map(Message::Close))
+        save_menu::anchored(title, popup, map(Message::Close), save_menu::Placing::Below)
     }
 }
 

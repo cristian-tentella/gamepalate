@@ -22,6 +22,7 @@ pub const ICONS: Font = Font::with_name("Material Symbols Outlined");
 pub const THUMB_UP: char = '\u{E8DC}';
 pub const THUMB_DOWN: char = '\u{E8DB}';
 pub const BOOKMARK: char = '\u{E866}';
+pub const EDIT_NOTE: char = '\u{E745}';
 pub const CHECK: char = '\u{E668}';
 pub const BLOCK: char = '\u{E14B}';
 pub const DASH: char = '\u{E15B}';

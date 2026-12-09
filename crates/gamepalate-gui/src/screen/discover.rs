@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use gamepalate_app::{
     AppId, Gamepalate, SaveChange, SearchOptions, TrailerPlace, UpcomingOptions, VoteKind,
     discover::{
-        Action as GameAction, ActionError, Answer, Creator, DiscoverModel, Effects, Empty,
-        Event as DiscoverEvent, Input, ListOptions, ListState, Shown, Side, acts_on,
+        Action as GameAction, ActionError, Answer, Creator, DiscoverModel, DiscoverNote, Effects,
+        Empty, Event as DiscoverEvent, Input, ListOptions, ListState, Shown, Side, acts_on,
         liked_creators,
     },
 };
@@ -24,6 +24,7 @@ use self::filters::{Action, Panel, Sort, Source, UpcomingOrder};
 use super::{
     Toasts,
     game::{self, Link, Pick, VOTE_HEIGHT},
+    note_menu::{self, Current, NoteMenu},
     save_menu::{self, NO_LISTS, SaveMenu},
     sentence,
     showcase::{self, Showcase},
@@ -75,6 +76,7 @@ pub struct Discover {
     panel_open: bool,
     toasts: Toasts,
     save_menu: SaveMenu,
+    note_menu: NoteMenu,
     flash: Option<Flash>,
     timers_started: u64,
     showcase: Showcase,
@@ -103,6 +105,8 @@ pub enum Message {
     Played,
     Save,
     SaveMenu(save_menu::Message),
+    Note,
+    NoteMenu(note_menu::Message),
     Undo,
     Open(Link),
     HideToast(u64),
@@ -143,6 +147,7 @@ impl Discover {
             panel_open: false,
             toasts: Toasts::default(),
             save_menu: SaveMenu::new(gamepalate),
+            note_menu: NoteMenu::default(),
             flash: None,
             timers_started: 0,
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::LARGE),
@@ -198,6 +203,7 @@ impl Discover {
         }
         let task = self.handle(message);
         self.save_menu.keep_for(self.current().map(Shown::id));
+        self.note_menu.keep_for(self.current().map(Shown::id));
         let has_reviews = self.current().is_some_and(Shown::has_reviews);
         self.showcase
             .follow(self.current().map(Shown::id), has_reviews);
@@ -224,10 +230,24 @@ impl Discover {
                 if let Some(id) = self.current().map(Shown::id)
                     && acts_on(self.model.side(), GameAction::Save)
                 {
+                    self.note_menu.close();
                     self.save_menu.open(&self.gamepalate, id);
                 }
             }
             Message::SaveMenu(message) => return self.change_save_menu(message),
+            Message::Note => {
+                if let Some(id) = self.current().map(Shown::id) {
+                    self.save_menu.close();
+                    let note = self.model.note().map(shown_note);
+                    return self.note_menu.open(id, note).map(Message::NoteMenu);
+                }
+            }
+            Message::NoteMenu(message) => {
+                return match self.note_menu.update(message) {
+                    Some(text) => self.input(Input::Note(text)),
+                    None => Task::none(),
+                };
+            }
             Message::Open(link) => {
                 if let Some(game) = self.current() {
                     game::open(link, game.name(), game.store_url());
@@ -414,6 +434,9 @@ impl Discover {
         }
         if self.save_menu.is_open() {
             return Subscription::batch([save_menu::keys().map(Message::SaveMenu), trailer]);
+        }
+        if self.note_menu.is_open() {
+            return Subscription::batch([note_menu::keys().map(Message::NoteMenu), trailer]);
         }
         Subscription::batch([
             keyboard::listen().filter_map(key_message),
@@ -630,7 +653,7 @@ impl Discover {
             Layout::Beside(shot_width) => shot_width,
             Layout::Stacked(_) => width - game::LINKS_WIDTH,
         };
-        let save_space = game::SAVE_SPACE;
+        let save_space = game::SAVE_SPACE + game::NOTE_SPACE;
         let vote_width = game::vote_width(
             available,
             save_space + if compact { 0.0 } else { HINT_WIDTH },
@@ -684,6 +707,7 @@ impl Discover {
                     Message::SaveMenu,
                 )
             }),
+            Some(self.note_button(game.map(Shown::id))),
         )
         .push(hints);
         let links = game::links(|link| game.is_some().then_some(Message::Open(link)));
@@ -697,6 +721,20 @@ impl Discover {
             .height(Fill)
             .align_y(Center)
             .into()
+    }
+
+    /// The note button of the game shown: always there, with the note the Model keeps for it.
+    fn note_button(&self, game: Option<AppId>) -> Element<'_, Message> {
+        let current = Current {
+            text: self.model.note().map(shown_note),
+            waits: game.is_none_or(|id| self.model.saved_lists(id).is_none()),
+        };
+
+        self.note_menu.note(
+            current,
+            game.is_some().then_some(Message::Note),
+            Message::NoteMenu,
+        )
     }
 
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
@@ -1160,6 +1198,13 @@ fn bar_edges(width: f32, content_width: f32) -> (f32, f32) {
     (left, (width - left - content_width).max(GAME_PADDING))
 }
 
+/// The text of the note of the game shown, written before the vote or on it.
+fn shown_note(note: DiscoverNote<'_>) -> &str {
+    match note {
+        DiscoverNote::Pending(text) | DiscoverNote::Saved(text) => text,
+    }
+}
+
 fn after(duration: Duration, message: Message) -> Task<Message> {
     Task::perform(tokio::time::sleep(duration), move |_| message)
 }
@@ -1172,6 +1217,7 @@ fn stopped_by_popup(message: &Message) -> bool {
             | Message::Vote(_)
             | Message::Played
             | Message::Save
+            | Message::Note
             | Message::Open(_)
             | Message::ToggleFilters
     )
@@ -1193,6 +1239,7 @@ fn acts_on_the_game(message: &Message) -> bool {
             | Message::Vote(_)
             | Message::Played
             | Message::Save
+            | Message::Note
             | Message::Open(_)
             | Message::Showcase(
                 showcase::Message::NextScreenshot
@@ -1261,6 +1308,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             Some(Message::Showcase(showcase::Message::ScrollDown))
         }
         Key::Character(key) if game::save_key(key.as_str()) => Some(Message::Save),
+        Key::Character(key) if game::note_key(key.as_str()) => Some(Message::Note),
         Key::Character(key) => game::pick_key(key.as_str())
             .map(|pick| match pick {
                 Pick::Played => Message::Played,
@@ -1589,6 +1637,23 @@ mod tests {
     fn an_open_popup_or_panel_stops_the_save() {
         assert!(stopped_by_popup(&Message::Save));
         assert!(acts_on_the_game(&Message::Save));
+    }
+
+    #[test]
+    fn n_opens_the_note_in_either_case_and_ctrl_n_does_nothing() {
+        for key in ["n", "N"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::Note)
+            ));
+        }
+        assert!(key_message(with_ctrl(Key::Character("n".into()))).is_none());
+    }
+
+    #[test]
+    fn an_open_popup_or_panel_stops_the_note() {
+        assert!(stopped_by_popup(&Message::Note));
+        assert!(acts_on_the_game(&Message::Note));
     }
 
     #[test]

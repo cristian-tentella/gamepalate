@@ -464,6 +464,19 @@ pub fn save_tip(saved: bool) -> &'static str {
     if saved { "Saved · S" } else { "Save · S" }
 }
 
+pub const ADD_NOTE_TIP: &str = "Add a note · N";
+pub const NOTE_WAITS: &str = "Saved with your vote";
+pub const NOTE_HINT: &str = "Enter saves, Esc closes";
+
+/// The toast of a note changed on a game with a vote: written, or taken off.
+pub fn note_toast(written: bool) -> &'static str {
+    if written {
+        "Note saved"
+    } else {
+        "Note removed"
+    }
+}
+
 /// The toast of a game put in a list or taken out of it.
 pub fn list_toast(list: &str, added: bool) -> String {
     if added {
