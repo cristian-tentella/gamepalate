@@ -523,6 +523,7 @@ pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
             LeftOut::EarlyAccess => "early access".to_string(),
             LeftOut::ReleasedBefore(year) => format!("it came out before {year}"),
             LeftOut::ReleasedAfter(year) => format!("it came out after {year}"),
+            LeftOut::NoReleaseDate => "it has no release date".to_string(),
             LeftOut::NotNew => "it didn't come out in the last 90 days".to_string(),
             LeftOut::Price => "outside your price range".to_string(),
             LeftOut::Discount => "not discounted enough".to_string(),
@@ -711,6 +712,10 @@ mod tests {
         assert_eq!(
             discover_place(&DiscoverPlace::LeftOut(LeftOut::ReleasedAfter(2019)), false),
             "Not in Discover: it came out after 2019"
+        );
+        assert_eq!(
+            discover_place(&DiscoverPlace::LeftOut(LeftOut::NoReleaseDate), false),
+            "Not in Discover: it has no release date"
         );
         assert_eq!(
             discover_place(&DiscoverPlace::NoMatch, false),

@@ -44,10 +44,12 @@ pub enum LeftOut {
     ManyReviews(u32),
     LowPositive(u8),
     EarlyAccess,
-    /// It came out before this year, or has no date and the years start here.
+    /// It came out before this year.
     ReleasedBefore(i32),
     /// It came out after this year.
     ReleasedAfter(i32),
+    /// It has no release date, and the years need one.
+    NoReleaseDate,
     /// It didn't come out in the days New looks back.
     NotNew,
     Price,
@@ -157,17 +159,15 @@ fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
         Filter::MaxReviews(max) => LeftOut::ManyReviews(*max),
         Filter::MinPositivePercent(min) => LeftOut::LowPositive(*min),
         Filter::EarlyAccess => LeftOut::EarlyAccess,
-        Filter::ReleaseYears { from, to } => {
-            let year = game.release_date.map(utc_year);
-            match (from, to) {
-                (Some(from), _) if year.is_none_or(|year| year < *from) => {
-                    LeftOut::ReleasedBefore(*from)
-                }
+        Filter::ReleaseYears { from, to } => match game.release_date.map(utc_year) {
+            None => LeftOut::NoReleaseDate,
+            Some(year) => match (from, to) {
+                (Some(from), _) if year < *from => LeftOut::ReleasedBefore(*from),
                 (_, Some(to)) => LeftOut::ReleasedAfter(*to),
                 (Some(from), None) => LeftOut::ReleasedBefore(*from),
                 (None, None) => LeftOut::NotNew,
-            }
-        }
+            },
+        },
         Filter::ReleasedWithin(_) => LeftOut::NotNew,
         Filter::MinPrice(_) | Filter::MaxPrice(_) => LeftOut::Price,
         Filter::OnlyDiscounted | Filter::MinDiscount(_) => LeftOut::Discount,
@@ -546,10 +546,16 @@ mod tests {
             left_out(&years(Some(2010), Some(2019)), &dated, &inputs),
             LeftOut::ReleasedAfter(2019)
         );
-        assert_eq!(
-            left_out(&years(Some(2024), Some(2026)), &game(5, &[1]), &inputs),
-            LeftOut::ReleasedBefore(2024)
-        );
+        for filter in [
+            years(Some(2024), Some(2026)),
+            years(Some(2024), None),
+            years(None, Some(2019)),
+        ] {
+            assert_eq!(
+                left_out(&filter, &game(5, &[1]), &inputs),
+                LeftOut::NoReleaseDate
+            );
+        }
         assert_eq!(
             left_out(&Filter::ReleasedWithin(90), &dated, &inputs),
             LeftOut::NotNew
@@ -557,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_outside_the_years_is_left_out_by_them() {
+    fn a_game_without_a_date_is_left_out_by_the_years() {
         let fixture = Fixture::new();
         let options = SearchOptions {
             filters: FilterOptions {
@@ -570,7 +576,7 @@ mod tests {
 
         assert_eq!(
             fixture.place(5, &options),
-            Some(DiscoverPlace::LeftOut(LeftOut::ReleasedBefore(2024)))
+            Some(DiscoverPlace::LeftOut(LeftOut::NoReleaseDate))
         );
     }
 
