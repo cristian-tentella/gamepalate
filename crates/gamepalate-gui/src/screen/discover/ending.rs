@@ -1,7 +1,4 @@
-use gamepalate_app::{
-    LooseningKind, NEW_DAYS,
-    discover::{RunningLow, Side},
-};
+use gamepalate_app::{LooseningKind, NEW_DAYS, NEW_MIN_REVIEWS, discover::RunningLow};
 use iced::{
     Center, Element, Fill, Right, Theme, padding,
     widget::{button, column, container, row, scrollable, text},
@@ -20,7 +17,6 @@ const BUTTON_WIDTH: f32 = 104.0;
 /// What a row of the page does when its button is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
-    OpenNew,
     Apply(LooseningKind),
     KeepGoing,
 }
@@ -31,46 +27,39 @@ struct Row {
     detail: Option<String>,
     number: Option<String>,
     choice: Choice,
+    // New releases has the primary button
+    primary: bool,
 }
 
-/// Whether the page has the row of New: not when New has no game, or its search failed.
-pub(super) fn offers_new(low: &RunningLow<'_>, new_failed: bool) -> bool {
-    match low.new_games {
-        Some(games) => games > 0,
-        None => !new_failed,
-    }
-}
-
-// New first, then the ways to widen the filters, the biggest first, then Keep going.
-fn rows(low: &RunningLow<'_>, new: Option<u32>) -> Vec<Row> {
-    let new = new.map(|min_reviews| Row {
-        title: "New releases".to_string(),
-        detail: Some(format::new_releases_line(NEW_DAYS, min_reviews)),
-        number: low.new_games.map(format::grouped),
-        choice: Choice::OpenNew,
-    });
-    let loosenings = low.loosenings.iter().map(|step| Row {
-        title: format::loosening(step.kind),
-        detail: None,
-        number: Some(format::gain(step.games)),
-        choice: Choice::Apply(step.kind),
+// The ways to find more, New releases first and the others from the biggest, then Keep going.
+fn rows(low: &RunningLow<'_>) -> Vec<Row> {
+    let loosenings = low.loosenings.iter().map(|step| {
+        let new = step.kind == LooseningKind::NewReleases;
+        Row {
+            title: format::loosening(step.kind),
+            detail: new.then(|| format::new_releases_line(NEW_DAYS, NEW_MIN_REVIEWS)),
+            number: Some(if new {
+                format::grouped(step.games)
+            } else {
+                format::gain(step.games)
+            }),
+            choice: Choice::Apply(step.kind),
+            primary: new,
+        }
     });
     let keep_going = (low.left > 0).then(|| Row {
         title: format::keep_going(low.left),
         detail: None,
         number: None,
         choice: Choice::KeepGoing,
+        primary: false,
     });
 
-    new.into_iter()
-        .chain(loosenings)
-        .chain(keep_going)
-        .collect()
+    loosenings.chain(keep_going).collect()
 }
 
-/// The page that takes the place of the game when Released runs low. `new` is the minimum
-/// reviews of New when the page offers it.
-pub(super) fn view<'a>(low: &RunningLow<'_>, new: Option<u32>) -> Element<'a, Message> {
+/// The page that takes the place of the game when Released runs low.
+pub(super) fn view<'a>(low: &RunningLow<'_>) -> Element<'a, Message> {
     let mut page = column![
         detail_title(format::end_title(low.left)),
         text(format::end_note(low.left))
@@ -79,7 +68,7 @@ pub(super) fn view<'a>(low: &RunningLow<'_>, new: Option<u32>) -> Element<'a, Me
     ]
     .spacing(6)
     .padding(padding::bottom(ROW_PADDING));
-    for row in rows(low, new) {
+    for row in rows(low) {
         page = page.push(style::separator()).push(line(row));
     }
     page = page.push(style::separator());
@@ -109,7 +98,7 @@ fn line<'a>(row: Row) -> Element<'a, Message> {
     .align_x(Right);
     let (name, look, message): (_, fn(&Theme, button::Status) -> button::Style, _) =
         match row.choice {
-            Choice::OpenNew => ("Open New", style::primary, Message::Side(Side::New)),
+            Choice::Apply(kind) if row.primary => ("Apply", style::primary, Message::Loosen(kind)),
             Choice::Apply(kind) => ("Apply", style::secondary, Message::Loosen(kind)),
             Choice::KeepGoing => ("Keep going", style::text_button, Message::KeepGoing),
         };
@@ -132,16 +121,16 @@ mod tests {
 
     use super::*;
 
-    fn low(left: usize, new_games: Option<usize>, loosenings: &[Loosening]) -> RunningLow<'_> {
-        RunningLow {
-            left,
-            new_games,
-            loosenings,
-        }
+    fn low(left: usize, loosenings: &[Loosening]) -> RunningLow<'_> {
+        RunningLow { left, loosenings }
     }
 
-    fn steps() -> [Loosening; 3] {
+    fn steps() -> [Loosening; 4] {
         [
+            Loosening {
+                kind: LooseningKind::NewReleases,
+                games: 128,
+            },
             Loosening {
                 kind: LooseningKind::MinReviews(200),
                 games: 1058,
@@ -151,7 +140,7 @@ mod tests {
                 games: 536,
             },
             Loosening {
-                kind: LooseningKind::AnyReleaseYear,
+                kind: LooseningKind::AnyReleaseDate,
                 games: 20,
             },
         ]
@@ -170,9 +159,9 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_are_new_the_steps_in_order_and_keep_going() {
+    fn the_rows_are_new_releases_the_steps_in_order_and_keep_going() {
         let steps = steps();
-        let rows = rows(&low(109, Some(128), &steps), Some(100));
+        let rows = rows(&low(109, &steps));
 
         assert_eq!(
             texts(&rows),
@@ -184,11 +173,13 @@ mod tests {
                 ),
                 ("Lower the minimum reviews to 200", None, Some("+1,058")),
                 ("Accept 80% positive", None, Some("+536")),
-                ("Show every release year", None, Some("+20")),
+                ("Show every release date", None, Some("+20")),
                 ("Keep going with the 109 games left", None, None),
             ]
         );
-        assert_eq!(rows[0].choice, Choice::OpenNew);
+        assert_eq!(rows[0].choice, Choice::Apply(LooseningKind::NewReleases));
+        assert!(rows[0].primary);
+        assert!(rows[1..].iter().all(|row| !row.primary));
         assert_eq!(
             rows[1].choice,
             Choice::Apply(LooseningKind::MinReviews(200))
@@ -197,42 +188,27 @@ mod tests {
     }
 
     #[test]
-    fn the_row_of_new_has_no_number_until_its_first_page_comes() {
-        let rows = rows(&low(109, None, &[]), Some(100));
-
-        assert_eq!(rows[0].number, None);
-        assert_eq!(rows[0].title, "New releases");
-    }
-
-    #[test]
     fn without_games_left_there_is_no_keep_going() {
         let steps = steps();
-        let rows = rows(&low(0, Some(12), &steps), Some(100));
+        let rows = rows(&low(0, &steps));
 
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|row| row.choice != Choice::KeepGoing));
     }
 
     #[test]
-    fn a_page_without_the_row_of_new_starts_with_the_steps() {
+    fn a_page_without_new_releases_starts_with_the_steps() {
         let steps = steps();
-        let rows = rows(&low(50, Some(0), &steps), None);
+        let rows = rows(&low(50, &steps[1..]));
 
         assert_eq!(rows[0].title, "Lower the minimum reviews to 200");
-    }
-
-    #[test]
-    fn the_row_of_new_goes_when_new_has_no_games_or_failed() {
-        assert!(offers_new(&low(1, Some(3), &[]), false));
-        assert!(offers_new(&low(1, None, &[]), false));
-        assert!(!offers_new(&low(1, Some(0), &[]), false));
-        assert!(!offers_new(&low(1, None, &[]), true));
+        assert!(rows.iter().all(|row| !row.primary));
     }
 
     #[test]
     fn the_page_is_built_with_and_without_rows() {
         let steps = steps();
-        let _: Element<'_, Message> = view(&low(109, Some(128), &steps), Some(100));
-        let _: Element<'_, Message> = view(&low(0, None, &steps), None);
+        let _: Element<'_, Message> = view(&low(109, &steps));
+        let _: Element<'_, Message> = view(&low(0, &steps[1..]));
     }
 }

@@ -30,8 +30,11 @@ use crate::{
     votes::Votes,
 };
 
-/// The days New looks back (scheda 83).
+/// The days the New releases way of the page at the end looks back (scheda 83).
 pub const NEW_DAYS: u32 = 90;
+
+/// The minimum reviews of the New releases way: a game just out has few.
+pub const NEW_MIN_REVIEWS: u32 = 100;
 
 /// Under this many games left that pass the filters, Discover shows the ways to find more
 /// (scheda 83).

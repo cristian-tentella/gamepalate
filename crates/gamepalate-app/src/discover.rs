@@ -12,7 +12,10 @@ use gamepalate_core::{
     filters::{Blame, FilterOptions, Loosening, LooseningKind},
     ids::AppId,
     lists::ListId,
-    search::{Continuation, NEW_DAYS, RUNNING_LOW, Recommendation, RecommendedGame, SearchOptions},
+    search::{
+        Continuation, NEW_DAYS, NEW_MIN_REVIEWS, RUNNING_LOW, Recommendation, RecommendedGame,
+        SearchOptions,
+    },
     upcoming::{RecommendedUpcoming, UpcomingList, UpcomingOptions},
     votes::VoteKind,
 };
@@ -30,11 +33,9 @@ static SEARCHES: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone)]
 pub struct DiscoverStart {
     pub options: SearchOptions,
-    pub new: SearchOptions,
     pub upcoming: UpcomingOptions,
     /// The saved options, which differ from the ones above when a family was asked for.
     pub saved_options: SearchOptions,
-    pub saved_new: SearchOptions,
     pub saved_upcoming: UpcomingOptions,
     pub families: Vec<String>,
     pub votes_last_day: usize,
@@ -53,59 +54,6 @@ pub fn discover_options(saved: SearchOptions) -> SearchOptions {
         ..saved
     }
 }
-
-/// The options New starts from the first time: those of Released, with the minimum reviews
-/// of New and no release years (scheda 83).
-pub fn new_options(released: &SearchOptions) -> SearchOptions {
-    SearchOptions {
-        filters: FilterOptions {
-            min_reviews: Some(NEW_MIN_REVIEWS),
-            release_from_year: None,
-            release_to_year: None,
-            released_within_days: None,
-            ..released.filters.clone()
-        },
-        ..released.clone()
-    }
-}
-
-/// The saved options of New, or a copy of those of Released while there are none.
-pub(crate) fn saved_new_options(
-    saved: Option<SearchOptions>,
-    released: &SearchOptions,
-) -> SearchOptions {
-    match saved {
-        Some(saved) => without_window(discover_options(saved)),
-        None => new_options(released),
-    }
-}
-
-/// The options of New as they are kept: the window is added when it searches.
-pub(crate) fn without_window(options: SearchOptions) -> SearchOptions {
-    SearchOptions {
-        filters: FilterOptions {
-            released_within_days: None,
-            ..options.filters
-        },
-        ..options
-    }
-}
-
-// What a search of New asks for: the last `NEW_DAYS` days, whatever the years say.
-fn within_window(options: &SearchOptions) -> SearchOptions {
-    SearchOptions {
-        filters: FilterOptions {
-            release_from_year: None,
-            release_to_year: None,
-            released_within_days: Some(NEW_DAYS),
-            ..options.filters.clone()
-        },
-        ..options.clone()
-    }
-}
-
-/// The minimum reviews New starts with: a game just out has few.
-pub const NEW_MIN_REVIEWS: u32 = 100;
 
 pub fn upcoming_options(saved: UpcomingOptions) -> UpcomingOptions {
     UpcomingOptions {
@@ -359,19 +307,10 @@ pub enum ListAnswer<P> {
     },
 }
 
-impl<P> ListAnswer<P> {
-    pub fn search(&self) -> u64 {
-        match self {
-            ListAnswer::First { search, .. } | ListAnswer::Next { search, .. } => *search,
-        }
-    }
-}
-
 /// The options of one list, where the side matters: to save them, or to show them in the panel.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListOptions {
     Released(SearchOptions),
-    New(SearchOptions),
     Upcoming(UpcomingOptions),
 }
 
@@ -522,56 +461,6 @@ impl Listing for Released {
     }
 
     fn found(page: Recommendation) -> Found<Released> {
-        Found {
-            games: page.games,
-            continuation: page.continuation,
-            empty_because: page.empty_because,
-            left: page.left,
-            loosenings: page.loosenings,
-        }
-    }
-}
-
-/// The released games that came out in the last `NEW_DAYS` days. It searches as Released does,
-/// with its own options and the window added to each request; the answers come back as
-/// `Answer::Released`, and the number of the search says which list they belong to.
-pub struct New;
-
-impl Listing for New {
-    type Options = SearchOptions;
-    type Game = RecommendedGame;
-    type Continuation = Continuation;
-    type Page = Recommendation;
-
-    fn find(search: u64, options: &SearchOptions) -> Request {
-        Request::Recommend {
-            search,
-            options: within_window(options),
-        }
-    }
-
-    fn more(search: u64, options: &SearchOptions, continuation: &Continuation) -> Request {
-        Request::RecommendAfter {
-            search,
-            options: within_window(options),
-            continuation: continuation.clone(),
-        }
-    }
-
-    // The sort goes back to the default too.
-    fn reset(_: &SearchOptions) -> SearchOptions {
-        new_options(&discover_options(SearchOptions::default()))
-    }
-
-    fn list_options(options: &SearchOptions) -> ListOptions {
-        ListOptions::New(options.clone())
-    }
-
-    fn family(options: &mut SearchOptions) -> &mut Option<String> {
-        &mut options.family
-    }
-
-    fn found(page: Recommendation) -> Found<New> {
         Found {
             games: page.games,
             continuation: page.continuation,
@@ -792,10 +681,6 @@ impl<S: Listing> ResultsModel<S> {
         }
     }
 
-    fn owns(&self, search: u64) -> bool {
-        self.search == search
-    }
-
     pub fn answer(&mut self, answer: ListAnswer<S::Page>) -> Effects {
         match answer {
             ListAnswer::First { search, .. } | ListAnswer::Next { search, .. }
@@ -883,12 +768,10 @@ impl<S: Listing> ResultsModel<S> {
     }
 }
 
-/// The three sets of games of Discover: the catalog, the games of the catalog that came out
-/// lately, and the games still to come out.
+/// The two sets of games of Discover: the catalog, and the games still to come out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Released,
-    New,
     Upcoming,
 }
 
@@ -903,7 +786,7 @@ pub enum Action {
 
 /// Upcoming has only Would try and Not for me.
 pub fn acts_on(side: Side, action: Action) -> bool {
-    side != Side::Upcoming
+    side == Side::Released
         || matches!(
             action,
             Action::Vote(VoteKind::WouldTry | VoteKind::NotForMe)
@@ -924,7 +807,8 @@ pub enum Input {
     Previous,
     /// Closes the page at the end of Released, until the next search of Released.
     KeepGoing,
-    /// A way to widen the filters of Released, from the page at the end.
+    /// A way to find more games in Released, from the page at the end: it changes the filters as
+    /// the panel would.
     Loosen(LooseningKind),
     /// The actions on the game shown; Save and the new list name the game of the menu.
     Vote(VoteKind),
@@ -975,9 +859,7 @@ pub enum Empty<'a> {
 pub struct RunningLow<'a> {
     /// The games that pass the filters and no page showed yet; 0 when none does.
     pub left: usize,
-    /// The games of New, None until its first page comes.
-    pub new_games: Option<usize>,
-    /// The ways to widen the filters, the biggest first.
+    /// The ways to find more: New releases first, then the widenings, the biggest first.
     pub loosenings: &'a [Loosening],
 }
 
@@ -1008,19 +890,14 @@ struct ShownNote {
     saved: bool,
 }
 
-/// Discover without its view: the three lists and the one shown.
+/// Discover without its view: the two lists and the one shown.
 pub struct DiscoverModel {
     side: Side,
     released: ResultsModel<Released>,
-    fresh: ResultsModel<New>,
     upcoming: ResultsModel<Upcoming>,
-    // Upcoming is searched the first time it is shown, New too or when Released runs low
+    // Upcoming is searched the first time it is shown
     upcoming_opened: bool,
-    new_opened: bool,
     ending: Ending,
-    // The side where each game was last given a vote, Later, Played or Save: the other of
-    // Released and New does not show it from a page loaded before
-    acted_on: HashMap<AppId, Side>,
     families: Vec<String>,
     votes_last_day: usize,
     bet_every: usize,
@@ -1044,12 +921,9 @@ impl DiscoverModel {
         let mut model = DiscoverModel {
             side: Side::Released,
             released: ResultsModel::open(start.options, start.saved_options),
-            fresh: ResultsModel::open(start.new, start.saved_new),
             upcoming: ResultsModel::open(start.upcoming, start.saved_upcoming),
             upcoming_opened: false,
-            new_opened: false,
             ending: Ending::Closed,
-            acted_on: HashMap::new(),
             families: start.families,
             votes_last_day: start.votes_last_day,
             bet_every: start.bet_every,
@@ -1083,19 +957,15 @@ impl DiscoverModel {
         match input {
             Input::Side(side) => self.choose_side(side),
             Input::Change(ListOptions::Released(options)) => self.released.change(options),
-            Input::Change(ListOptions::New(options)) => self.fresh.change(options),
             Input::Change(ListOptions::Upcoming(options)) => self.upcoming.change(options),
             Input::Search(ListOptions::Released(options)) => self.released.search(options),
-            Input::Search(ListOptions::New(options)) => self.fresh.search(options),
             Input::Search(ListOptions::Upcoming(options)) => self.upcoming.search(options),
             Input::Reset => match self.side {
                 Side::Released => self.released.reset(),
-                Side::New => self.fresh.reset(),
                 Side::Upcoming => self.upcoming.reset(),
             },
             Input::Undo => match self.side {
                 Side::Released => self.released.undo(),
-                Side::New => self.fresh.undo(),
                 Side::Upcoming => self.upcoming.undo(),
             },
             // With the page at the end shown there is no game to go back from.
@@ -1103,7 +973,6 @@ impl DiscoverModel {
                 if self.running_low().is_none() {
                     match self.side {
                         Side::Released => self.released.previous(),
-                        Side::New => self.fresh.previous(),
                         Side::Upcoming => self.upcoming.previous(),
                     }
                 }
@@ -1165,13 +1034,7 @@ impl DiscoverModel {
                 }
                 Err(error) => Effects::event(Event::ListRefused(error)),
             },
-            Input::Answer(Answer::Released(answer)) => {
-                if self.fresh.owns(answer.search()) {
-                    self.fresh_answer(answer)
-                } else {
-                    self.released_answer(answer)
-                }
-            }
+            Input::Answer(Answer::Released(answer)) => self.released_answer(answer),
             Input::Answer(Answer::Upcoming(answer)) => self.upcoming.answer(answer),
             Input::Answer(Answer::OptionsSaved(result)) => options_saved(result),
             Input::Left { revision } => {
@@ -1199,10 +1062,6 @@ impl DiscoverModel {
 
     pub fn released(&self) -> &ResultsModel<Released> {
         &self.released
-    }
-
-    pub fn fresh(&self) -> &ResultsModel<New> {
-        &self.fresh
     }
 
     pub fn upcoming(&self) -> &ResultsModel<Upcoming> {
@@ -1241,16 +1100,11 @@ impl DiscoverModel {
 
     /// The game shown, from the side shown; none while the page at the end takes its place.
     pub fn current(&self) -> Option<Shown<'_>> {
-        self.listed().filter(|_| self.running_low().is_none())
-    }
-
-    // The game of the list of the side shown, hidden by the page at the end or not.
-    fn listed(&self) -> Option<Shown<'_>> {
         match self.side {
             Side::Released => self.released.current().map(Shown::Released),
-            Side::New => self.fresh.current().map(Shown::Released),
             Side::Upcoming => self.upcoming.current().map(Shown::Upcoming),
         }
+        .filter(|_| self.running_low().is_none())
     }
 
     /// The page that takes the place of the game when Released runs low (scheda 83): fewer than
@@ -1263,18 +1117,9 @@ impl DiscoverModel {
         }
         self.released.queue()?;
         let left = self.released.left()?;
-        let new_games = self.fresh.left();
-        let new_has_games = match new_games {
-            Some(games) => games > 0,
-            None => !matches!(self.fresh.state(), ListState::Failed(_)),
-        };
         let loosenings = self.released.loosenings();
 
-        (new_has_games || !loosenings.is_empty()).then_some(RunningLow {
-            left,
-            new_games,
-            loosenings,
-        })
+        (!loosenings.is_empty()).then_some(RunningLow { left, loosenings })
     }
 
     /// The `ahead_ids` of the side shown, None without a list.
@@ -1286,10 +1131,6 @@ impl DiscoverModel {
         match self.side {
             Side::Released => self
                 .released
-                .queue()
-                .map(|queue| ahead_ids(queue, ahead, behind)),
-            Side::New => self
-                .fresh
                 .queue()
                 .map(|queue| ahead_ids(queue, ahead, behind)),
             Side::Upcoming => self
@@ -1305,11 +1146,6 @@ impl DiscoverModel {
                 because: self.released.empty_because(),
                 can_undo: self.released.can_undo(),
             },
-            // New says it as Released does, with its own filter to blame.
-            Side::New => Empty::Released {
-                because: self.fresh.empty_because(),
-                can_undo: self.fresh.can_undo(),
-            },
             Side::Upcoming if !self.has_upcoming_games => Empty::NoUpcomingGames,
             Side::Upcoming => Empty::NoUpcomingMatch {
                 can_undo: self.upcoming.can_undo(),
@@ -1322,49 +1158,22 @@ impl DiscoverModel {
         self.current().filter(|_| acts_on(self.side, action))
     }
 
-    // Moves on from the game acted on to the next of the side shown.
+    // Moves on to the next game of the side shown.
     fn advance(&mut self) -> Effects {
-        if let Some(id) = self.listed().map(Shown::id) {
-            self.acted_on.insert(id, self.side);
-        }
-        let effects = self.advance_list();
+        let effects = match self.side {
+            Side::Released => self.released.advance(),
+            Side::Upcoming => self.upcoming.advance(),
+        };
         if self.side == Side::Released && self.ending == Ending::Coming {
             self.ending = Ending::Open;
         }
 
-        effects.and(self.skip_acted_on())
-    }
-
-    fn advance_list(&mut self) -> Effects {
-        match self.side {
-            Side::Released => self.released.advance(),
-            Side::New => self.fresh.advance(),
-            Side::Upcoming => self.upcoming.advance(),
-        }
-    }
-
-    // A game that got a vote on the other of Released and New comes up in a page loaded before
-    // that: it is passed over.
-    fn skip_acted_on(&mut self) -> Effects {
-        let mut effects = Effects::none();
-        while let Some(id) = self.listed().map(Shown::id) {
-            let elsewhere = self.acted_on.get(&id).is_some_and(|side| {
-                *side != self.side && matches!(side, Side::Released | Side::New)
-            });
-            if !elsewhere || self.side == Side::Upcoming {
-                break;
-            }
-            effects = effects.and(self.advance_list());
-            if self.listed().map(Shown::id) == Some(id) {
-                break;
-            }
-        }
         effects
     }
 
     fn released_answer(&mut self, answer: ListAnswer<Recommendation>) -> Effects {
         let arrival = self.released.arrival(&answer);
-        let mut effects = self.released.answer(answer);
+        let effects = self.released.answer(answer);
         let low = self.released.left().is_some_and(|left| left < RUNNING_LOW);
         match (arrival, self.ending) {
             (Some(Arrival::First), _) => {
@@ -1373,24 +1182,8 @@ impl DiscoverModel {
             (Some(Arrival::Next), Ending::Closed) if low => self.ending = Ending::Coming,
             _ => {}
         }
-        // New is searched once, ahead of time, so the page at the end can count its games.
-        if low && !self.new_opened {
-            self.new_opened = true;
-            effects = effects.and(self.fresh.find());
-        }
-        if self.side == Side::Released {
-            effects = effects.and(self.skip_acted_on());
-        }
-        effects
-    }
 
-    fn fresh_answer(&mut self, answer: ListAnswer<Recommendation>) -> Effects {
-        let effects = self.fresh.answer(answer);
-        if self.side == Side::New {
-            effects.and(self.skip_acted_on())
-        } else {
-            effects
-        }
+        effects
     }
 
     // Widens the filters of Released by one of the steps the page offers, as the panel would.
@@ -1409,9 +1202,16 @@ impl DiscoverModel {
             LooseningKind::MinPositivePercent(percent) => {
                 options.filters.min_positive_percent = Some(percent);
             }
-            LooseningKind::AnyReleaseYear => {
+            LooseningKind::AnyReleaseDate => {
                 options.filters.release_from_year = None;
                 options.filters.release_to_year = None;
+                options.filters.released_within_days = None;
+            }
+            LooseningKind::NewReleases => {
+                options.filters.release_from_year = None;
+                options.filters.release_to_year = None;
+                options.filters.released_within_days = Some(NEW_DAYS);
+                options.filters.min_reviews = Some(NEW_MIN_REVIEWS);
             }
         }
 
@@ -1581,24 +1381,18 @@ impl DiscoverModel {
         self.votes_last_day = votes_last_day;
     }
 
-    // Each list keeps its games and the one shown.
+    // Released keeps its games and the one shown.
     fn choose_side(&mut self, side: Side) -> Effects {
         self.side = side;
-        let find = match side {
-            Side::New if !self.new_opened => {
-                self.new_opened = true;
-                self.fresh.find()
-            }
-            Side::Upcoming if !self.upcoming_opened => {
-                self.upcoming_opened = true;
-                self.upcoming.find()
-            }
-            Side::Released | Side::New | Side::Upcoming => Effects::none(),
+        let first = side == Side::Upcoming && !self.upcoming_opened;
+        let find = if first {
+            self.upcoming_opened = true;
+            self.upcoming.find()
+        } else {
+            Effects::none()
         };
 
-        Effects::event(Event::ClosePanel)
-            .and(find)
-            .and(self.skip_acted_on())
+        Effects::event(Event::ClosePanel).and(find)
     }
 
     // The games start again from the first, and the game shown stays until they are ready.
@@ -1610,7 +1404,6 @@ impl DiscoverModel {
         self.revision = Some(now.revision);
         self.released
             .keep_family(&now.families, now.saved_options.family);
-        self.fresh.keep_family(&now.families, now.saved_new.family);
         self.upcoming
             .keep_family(&now.families, now.saved_upcoming.family);
         self.families = now.families;
@@ -1620,13 +1413,8 @@ impl DiscoverModel {
         } else {
             Effects::none()
         };
-        let fresh = if self.new_opened {
-            self.fresh.find()
-        } else {
-            Effects::none()
-        };
 
-        self.released.find().and(upcoming).and(fresh)
+        self.released.find().and(upcoming)
     }
 }
 
@@ -2536,266 +2324,19 @@ a sale "
         assert_eq!(model.current().map(Shown::id), Some(AppId(8)));
     }
 
-    #[test]
-    fn new_starts_from_released_with_its_own_minimum_reviews_and_no_years() {
-        let mut released = discover_options(SearchOptions::default());
-        released.filters.min_reviews = Some(400);
-        released.filters.release_from_year = Some(2020);
-        released.filters.release_to_year = Some(2024);
-        released.filters.max_price_cents = Some(1500);
-        released.sort = SortBy::Price;
-
-        let options = new_options(&released);
-
-        assert_eq!(options.filters.min_reviews, Some(NEW_MIN_REVIEWS));
-        assert_eq!(options.filters.release_from_year, None);
-        assert_eq!(options.filters.release_to_year, None);
-        assert_eq!(options.filters.max_price_cents, Some(1500));
-        assert!(options.filters.without_voted);
-        assert_eq!(options.sort, SortBy::Price);
-    }
-
-    #[test]
-    fn the_saved_options_of_new_win_over_the_copy_of_released() {
-        let released = discover_options(SearchOptions::default());
-        assert_eq!(saved_new_options(None, &released), new_options(&released));
-
-        let mut saved = SearchOptions::default();
-        saved.filters.min_reviews = Some(30);
-        saved.filters.released_within_days = Some(5);
-        saved.limit = Some(4);
-
-        let options = saved_new_options(Some(saved), &released);
-
-        assert_eq!(options.filters.min_reviews, Some(30));
-        assert_eq!(options.filters.released_within_days, None);
-        assert_eq!(options.limit, None);
-        assert!(options.filters.without_voted);
-    }
-
-    #[test]
-    fn reset_of_new_goes_back_to_100_reviews_and_the_default_sort() {
-        let mut options = new_options(&discover_options(SearchOptions::default()));
-        options.sort = SortBy::Price;
-        options.filters.min_reviews = Some(30);
-        let mut model = ResultsModel::<New>::open(options.clone(), options);
-
-        let effects = model.reset();
-
-        let defaults = new_options(&discover_options(SearchOptions::default()));
-        assert_eq!(model.options(), &defaults);
-        assert_eq!(defaults.filters.min_reviews, Some(100));
-        assert!(matches!(
-            effects.events.as_slice(),
-            [Event::ShowOptions(ListOptions::New(options))] if *options == defaults
-        ));
-    }
-
-    fn windowed(effects: &Effects) -> Vec<&SearchOptions> {
-        effects
-            .requests
-            .iter()
-            .filter_map(|request| match request {
-                Request::Recommend { options, .. } | Request::RecommendAfter { options, .. }
-                    if options.filters.released_within_days.is_some() =>
-                {
-                    Some(options)
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn new_is_searched_the_first_time_it_is_shown_with_the_window_and_no_years() {
-        let mut new = new_options(&discover_options(SearchOptions::default()));
-        new.filters.release_from_year = Some(2020);
-        let (mut model, _) = DiscoverModel::open(DiscoverStart {
-            new: new.clone(),
-            saved_new: new,
-            ..start()
-        });
-
-        let effects = model.update(Input::Side(Side::New));
-
-        let [options] = windowed(&effects)[..] else {
-            panic!("one search of New: {effects:?}");
-        };
-        assert_eq!(options.filters.released_within_days, Some(NEW_DAYS));
-        assert_eq!(options.filters.release_from_year, None);
-        assert_eq!(options.filters.min_reviews, Some(NEW_MIN_REVIEWS));
-        assert!(matches!(effects.events.as_slice(), [Event::ClosePanel]));
-        assert_eq!(model.fresh().options().filters.released_within_days, None);
-        model.update(Input::Side(Side::Released));
-        assert!(model.update(Input::Side(Side::New)).requests.is_empty());
-    }
-
-    #[test]
-    fn the_answers_of_new_do_not_land_in_released() {
-        let mut model = discover();
-        let effects = model.update(Input::Side(Side::New));
-        let search = searched(&effects);
-
-        model.update(Input::Answer(Answer::Released(first(
-            search,
-            page(10..=12),
-        ))));
-
-        assert_eq!(model.current().map(Shown::id), Some(AppId(10)));
-        assert_eq!(
-            model.released().current().map(|game| game.id),
-            Some(AppId(1))
-        );
-        model.update(Input::Side(Side::Released));
-        assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
-    }
-
-    #[test]
-    fn the_options_of_new_are_saved_apart_and_without_the_window() {
-        let mut model = discover();
-        let effects = model.update(Input::Side(Side::New));
-        model.update(Input::Answer(Answer::Released(first(
-            searched(&effects),
-            page(10..=12),
-        ))));
-        let released_before = model.released().options().clone();
-        let mut options = model.fresh().options().clone();
-        options.sort = SortBy::Price;
-
-        let effects = model.update(Input::Change(ListOptions::New(options.clone())));
-        let [window] = windowed(&effects)[..] else {
-            panic!("one search of New");
-        };
-        assert_eq!(window.sort, SortBy::Price);
-        let effects = model.update(Input::Answer(Answer::Released(first(
-            searched(&effects),
-            page(13..=14),
-        ))));
-
-        assert_eq!(
-            effects.requests,
-            [Request::SaveOptions(ListOptions::New(options))]
-        );
-        assert_eq!(model.released().options(), &released_before);
-        model.update(Input::Undo);
-        assert_eq!(model.fresh().options().sort, SortBy::default());
-    }
-
-    #[test]
-    fn new_takes_every_action_released_does() {
-        for action in [
-            Action::Vote(VoteKind::WouldTry),
-            Action::Vote(VoteKind::NotForMe),
-            Action::Vote(VoteKind::Later),
-            Action::Later,
-            Action::Played,
-            Action::Save,
-        ] {
-            assert!(acts_on(Side::New, action), "{action:?}");
-        }
-    }
-
-    #[test]
-    fn a_vote_on_new_moves_on_in_new_only() {
-        let mut model = on_new(page(10..=12));
-
-        let effects = model.update(Input::Vote(VoteKind::WouldTry));
-
-        assert!(matches!(
-            effects.requests.as_slice(),
-            [Request::Vote { id: AppId(10), .. }]
-        ));
-        assert_eq!(model.current().map(Shown::id), Some(AppId(11)));
-        assert_eq!(
-            model.released().current().map(|game| game.id),
-            Some(AppId(1))
-        );
-    }
-
-    #[test]
-    fn a_game_voted_on_new_is_passed_over_in_released_and_the_other_way_round() {
-        let mut model = discover();
-        let effects = model.update(Input::Side(Side::New));
-        model.update(Input::Answer(Answer::Released(first(
-            searched(&effects),
-            Recommendation {
-                games: [2, 5].map(released).into(),
-                ..page(1..=1)
-            },
-        ))));
-        model.update(Input::Vote(VoteKind::NotForMe));
-        assert_eq!(model.current().map(Shown::id), Some(AppId(5)));
-
-        model.update(Input::Side(Side::Released));
-        assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
-        model.update(Input::Later);
-        assert_eq!(model.current().map(Shown::id), Some(AppId(3)));
-
-        let effects = model.update(Input::Side(Side::New));
-        assert_eq!(model.current().map(Shown::id), Some(AppId(5)));
-        assert!(effects.requests.is_empty());
-    }
-
-    #[test]
-    fn a_game_voted_on_released_is_passed_over_in_a_page_of_new_that_comes_later() {
-        let mut model = discover();
-        model.update(Input::Vote(VoteKind::NotForMe));
-        let effects = model.update(Input::Side(Side::New));
-        let search = searched(&effects);
-
-        model.update(Input::Answer(Answer::Released(first(
-            search,
-            Recommendation {
-                games: [1, 5].map(released).into(),
-                ..page(1..=1)
-            },
-        ))));
-
-        assert_eq!(model.current().map(Shown::id), Some(AppId(5)));
-    }
-
-    #[test]
-    fn a_game_voted_in_a_list_still_shows_when_it_goes_back_in_it() {
-        let mut model = discover();
-        model.update(Input::Vote(VoteKind::NotForMe));
-
-        model.update(Input::Previous);
-
-        assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
-    }
-
-    #[test]
-    fn new_with_nothing_says_which_filter_left_it_empty() {
-        let mut model = discover();
-        let effects = model.update(Input::Side(Side::New));
-        let blame = Blame {
-            filter: "release date",
-            discarded: 7,
-        };
-        model.update(Input::Answer(Answer::Released(first(
-            searched(&effects),
-            Recommendation {
-                games: Vec::new(),
-                empty_because: Some(blame),
-                ..page(1..=1)
-            },
-        ))));
-
-        assert!(matches!(
-            model.empty(),
-            Empty::Released { because: Some(blame), can_undo: false } if blame.discarded == 7
-        ));
-    }
-
     fn low_page(ids: std::ops::RangeInclusive<u32>, left: usize) -> Recommendation {
-        Recommendation { left, ..page(ids) }
+        Recommendation {
+            left,
+            loosenings: vec![loosening(LooseningKind::MinReviews(200), 50)],
+            ..page(ids)
+        }
     }
 
     fn loosening(kind: LooseningKind, games: usize) -> Loosening {
         Loosening { kind, games }
     }
 
-    // Opens Discover and answers Released with `page`, the New search that comes with it included.
+    // Opens Discover and answers Released with `page`.
     fn discover_with(page: Recommendation) -> (DiscoverModel, Effects) {
         let (mut model, effects) = DiscoverModel::open(start());
         let effects = model.update(Input::Answer(Answer::Released(first(
@@ -2805,56 +2346,18 @@ a sale "
         (model, effects)
     }
 
-    fn on_new(page: Recommendation) -> DiscoverModel {
-        let mut model = discover();
-        let effects = model.update(Input::Side(Side::New));
-        model.update(Input::Answer(Answer::Released(first(
-            searched(&effects),
-            page,
-        ))));
-        model
-    }
-
-    fn answer_new(model: &mut DiscoverModel, effects: &Effects, page: Recommendation) -> Effects {
-        let [options] = windowed(effects)[..] else {
-            panic!("a search of New: {effects:?}");
-        };
-        let search = effects
-            .requests
-            .iter()
-            .find_map(|request| match request {
-                Request::Recommend {
-                    search,
-                    options: found,
-                } if found == options => Some(*search),
-                _ => None,
-            })
-            .expect("a search of New");
-        model.update(Input::Answer(Answer::Released(first(search, page))))
-    }
-
     #[test]
-    fn released_running_low_searches_new_once_and_ahead_of_time() {
-        let (mut model, effects) = discover_with(low_page(1..=3, 109));
+    fn released_running_low_searches_nothing_else() {
+        let (model, effects) = discover_with(low_page(1..=3, 109));
 
-        assert_eq!(windowed(&effects).len(), 1);
+        assert!(effects.requests.is_empty());
         assert_eq!(model.side(), Side::Released);
-        model.update(Input::KeepGoing);
-        model.update(Input::Vote(VoteKind::NotForMe));
-        let effects = model.update(Input::Vote(VoteKind::NotForMe));
-        let effects = model.update(Input::Answer(Answer::Released(next(
-            more(&effects),
-            Ok(low_page(4..=5, 100)),
-        ))));
-        assert!(windowed(&effects).is_empty());
-        assert!(model.update(Input::Side(Side::New)).requests.is_empty());
     }
 
     #[test]
-    fn released_with_200_games_left_does_not_search_new() {
-        let (model, effects) = discover_with(low_page(1..=3, RUNNING_LOW));
+    fn released_with_200_games_left_has_no_page() {
+        let (model, _) = discover_with(low_page(1..=3, RUNNING_LOW));
 
-        assert!(windowed(&effects).is_empty());
         assert!(model.running_low().is_none());
         assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
     }
@@ -2863,30 +2366,26 @@ a sale "
     fn the_page_at_the_end_takes_the_place_of_the_game_under_200_and_says_what_is_left() {
         let mut page = low_page(1..=3, 109);
         page.loosenings = vec![
+            loosening(LooseningKind::NewReleases, 128),
             loosening(LooseningKind::MinReviews(200), 1058),
             loosening(LooseningKind::MinPositivePercent(80), 536),
         ];
 
-        let (mut model, effects) = discover_with(page);
+        let (model, _) = discover_with(page);
 
         let low = model.running_low().expect("the page");
         assert_eq!(low.left, 109);
-        assert_eq!(low.new_games, None);
-        assert_eq!(low.loosenings.len(), 2);
-        assert_eq!(low.loosenings[0].games, 1058);
+        assert_eq!(low.loosenings.len(), 3);
+        assert_eq!(low.loosenings[0].kind, LooseningKind::NewReleases);
+        assert_eq!(low.loosenings[1].games, 1058);
         assert!(model.current().is_none());
-        answer_new(&mut model, &effects, low_page(10..=12, 128));
-        assert_eq!(model.running_low().and_then(|low| low.new_games), Some(128));
-        assert_eq!(model.current().map(Shown::id), None);
     }
 
     #[test]
-    fn the_page_at_the_end_is_not_for_new_or_upcoming() {
+    fn the_page_at_the_end_is_not_for_upcoming() {
         let (mut model, _) = discover_with(low_page(1..=3, 109));
         assert!(model.running_low().is_some());
 
-        model.update(Input::Side(Side::New));
-        assert!(model.running_low().is_none());
         model.update(Input::Side(Side::Upcoming));
         assert!(model.running_low().is_none());
         model.update(Input::Side(Side::Released));
@@ -2899,12 +2398,11 @@ a sale "
         let effects = model.update(Input::Vote(VoteKind::NotForMe));
         let search = more(&effects);
 
-        let effects = model.update(Input::Answer(Answer::Released(next(
+        model.update(Input::Answer(Answer::Released(next(
             search,
             Ok(low_page(3..=4, 150)),
         ))));
 
-        assert_eq!(windowed(&effects).len(), 1);
         assert!(model.running_low().is_none());
         assert_eq!(model.current().map(Shown::id), Some(AppId(2)));
         model.update(Input::Vote(VoteKind::NotForMe));
@@ -3006,17 +2504,19 @@ a sale "
 
     fn steps() -> Vec<Loosening> {
         vec![
+            loosening(LooseningKind::NewReleases, 128),
             loosening(LooseningKind::MinReviews(200), 1058),
             loosening(LooseningKind::MinPositivePercent(80), 536),
-            loosening(LooseningKind::AnyReleaseYear, 20),
+            loosening(LooseningKind::AnyReleaseDate, 20),
         ]
     }
 
-    // Discover on filters with release years, running low with `steps`.
-    fn low_with_years(steps: Vec<Loosening>) -> (DiscoverModel, SearchOptions) {
+    // Discover on filters with release years and a window, running low with `steps`.
+    fn low_with_dates(steps: Vec<Loosening>) -> (DiscoverModel, SearchOptions) {
         let mut before = discover_options(SearchOptions::default());
         before.filters.release_from_year = Some(2024);
         before.filters.release_to_year = Some(2026);
+        before.filters.released_within_days = Some(7);
         let (mut model, effects) = DiscoverModel::open(DiscoverStart {
             options: before.clone(),
             saved_options: before.clone(),
@@ -3034,7 +2534,7 @@ a sale "
 
     #[test]
     fn apply_searches_with_the_widened_filters_saves_them_and_undo_goes_back() {
-        let (mut model, before) = low_with_years(steps());
+        let (mut model, before) = low_with_dates(steps());
 
         let effects = model.update(Input::Loosen(LooseningKind::MinReviews(200)));
 
@@ -3067,26 +2567,63 @@ a sale "
     }
 
     #[test]
-    fn each_step_of_the_page_changes_only_its_filter() {
-        let (mut model, before) = low_with_years(steps());
+    fn each_step_of_the_page_changes_only_its_filters() {
+        let (mut model, before) = low_with_dates(steps());
         model.update(Input::Loosen(LooseningKind::MinPositivePercent(80)));
         let mut expected = before.clone();
         expected.filters.min_positive_percent = Some(80);
         assert_eq!(model.released().options(), &expected);
 
-        let (mut model, before) = low_with_years(steps());
-        model.update(Input::Loosen(LooseningKind::AnyReleaseYear));
+        let (mut model, before) = low_with_dates(steps());
+        model.update(Input::Loosen(LooseningKind::AnyReleaseDate));
         let mut expected = before;
         expected.filters.release_from_year = None;
         expected.filters.release_to_year = None;
+        expected.filters.released_within_days = None;
         assert_eq!(model.released().options(), &expected);
+    }
+
+    #[test]
+    fn new_releases_sets_the_window_and_the_reviews_and_drops_the_years_and_undo_undoes_all() {
+        let (mut model, before) = low_with_dates(steps());
+
+        let effects = model.update(Input::Loosen(LooseningKind::NewReleases));
+
+        let [Request::Recommend { options, search }] = effects.requests.as_slice() else {
+            panic!("one search: {effects:?}");
+        };
+        assert_eq!(options.filters.released_within_days, Some(NEW_DAYS));
+        assert_eq!(options.filters.min_reviews, Some(NEW_MIN_REVIEWS));
+        assert_eq!(options.filters.release_from_year, None);
+        assert_eq!(options.filters.release_to_year, None);
+        assert_eq!(
+            options.filters.min_positive_percent,
+            before.filters.min_positive_percent
+        );
+        assert_eq!(
+            options.filters.max_price_cents,
+            before.filters.max_price_cents
+        );
+        let effects = model.update(Input::Answer(Answer::Released(first(
+            *search,
+            low_page(4..=6, 128),
+        ))));
+        assert!(matches!(
+            effects.requests.as_slice(),
+            [Request::SaveOptions(ListOptions::Released(saved))]
+                if saved.filters.released_within_days == Some(NEW_DAYS)
+        ));
+
+        model.update(Input::Undo);
+
+        assert_eq!(model.released().options(), &before);
     }
 
     #[test]
     fn a_step_the_page_does_not_offer_is_not_applied() {
         let (mut model, _) = discover_with(low_page(1..=3, 109));
 
-        let effects = model.update(Input::Loosen(LooseningKind::MinReviews(200)));
+        let effects = model.update(Input::Loosen(LooseningKind::MinPositivePercent(80)));
 
         assert!(effects.requests.is_empty());
         assert!(!model.released().can_undo());
@@ -3094,10 +2631,10 @@ a sale "
 
     #[test]
     fn with_no_way_to_find_more_there_is_no_page() {
-        let (mut model, effects) = discover_with(low_page(1..=3, 109));
-        assert!(model.running_low().is_some());
-
-        answer_new(&mut model, &effects, low_page(1..=1, 0));
+        let (model, _) = discover_with(Recommendation {
+            loosenings: Vec::new(),
+            ..low_page(1..=3, 109)
+        });
 
         assert!(model.running_low().is_none());
         assert_eq!(model.current().map(Shown::id), Some(AppId(1)));
@@ -3109,15 +2646,12 @@ a sale "
             filter: "max_price",
             discarded: 12,
         };
-        let empty = Recommendation {
+        let (model, _) = discover_with(Recommendation {
             games: Vec::new(),
             empty_because: Some(blame),
+            loosenings: Vec::new(),
             ..low_page(1..=1, 0)
-        };
-        let (mut model, effects) = discover_with(empty);
-        assert!(model.running_low().is_some());
-
-        answer_new(&mut model, &effects, low_page(1..=1, 0));
+        });
 
         assert!(model.running_low().is_none());
         assert!(matches!(
@@ -3128,68 +2662,15 @@ a sale "
 
     #[test]
     fn with_nothing_left_but_a_way_the_page_says_so() {
-        let mut page = Recommendation {
+        let page = Recommendation {
             games: Vec::new(),
+            loosenings: vec![loosening(LooseningKind::MinPositivePercent(80), 12)],
             ..low_page(1..=1, 0)
         };
-        page.loosenings = vec![loosening(LooseningKind::MinPositivePercent(80), 12)];
 
         let (model, _) = discover_with(page);
 
         assert_eq!(model.running_low().map(|low| low.left), Some(0));
-    }
-
-    #[test]
-    fn a_failed_search_of_new_leaves_the_page_without_its_row() {
-        let mut page = low_page(1..=3, 109);
-        page.loosenings = vec![loosening(LooseningKind::MinReviews(200), 5)];
-        let (mut model, effects) = discover_with(page);
-        let search = effects
-            .requests
-            .iter()
-            .find_map(|request| match request {
-                Request::Recommend { search, options }
-                    if options.filters.released_within_days.is_some() =>
-                {
-                    Some(*search)
-                }
-                _ => None,
-            })
-            .expect("a search of New");
-
-        model.update(Input::Answer(Answer::Released(failed(search))));
-
-        assert_eq!(model.running_low().map(|low| low.loosenings.len()), Some(1));
-        assert_eq!(model.running_low().and_then(|low| low.new_games), None);
-    }
-
-    #[test]
-    fn returning_to_a_new_revision_searches_new_too_once_it_was_opened() {
-        let (mut model, _) = discover_with(low_page(1..=3, 109));
-        model.update(Input::Left { revision: 3 });
-
-        let effects = model.update(returned(4, &[]));
-
-        assert_eq!(effects.requests.len(), 2);
-        assert_eq!(windowed(&effects).len(), 1);
-    }
-
-    #[test]
-    fn a_family_that_is_gone_gives_way_in_new_too() {
-        let saved = discover_options(SearchOptions::default());
-        let (mut model, _) = DiscoverModel::open(DiscoverStart {
-            new: family_options(&new_options(&saved), "gone"),
-            ..start()
-        });
-        model.update(Input::Left { revision: 1 });
-        let Input::Returned(mut now) = returned(2, &["saved"]) else {
-            unreachable!();
-        };
-        now.saved_new = family_options(&new_options(&saved), "saved");
-
-        model.update(Input::Returned(now));
-
-        assert_eq!(model.fresh().options().family.as_deref(), Some("saved"));
     }
 
     fn voted(kind: VoteKind) -> Input {
@@ -3232,13 +2713,10 @@ a sale "
 
     fn start() -> DiscoverStart {
         let options = discover_options(SearchOptions::default());
-        let new = new_options(&options);
         DiscoverStart {
             options: options.clone(),
-            new: new.clone(),
             upcoming: UpcomingOptions::default(),
             saved_options: options,
-            saved_new: new,
             saved_upcoming: UpcomingOptions::default(),
             families: Vec::new(),
             votes_last_day: 0,

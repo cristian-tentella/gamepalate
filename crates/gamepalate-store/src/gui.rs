@@ -265,10 +265,6 @@ pub struct GuiSettings {
     // The order and the filters of Upcoming in Discover; which side is shown is not saved.
     #[serde(deserialize_with = "or_default")]
     pub upcoming: UpcomingOptions,
-    // The options of New in Discover. Without them (or if they can't be read) New starts from
-    // a copy of the options of Released.
-    #[serde(deserialize_with = "or_none")]
-    pub new: Option<SearchOptions>,
 }
 
 impl Default for GuiSettings {
@@ -284,7 +280,6 @@ impl Default for GuiSettings {
             refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
             upcoming: UpcomingOptions::default(),
-            new: None,
         }
     }
 }
@@ -365,7 +360,6 @@ mod tests {
             refine: RefineSettings::default(),
             browse: BrowseOptions::default(),
             upcoming: UpcomingOptions::default(),
-            new: None,
         };
         settings.search.family = Some("Puzzle".to_string());
         settings.search.filters.max_price_cents = Some(1500);
@@ -674,20 +668,13 @@ tags = [\"Puzzle\"]",
     }
 
     #[test]
-    fn the_new_options_and_the_years_are_saved_and_read_back() {
+    fn the_years_and_the_window_are_saved_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");
         let mut settings = GuiSettings::default();
         settings.search.filters.release_from_year = Some(2024);
         settings.search.filters.release_to_year = Some(2026);
-        settings.new = Some(SearchOptions {
-            signals_only: true,
-            filters: FilterOptions {
-                min_reviews: Some(100),
-                ..FilterOptions::default()
-            },
-            ..SearchOptions::default()
-        });
+        settings.search.filters.released_within_days = Some(30);
 
         save_gui_settings(&path, &settings).unwrap();
 
@@ -702,17 +689,13 @@ tags = [\"Puzzle\"]",
 "
         ));
         assert!(text.contains(
-            "[new]
-"
-        ));
-        assert!(text.contains(
-            "[new.filters]
+            "released_within_days = 30
 "
         ));
     }
 
     #[test]
-    fn a_file_without_new_or_years_reads_as_before() {
+    fn a_file_without_years_or_window_reads_as_before() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");
         std::fs::write(
@@ -726,18 +709,17 @@ min_reviews = 400
 
         let settings = load_gui_settings(&path);
 
-        assert_eq!(settings.new, None);
         assert_eq!(settings.search.filters.min_reviews, Some(400));
         assert_eq!(settings.search.filters.release_from_year, None);
+        assert_eq!(settings.search.filters.released_within_days, None);
 
         save_gui_settings(&path, &settings).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("[new"));
         assert!(!text.contains("release_"));
     }
 
     #[test]
-    fn a_new_section_that_cannot_be_read_keeps_the_rest_of_the_file() {
+    fn a_new_section_from_an_earlier_build_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");
         std::fs::write(
@@ -745,6 +727,8 @@ min_reviews = 400
             "theme = \"dark\"
 [new]
 sort = \"soonest\"
+[search.filters]
+min_reviews = 400
 ",
         )
         .unwrap();
@@ -752,16 +736,9 @@ sort = \"soonest\"
         let settings = load_gui_settings(&path);
 
         assert_eq!(settings.theme, ThemeChoice::Dark);
-        assert_eq!(settings.new, None);
-    }
-
-    #[test]
-    fn the_window_of_new_is_never_written() {
-        let options = SearchOptions::default();
-
-        let text = toml::to_string(&options).unwrap();
-
-        assert!(!text.contains("released_within_days"));
+        assert_eq!(settings.search.filters.min_reviews, Some(400));
+        save_gui_settings(&path, &settings).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("[new"));
     }
 
     #[test]

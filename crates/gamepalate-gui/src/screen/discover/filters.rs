@@ -1,8 +1,7 @@
 use std::fmt;
 
 use gamepalate_app::{
-    FilterOptions, NEW_DAYS, SearchOptions, SortBy, UpcomingOptions, UpcomingSort,
-    discover::NEW_MIN_REVIEWS, parse_price,
+    FilterOptions, SearchOptions, SortBy, UpcomingOptions, UpcomingSort, parse_price,
 };
 use iced::{
     Center, Element, Fill, Theme, padding,
@@ -206,7 +205,6 @@ pub struct Panel {
     offers_bets: bool,
     for_owned: bool,
     for_upcoming: bool,
-    for_new: bool,
     offers_years: bool,
     // Include your wishlist, when the list offers it, and as it was when the panel opened.
     wishlist: Option<bool>,
@@ -233,7 +231,6 @@ impl Panel {
             offers_bets: true,
             for_owned: false,
             for_upcoming: false,
-            for_new: false,
             offers_years: false,
             wishlist: None,
             shown_wishlist: None,
@@ -267,15 +264,8 @@ impl Panel {
         self
     }
 
-    /// The panel of New: its games came out in the last days, so instead of the release years
-    /// there is a line that says so, and Reset goes back to the reviews New starts with.
-    pub fn for_new(mut self) -> Panel {
-        self.for_new = true;
-        self
-    }
-
     /// The panel with the release years, which only Released has.
-    pub fn with_years(mut self) -> Panel {
+    pub fn with_release_date(mut self) -> Panel {
         self.offers_years = true;
         self
     }
@@ -326,7 +316,6 @@ impl Panel {
             Message::Reset => {
                 *filters = FilterOptions {
                     without_voted: filters.without_voted,
-                    min_reviews: self.for_new.then_some(NEW_MIN_REVIEWS),
                     ..FilterOptions::default()
                 };
                 self.only_bets = false;
@@ -402,17 +391,6 @@ impl Panel {
                 &[Field::FirstYear, Field::LastYear],
             )
         });
-        let new_note = self.for_new.then(|| {
-            row![
-                label(""),
-                text(format::new_note(NEW_DAYS))
-                    .size(font::NOTE_SIZE)
-                    .style(style::muted),
-            ]
-            .spacing(SPACING)
-            .align_y(Center)
-        });
-
         let tags = row![
             label("Tags"),
             tag_picker(
@@ -491,7 +469,6 @@ impl Panel {
             .push((!self.for_owned && !self.for_upcoming).then_some(price))
             .push((!self.for_upcoming).then_some(reviews))
             .push(years)
-            .push(new_note)
             .push(tags)
             .push(choices)
             .push(actions)
@@ -1129,7 +1106,7 @@ mod tests {
         let mut options = SearchOptions::default();
         options.filters.release_from_year = Some(2024);
         options.filters.release_to_year = Some(2026);
-        let mut panel = panel(&options).with_years();
+        let mut panel = panel(&options).with_release_date();
 
         assert_eq!(panel.texts[index(Field::FirstYear)], "2024");
         assert_eq!(panel.texts[index(Field::LastYear)], "2026");
@@ -1148,28 +1125,7 @@ mod tests {
         let options = SearchOptions::default();
 
         assert!(!panel(&options).offers_years);
-        assert!(panel(&options).with_years().offers_years);
-        assert!(!panel(&options).for_new().offers_years);
-    }
-
-    #[test]
-    fn reset_in_new_goes_back_to_the_reviews_new_starts_with() {
-        let mut options = SearchOptions::default();
-        options.filters.min_reviews = Some(250);
-        options.filters.max_price_cents = Some(1500);
-        let mut new = panel(&options).for_new();
-        let mut released = panel(&options);
-
-        new.update(&options, Message::Reset);
-        released.update(&options, Message::Reset);
-
-        assert_eq!(new.texts[index(Field::MinReviews)], "100");
-        assert_eq!(new.texts[index(Field::MaxPrice)], "");
-        assert_eq!(released.texts[index(Field::MinReviews)], "");
-        assert_eq!(
-            done(&mut new, &options).filters.min_reviews,
-            Some(NEW_MIN_REVIEWS)
-        );
+        assert!(panel(&options).with_release_date().offers_years);
     }
 
     #[test]

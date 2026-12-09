@@ -50,8 +50,8 @@ pub enum LeftOut {
     ReleasedAfter(i32),
     /// It has no release date, and the years need one.
     NoReleaseDate,
-    /// It didn't come out in the days New looks back.
-    NotNew,
+    /// It didn't come out in the last days of the window.
+    NotNew(u32),
     Price,
     Discount,
     MissingTag(String),
@@ -165,10 +165,11 @@ fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
                 (Some(from), _) if year < *from => LeftOut::ReleasedBefore(*from),
                 (_, Some(to)) => LeftOut::ReleasedAfter(*to),
                 (Some(from), None) => LeftOut::ReleasedBefore(*from),
-                (None, None) => LeftOut::NotNew,
+                // A filter with no year is never made
+                (None, None) => LeftOut::NoReleaseDate,
             },
         },
-        Filter::ReleasedWithin(_) => LeftOut::NotNew,
+        Filter::ReleasedWithin(days) => LeftOut::NotNew(*days),
         Filter::MinPrice(_) | Filter::MaxPrice(_) => LeftOut::Price,
         Filter::OnlyDiscounted | Filter::MinDiscount(_) => LeftOut::Discount,
         Filter::RequiredTags(tag_ids) => LeftOut::MissingTag(name(
@@ -557,8 +558,12 @@ mod tests {
             );
         }
         assert_eq!(
-            left_out(&Filter::ReleasedWithin(90), &dated, &inputs),
-            LeftOut::NotNew
+            left_out(&Filter::ReleasedWithin(7), &dated, &inputs),
+            LeftOut::NotNew(7)
+        );
+        assert_eq!(
+            left_out(&Filter::ReleasedWithin(90), &game(5, &[1]), &inputs),
+            LeftOut::NotNew(90)
         );
     }
 

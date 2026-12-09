@@ -64,7 +64,8 @@ pub use gamepalate_core::{
     opinion::Labels,
     region::Region,
     search::{
-        Continuation, NEW_DAYS, Recommendation, RecommendedGame, SearchError, SearchOptions, SortBy,
+        Continuation, NEW_DAYS, NEW_MIN_REVIEWS, Recommendation, RecommendedGame, SearchError,
+        SearchOptions, SortBy,
     },
     timestamp::Timestamp,
     upcoming::{RecommendedUpcoming, UpcomingList, UpcomingOptions, UpcomingSort},

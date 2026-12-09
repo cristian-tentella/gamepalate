@@ -5,7 +5,7 @@ use gamepalate_core::search::SearchOptions;
 use super::Gamepalate;
 use crate::discover::{
     Answer, DiscoverStart, ListAnswer, ListOptions, Request, discover_options, family_options,
-    saved_new_options, upcoming_family_options, upcoming_options, without_window,
+    upcoming_family_options, upcoming_options,
 };
 
 impl Gamepalate {
@@ -18,27 +18,19 @@ impl Gamepalate {
     pub fn discover_start(&self, family: Option<String>) -> DiscoverStart {
         let settings = self.gui_settings();
         let saved_options = discover_options(settings.search);
-        let saved_new = saved_new_options(settings.new, &saved_options);
         let saved_upcoming = upcoming_options(settings.upcoming);
-        let (options, new, upcoming) = match &family {
+        let (options, upcoming) = match &family {
             Some(family) => (
                 family_options(&saved_options, family),
-                family_options(&saved_new, family),
                 upcoming_family_options(&saved_upcoming, family),
             ),
-            None => (
-                saved_options.clone(),
-                saved_new.clone(),
-                saved_upcoming.clone(),
-            ),
+            None => (saved_options.clone(), saved_upcoming.clone()),
         };
 
         DiscoverStart {
             options,
-            new,
             upcoming,
             saved_options,
-            saved_new,
             saved_upcoming,
             families: self.family_names(),
             votes_last_day: self.votes_in_last_day(),
@@ -77,10 +69,6 @@ impl Gamepalate {
             }),
             Request::SaveOptions(ListOptions::Released(search)) => Answer::OptionsSaved(
                 self.change_gui_settings(|settings| settings.search = search)
-                    .map_err(Arc::new),
-            ),
-            Request::SaveOptions(ListOptions::New(new)) => Answer::OptionsSaved(
-                self.change_gui_settings(|settings| settings.new = Some(without_window(new)))
                     .map_err(Arc::new),
             ),
             Request::SaveOptions(ListOptions::Upcoming(upcoming)) => Answer::OptionsSaved(
