@@ -72,6 +72,10 @@ impl Catalog {
         &self.audience
     }
 
+    pub fn shared_audience(&self) -> Arc<Audience> {
+        Arc::clone(&self.audience)
+    }
+
     pub fn upcoming(&self) -> &[UpcomingGame] {
         &self.upcoming
     }
