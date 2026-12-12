@@ -8,6 +8,8 @@ const SIGNATURE: &[u8; 8] = b"GPAUDIEN";
 const VERSION: u32 = 1;
 const HEADER_BYTES: usize = 8 + 4 * 4;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+// Every voted game gets all the columns, so a small file with many of them would fill the memory
+const MAX_COLUMNS: u32 = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudienceError {
@@ -34,6 +36,9 @@ pub enum AudienceError {
 
     #[error("the file has no games or no columns")]
     Empty,
+
+    #[error("the file has {0} columns, more than {MAX_COLUMNS}")]
+    TooManyColumns(u32),
 
     #[error("the app ids are not in ascending order")]
     Unsorted,
@@ -82,6 +87,9 @@ pub fn parse_audience(bytes: &[u8]) -> Result<Audience, AudienceError> {
     }
     if games == 0 || columns == 0 {
         return Err(AudienceError::Empty);
+    }
+    if columns > MAX_COLUMNS {
+        return Err(AudienceError::TooManyColumns(columns));
     }
 
     let (games, columns) = (u128::from(games), u128::from(columns));
@@ -220,7 +228,7 @@ mod tests {
     #[test]
     fn more_games_than_the_file_holds_is_refused_before_reserving_memory() {
         let mut bytes = SIGNATURE.to_vec();
-        for word in [VERSION, 1, u32::MAX, u32::MAX] {
+        for word in [VERSION, 1, u32::MAX, MAX_COLUMNS] {
             bytes.extend(word.to_le_bytes());
         }
 
@@ -239,6 +247,17 @@ mod tests {
         assert!(matches!(
             parse_audience(&file(1, 0, &[10], &[])),
             Err(AudienceError::Empty)
+        ));
+    }
+
+    #[test]
+    fn too_many_columns_are_refused() {
+        let columns = |count: u32| file(1, count, &[10], &vec![0.5; count as usize]);
+
+        assert!(parse_audience(&columns(MAX_COLUMNS)).is_ok());
+        assert!(matches!(
+            parse_audience(&columns(MAX_COLUMNS + 1)),
+            Err(AudienceError::TooManyColumns(_))
         ));
     }
 
