@@ -65,12 +65,24 @@ pub struct AudienceRow {
 }
 
 impl AudienceRow {
+    /// `None` for a game that is not in the table, or has only zeros: it has no direction.
     pub fn new(table: &Arc<Audience>, id: AppId) -> Option<AudienceRow> {
         let row = table.ids.binary_search(&id).ok()?;
-        Some(AudienceRow {
+        let row = AudienceRow {
             table: Arc::clone(table),
             row,
-        })
+        };
+        row.values()
+            .iter()
+            .any(|&value| value != 0.0)
+            .then_some(row)
+    }
+
+    /// The numbers brought to length 1.
+    pub fn unit(&self) -> Vec<f64> {
+        let values = || self.values().iter().map(|&value| f64::from(value));
+        let norm = values().map(|value| value * value).sum::<f64>().sqrt();
+        values().map(|value| value / norm).collect()
     }
 
     pub fn values(&self) -> &[f32] {
@@ -127,6 +139,19 @@ mod tests {
         assert_eq!(row, row.clone());
         assert!(AudienceRow::new(&table, AppId(20)).is_none());
         assert!(AudienceRow::new(&Arc::default(), AppId(10)).is_none());
+    }
+
+    #[test]
+    fn a_row_has_length_one_and_a_row_of_zeros_is_no_row() {
+        let table = Arc::new(
+            Audience::new(20261212, 2, ids(&[10, 30]), vec![0.0, 0.0, -3.0, 4.0]).unwrap(),
+        );
+
+        assert_eq!(
+            AudienceRow::new(&table, AppId(30)).unwrap().unit(),
+            [-0.6, 0.8]
+        );
+        assert!(AudienceRow::new(&table, AppId(10)).is_none());
     }
 
     #[test]

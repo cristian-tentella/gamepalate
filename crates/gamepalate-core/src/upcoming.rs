@@ -453,6 +453,28 @@ mod tests {
     }
 
     #[test]
+    fn the_audience_changes_nothing() {
+        let rows = |catalog: Catalog| -> Vec<(AppId, u64)> {
+            listed(catalog, &UpcomingOptions::default(), &Config::default())
+                .iter()
+                .map(|game| (game.id, game.affinity.to_bits()))
+                .collect()
+        };
+        let audience = crate::audience::Audience::new(
+            20261212,
+            2,
+            ids(&[1, 2, 10, 11]),
+            vec![1.0, 0.0, 0.0, 1.0, -1.0, 0.5, 1.0, 0.5],
+        )
+        .unwrap();
+
+        assert_eq!(
+            rows(catalog().with_audience(std::sync::Arc::new(audience))),
+            rows(catalog())
+        );
+    }
+
+    #[test]
     fn the_release_date_puts_the_nearest_first_and_the_games_without_a_date_last() {
         let options = UpcomingOptions {
             sort: UpcomingSort::ReleaseDate,
