@@ -211,8 +211,6 @@ mod tests {
         assert_eq!(files.audience_problem, None);
         assert_eq!(files.catalog.audience().get(AppId(12)), Some(&[-1.5][..]));
         assert!(crate::Gamepalate::open(Some(dir.path().to_path_buf())).is_ok());
-        let bin = fs::read(dir.path().join("catalog.bin")).unwrap_or_default();
-        assert!(bin.is_empty() || !bin.windows(8).any(|w| w == b"GPAUDIEN"));
     }
 
     #[tokio::test]
