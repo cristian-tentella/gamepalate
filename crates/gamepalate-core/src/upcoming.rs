@@ -124,6 +124,7 @@ pub fn upcoming(
                 norm: norm(&tag_vector),
                 tag_vector,
                 quality: 0.0,
+                audience: None,
             }
         })
         .collect();

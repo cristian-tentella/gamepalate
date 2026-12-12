@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::ids::AppId;
 
 /// The audience of each game: a few numbers per game, taken from who reviewed
@@ -55,6 +57,42 @@ impl Audience {
     }
 }
 
+/// One game's numbers in a shared table: a pointer and a row, never a copy.
+#[derive(Clone)]
+pub struct AudienceRow {
+    table: Arc<Audience>,
+    row: usize,
+}
+
+impl AudienceRow {
+    pub fn new(table: &Arc<Audience>, id: AppId) -> Option<AudienceRow> {
+        let row = table.ids.binary_search(&id).ok()?;
+        Some(AudienceRow {
+            table: Arc::clone(table),
+            row,
+        })
+    }
+
+    pub fn values(&self) -> &[f32] {
+        let columns = self.table.columns;
+        &self.table.values[self.row * columns..(self.row + 1) * columns]
+    }
+}
+
+impl std::fmt::Debug for AudienceRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudienceRow")
+            .field("id", &self.table.ids[self.row])
+            .finish()
+    }
+}
+
+impl PartialEq for AudienceRow {
+    fn eq(&self, other: &AudienceRow) -> bool {
+        self.values() == other.values()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +112,21 @@ mod tests {
         assert_eq!(audience.get(AppId(30)), Some(&[-3.0, 4.5][..]));
         assert_eq!(audience.get(AppId(10)), Some(&[1.0, 2.0][..]));
         assert_eq!(audience.get(AppId(20)), None);
+    }
+
+    #[test]
+    fn a_row_points_into_the_table_without_copying_it() {
+        let table = Arc::new(
+            Audience::new(20261212, 2, ids(&[10, 30]), vec![1.0, 2.0, -3.0, 4.5]).unwrap(),
+        );
+
+        let row = AudienceRow::new(&table, AppId(30)).unwrap();
+
+        assert_eq!(row.values(), &[-3.0, 4.5][..]);
+        assert_eq!(Arc::strong_count(&table), 2);
+        assert_eq!(row, row.clone());
+        assert!(AudienceRow::new(&table, AppId(20)).is_none());
+        assert!(AudienceRow::new(&Arc::default(), AppId(10)).is_none());
     }
 
     #[test]
