@@ -54,7 +54,7 @@ use crate::{
     details::StoreDetails,
     families::{CreatedFamilies, families_on_open, renamed_choice},
     images::{ImageCache, cache_dir},
-    log::{failed, known_converted},
+    log::{audience_problem, failed, known_converted},
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
@@ -97,6 +97,7 @@ impl Gamepalate {
         let mut files =
             load_data_files(&dir).inspect_err(failed("could not read the data files"))?;
         known_converted(files.known_converted);
+        audience_problem(files.audience_problem.as_deref());
         let created_families = families_on_open(
             &dir.join(FAMILIES_FILE),
             &mut files,

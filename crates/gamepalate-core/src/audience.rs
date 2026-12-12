@@ -1,0 +1,94 @@
+use crate::ids::AppId;
+
+/// The audience of each game: a few numbers per game, taken from who reviewed
+/// it, as they are in the file. Empty when there is no file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Audience {
+    date: u32,
+    columns: usize,
+    ids: Vec<AppId>,
+    values: Vec<f32>,
+}
+
+impl Audience {
+    /// `None` when the ids are not in strictly ascending order, there are no
+    /// columns, or the numbers are not `ids.len() * columns`.
+    pub fn new(date: u32, columns: usize, ids: Vec<AppId>, values: Vec<f32>) -> Option<Audience> {
+        let sorted = ids.windows(2).all(|pair| pair[0] < pair[1]);
+        let fits = ids.len().checked_mul(columns) == Some(values.len());
+        if columns == 0 || !sorted || !fits {
+            return None;
+        }
+
+        Some(Audience {
+            date,
+            columns,
+            ids,
+            values,
+        })
+    }
+
+    /// The day of the data, as `YYYYMMDD`.
+    pub fn date(&self) -> u32 {
+        self.date
+    }
+
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn ids(&self) -> &[AppId] {
+        &self.ids
+    }
+
+    pub fn get(&self, id: AppId) -> Option<&[f32]> {
+        let i = self.ids.binary_search(&id).ok()?;
+        Some(&self.values[i * self.columns..(i + 1) * self.columns])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(ids: &[u32]) -> Vec<AppId> {
+        ids.iter().copied().map(AppId).collect()
+    }
+
+    #[test]
+    fn a_game_is_found_by_its_id() {
+        let audience =
+            Audience::new(20261212, 2, ids(&[10, 30]), vec![1.0, 2.0, -3.0, 4.5]).unwrap();
+
+        assert_eq!(audience.len(), 2);
+        assert_eq!(audience.columns(), 2);
+        assert_eq!(audience.date(), 20261212);
+        assert_eq!(audience.get(AppId(30)), Some(&[-3.0, 4.5][..]));
+        assert_eq!(audience.get(AppId(10)), Some(&[1.0, 2.0][..]));
+        assert_eq!(audience.get(AppId(20)), None);
+    }
+
+    #[test]
+    fn the_default_is_empty() {
+        let audience = Audience::default();
+
+        assert!(audience.is_empty());
+        assert_eq!(audience.get(AppId(10)), None);
+    }
+
+    #[test]
+    fn ids_out_of_order_or_numbers_that_do_not_fit_are_refused() {
+        assert!(Audience::new(0, 1, ids(&[2, 1]), vec![0.0, 0.0]).is_none());
+        assert!(Audience::new(0, 1, ids(&[1, 1]), vec![0.0, 0.0]).is_none());
+        assert!(Audience::new(0, 2, ids(&[1]), vec![0.0]).is_none());
+        assert!(Audience::new(0, 0, ids(&[1]), Vec::new()).is_none());
+    }
+}

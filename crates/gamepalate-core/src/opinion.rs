@@ -1,8 +1,12 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use rayon::prelude::*;
 
 use crate::{
+    audience::Audience,
     catalog::Catalog,
     creators::LikedCreators,
     game::Game,
@@ -29,10 +33,19 @@ pub struct Standardization {
     pub deviations: Vec<f64>,
 }
 
+// The audience numbers as extra columns after the tags. A game that is not in the table gets
+// `fill`, the mean of the voted games that are, so its standardized terms are 0.
+#[derive(Debug, Clone)]
+struct AudienceColumns {
+    audience: Arc<Audience>,
+    fill: Vec<f64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct OpinionModel {
     pub tags: Vec<TagId>,
     pub liked: LikedCreators,
+    audience: Option<AudienceColumns>,
     pub standardization: Standardization,
     pub weights: Vec<f64>,
 }
@@ -47,12 +60,24 @@ impl OpinionModel {
     fn opinion_with(&self, game: &Game, features: &mut Vec<(usize, f64)>) -> f64 {
         features_into(game, &self.tags, &self.liked, features);
         let Standardization { means, deviations } = &self.standardization;
+        let split = columns(&self.tags);
         let mut present = features.iter().peekable();
 
-        means
+        let numbers = self
+            .audience
+            .as_ref()
+            .map(|columns| (columns.audience.get(game.id), &columns.fill));
+        let audience = (split..means.len()).map(|j| {
+            let x = numbers.map_or(0.0, |(numbers, fill)| {
+                numbers.map_or(fill[j - split], |numbers| f64::from(numbers[j - split]))
+            });
+            (x - means[j]) / deviations[j] * self.weights[j]
+        });
+
+        means[..split]
             .iter()
-            .zip(deviations)
-            .zip(&self.weights)
+            .zip(&deviations[..split])
+            .zip(&self.weights[..split])
             .enumerate()
             .map(|(j, ((mean, deviation), w))| {
                 let x = present
@@ -60,6 +85,7 @@ impl OpinionModel {
                     .map_or(0.0, |&(_, x)| x);
                 (x - mean) / deviation * w
             })
+            .chain(audience)
             .sum()
     }
 }
@@ -92,6 +118,40 @@ fn used_tags(training_rows: &[TrainingRow]) -> Vec<TagId> {
 
 fn columns(tag_ids: &[TagId]) -> usize {
     5 + tag_ids.len()
+}
+
+fn audience_columns(
+    training_rows: &[TrainingRow],
+    audience: &Arc<Audience>,
+) -> Option<AudienceColumns> {
+    let present: Vec<&[f32]> = training_rows
+        .iter()
+        .filter_map(|row| audience.get(row.game.id))
+        .collect();
+    if present.is_empty() {
+        return None;
+    }
+    let fill = (0..audience.columns())
+        .map(|c| present.iter().map(|row| f64::from(row[c])).sum::<f64>() / present.len() as f64)
+        .collect();
+
+    Some(AudienceColumns {
+        audience: Arc::clone(audience),
+        fill,
+    })
+}
+
+// The audience columns of the training rows, written out one row after the other: they are
+// all there, so they stay out of the pairs.
+fn audience_matrix(training_rows: &[TrainingRow], columns: &AudienceColumns) -> Vec<f64> {
+    let mut matrix = Vec::with_capacity(training_rows.len() * columns.fill.len());
+    for row in training_rows {
+        match columns.audience.get(row.game.id) {
+            Some(numbers) => matrix.extend(numbers.iter().map(|&x| f64::from(x))),
+            None => matrix.extend(&columns.fill),
+        }
+    }
+    matrix
 }
 
 // The features of a game without its zeros, as (place, value) in the order of the places:
@@ -176,6 +236,35 @@ fn standardization(rows: &[Vec<(usize, f64)>], columns: usize) -> Standardizatio
     Standardization { means, deviations }
 }
 
+// The same sums for the audience columns, a row after the other. A deviation within the rounding
+// of the f32 of the table counts as none: dividing by it would blow up the games out of the votes.
+fn audience_standardization(matrix: &[f64], width: usize, standardization: &mut Standardization) {
+    let n = (matrix.len() / width) as f64;
+    let mut sums = vec![0.0; width];
+    for row in matrix.chunks_exact(width) {
+        for (sum, x) in sums.iter_mut().zip(row) {
+            *sum += x;
+        }
+    }
+    let means: Vec<f64> = sums.iter().map(|sum| sum / n).collect();
+    let mut squares = vec![0.0; width];
+    for row in matrix.chunks_exact(width) {
+        for ((square, mean), x) in squares.iter_mut().zip(&means).zip(row) {
+            *square += (x - mean).powi(2);
+        }
+    }
+    let deviations = squares.iter().zip(&means).map(|(square, mean)| {
+        let deviation = (square / n).sqrt();
+        if deviation <= mean.abs() * f64::from(f32::EPSILON) {
+            1.0
+        } else {
+            deviation
+        }
+    });
+    standardization.deviations.extend(deviations);
+    standardization.means.extend(means);
+}
+
 fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -188,6 +277,8 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 // writing them: on sparse rows each step only touches the features a game has.
 fn train(
     rows: &[Vec<(usize, f64)>],
+    matrix: &[f64],
+    width: usize,
     standardization: &Standardization,
     labels: &[f64],
 ) -> Vec<f64> {
@@ -201,13 +292,25 @@ fn train(
         let offset = b - dot(means, &scaled);
         let mut sums = vec![0.0; w.len()];
         let mut grad_b = 0.0;
+        let split = w.len() - width;
+        let (scaled_pairs, scaled_audience) = scaled.split_at(split);
+        let (sums_pairs, sums_audience) = sums.split_at_mut(split);
 
-        for (row, label) in rows.iter().zip(labels) {
-            let score = offset + row.iter().map(|&(j, x)| x * scaled[j]).sum::<f64>();
+        for (i, (row, label)) in rows.iter().zip(labels).enumerate() {
+            let audience = &matrix[i * width..(i + 1) * width];
+            let score = offset
+                + row
+                    .iter()
+                    .map(|&(j, x)| x * scaled_pairs[j])
+                    .chain(audience.iter().zip(scaled_audience).map(|(x, s)| x * s))
+                    .sum::<f64>();
             let error = sigmoid(score) - label;
 
             for &(j, x) in row {
-                sums[j] += error * x;
+                sums_pairs[j] += error * x;
+            }
+            for (sum, x) in sums_audience.iter_mut().zip(audience) {
+                *sum += error * x;
             }
             grad_b += error;
         }
@@ -249,7 +352,11 @@ pub fn opinion_model(
     catalog: &Catalog,
     liked: &LikedCreators,
 ) -> Option<OpinionModel> {
-    model(&training_rows(votes, catalog), liked)
+    model(
+        &training_rows(votes, catalog),
+        liked,
+        &catalog.shared_audience(),
+    )
 }
 
 pub fn held_out_opinions(
@@ -258,7 +365,8 @@ pub fn held_out_opinions(
     liked: &LikedCreators,
 ) -> HashMap<AppId, f64> {
     let training_rows = training_rows(votes, catalog);
-    let Some(full_model) = model(&training_rows, liked) else {
+    let audience = catalog.shared_audience();
+    let Some(full_model) = model(&training_rows, liked, &audience) else {
         return HashMap::new();
     };
 
@@ -277,7 +385,7 @@ pub fn held_out_opinions(
                 .filter(|(i, _)| i % FOLDS != fold)
                 .map(|(_, row)| row.clone())
                 .collect();
-            let fold_model = model(&kept, liked);
+            let fold_model = model(&kept, liked, &audience);
 
             training_rows
                 .iter()
@@ -303,7 +411,11 @@ pub fn held_out_opinions(
     opinions
 }
 
-fn model(training_rows: &[TrainingRow], liked: &LikedCreators) -> Option<OpinionModel> {
+fn model(
+    training_rows: &[TrainingRow],
+    liked: &LikedCreators,
+    audience: &Arc<Audience>,
+) -> Option<OpinionModel> {
     let positive_labels = training_rows.iter().filter(|row| row.label == 1.0).count();
     let negative_labels = training_rows.len() - positive_labels;
     if positive_labels < MIN_LABELS || negative_labels < MIN_LABELS {
@@ -311,21 +423,30 @@ fn model(training_rows: &[TrainingRow], liked: &LikedCreators) -> Option<Opinion
     }
 
     let tags = used_tags(training_rows);
+    let audience = audience_columns(training_rows, audience);
     let rows = training_rows
         .iter()
         .map(|row| features(row.game, &tags, liked))
         .collect::<Vec<_>>();
-    let standardization = standardization(&rows, columns(&tags));
+    let mut standardization = standardization(&rows, columns(&tags));
+    let matrix = audience
+        .as_ref()
+        .map_or_else(Vec::new, |columns| audience_matrix(training_rows, columns));
+    let width = audience.as_ref().map_or(0, |columns| columns.fill.len());
+    if width > 0 {
+        audience_standardization(&matrix, width, &mut standardization);
+    }
     let labels = training_rows
         .iter()
         .map(|row| row.label)
         .collect::<Vec<_>>();
 
-    let weights = train(&rows, &standardization, &labels);
+    let weights = train(&rows, &matrix, width, &standardization, &labels);
 
     Some(OpinionModel {
         tags,
         liked: liked.clone(),
+        audience,
         standardization,
         weights,
     })
@@ -640,7 +761,7 @@ mod tests {
 
         let rows = training_rows(&votes, &catalog);
         let without_creators = |game: &Game| {
-            let mut features = features(game, &model.tags, &liked);
+            let mut features = features(game, &model.tags, &liked, None);
             features.drain(3..5);
             features
         };
@@ -652,6 +773,8 @@ mod tests {
                 .iter()
                 .map(|features| sparse(features))
                 .collect::<Vec<_>>(),
+            &[],
+            0,
             &old_standardization,
             &rows.iter().map(|row| row.label).collect::<Vec<_>>(),
         );
@@ -668,7 +791,12 @@ mod tests {
 
     // The features as they were, every place written out, and what read them: the reference
     // for the opinion on pairs
-    fn features(game: &Game, tag_ids: &[TagId], liked: &LikedCreators) -> Vec<f64> {
+    fn features(
+        game: &Game,
+        tag_ids: &[TagId],
+        liked: &LikedCreators,
+        audience: Option<&AudienceColumns>,
+    ) -> Vec<f64> {
         let positive_share = game.reviews.positive_share().unwrap_or(0.0);
 
         let mut features = vec![0.0; 5 + tag_ids.len()];
@@ -685,6 +813,13 @@ mod tests {
         for tag in &game.tags {
             if let Ok(i) = tag_ids.binary_search(&tag.id) {
                 features[5 + i] = tag.weight;
+            }
+        }
+
+        if let Some(AudienceColumns { audience, fill }) = audience {
+            match audience.get(game.id) {
+                Some(numbers) => features.extend(numbers.iter().map(|&x| f64::from(x))),
+                None => features.extend(fill),
             }
         }
 
@@ -733,31 +868,46 @@ mod tests {
         }
     }
 
-    fn dense_model(training_rows: &[TrainingRow], liked: &LikedCreators) -> Option<OpinionModel> {
+    fn dense_model(
+        training_rows: &[TrainingRow],
+        liked: &LikedCreators,
+        audience: &Arc<Audience>,
+    ) -> Option<OpinionModel> {
         let positive_labels = training_rows.iter().filter(|row| row.label == 1.0).count();
         if positive_labels < MIN_LABELS || training_rows.len() - positive_labels < MIN_LABELS {
             return None;
         }
         let tags = used_tags(training_rows);
+        let audience = audience_columns(training_rows, audience);
         let features: Vec<Vec<f64>> = training_rows
             .iter()
-            .map(|row| features(row.game, &tags, liked))
+            .map(|row| features(row.game, &tags, liked, audience.as_ref()))
             .collect();
         let standardization = standardization(&features);
-        let rows: Vec<_> = features.iter().map(|row| sparse(row)).collect();
         let labels: Vec<f64> = training_rows.iter().map(|row| row.label).collect();
-        let weights = train(&rows, &standardization, &labels);
+        let width = audience.as_ref().map_or(0, |columns| columns.fill.len());
+        let matrix = features
+            .iter()
+            .flat_map(|row| &row[5 + tags.len()..])
+            .copied()
+            .collect::<Vec<_>>();
+        let rows: Vec<_> = features
+            .iter()
+            .map(|row| sparse(&row[..5 + tags.len()]))
+            .collect();
+        let weights = train(&rows, &matrix, width, &standardization, &labels);
 
         Some(OpinionModel {
             tags,
             liked: liked.clone(),
+            audience,
             standardization,
             weights,
         })
     }
 
     fn dense_opinion(model: &OpinionModel, game: &Game) -> f64 {
-        let features = features(game, &model.tags, &model.liked);
+        let features = features(game, &model.tags, &model.liked, model.audience.as_ref());
         dot(&model.standardization.apply(&features), &model.weights)
     }
 
@@ -767,7 +917,8 @@ mod tests {
         liked: &LikedCreators,
     ) -> HashMap<AppId, f64> {
         let training_rows = training_rows(votes, catalog);
-        let Some(full_model) = dense_model(&training_rows, liked) else {
+        let audience = catalog.shared_audience();
+        let Some(full_model) = dense_model(&training_rows, liked, &audience) else {
             return HashMap::new();
         };
         let mut opinions: HashMap<AppId, f64> = votes
@@ -782,7 +933,7 @@ mod tests {
                 .filter(|(i, _)| i % FOLDS != fold)
                 .map(|(_, row)| row.clone())
                 .collect();
-            let fold_model = dense_model(&kept, liked);
+            let fold_model = dense_model(&kept, liked, &audience);
             for (_, row) in training_rows
                 .iter()
                 .enumerate()
@@ -902,7 +1053,7 @@ mod tests {
         for game in catalog.games() {
             assert_eq!(
                 super::features(game, &tags, &liked),
-                sparse(&features(game, &tags, &liked)),
+                sparse(&features(game, &tags, &liked, None)),
                 "{:?}",
                 game.id
             );
@@ -918,7 +1069,12 @@ mod tests {
 
         for liked in [liked_creators(), LikedCreators::default()] {
             let model = opinion_model(&votes, &catalog, &liked).unwrap();
-            let dense = dense_model(&training_rows(&votes, &catalog), &liked).unwrap();
+            let dense = dense_model(
+                &training_rows(&votes, &catalog),
+                &liked,
+                &catalog.shared_audience(),
+            )
+            .unwrap();
 
             assert_eq!(
                 bits(&model.standardization.means),
@@ -1017,13 +1173,15 @@ mod tests {
         let tags = used_tags(&rows);
         let features: Vec<Vec<f64>> = rows
             .iter()
-            .map(|row| features(row.game, &tags, &liked))
+            .map(|row| features(row.game, &tags, &liked, None))
             .collect();
         let standardization = standardization(&features);
         let labels: Vec<f64> = rows.iter().map(|row| row.label).collect();
 
         let sparse_weights = train(
             &features.iter().map(|row| sparse(row)).collect::<Vec<_>>(),
+            &[],
+            0,
             &standardization,
             &labels,
         );
@@ -1039,6 +1197,165 @@ mod tests {
         for (sparse, dense) in sparse_weights.iter().zip(&dense_weights) {
             assert!((sparse - dense).abs() < 1e-12);
         }
+    }
+
+    // Three numbers per game, with zeros, for the games of uneven_catalog but every fifth one
+    fn with_audience(catalog: Catalog) -> Catalog {
+        let ids: Vec<AppId> = (1..=50).filter(|id| id % 5 != 0).map(AppId).collect();
+        let values = ids
+            .iter()
+            .flat_map(|id| {
+                let n = id.0 as f32;
+                [
+                    (n * 0.37).sin(),
+                    if id.0 % 3 == 0 { 0.0 } else { n / 50.0 },
+                    (n * 1.3).cos() * 0.5,
+                ]
+            })
+            .collect();
+        let audience = Audience::new(20261212, 3, ids, values).unwrap();
+
+        catalog.with_audience(Arc::new(audience))
+    }
+
+    #[test]
+    fn the_opinion_with_the_audience_is_the_dense_one_to_the_bit() {
+        let catalog = with_audience(uneven_catalog());
+        let mut votes = alternate_votes(40);
+        votes.insert(AppId(45), vote(VoteKind::Later));
+        let liked = liked_creators();
+
+        let model = opinion_model(&votes, &catalog, &liked).unwrap();
+        let dense = dense_model(
+            &training_rows(&votes, &catalog),
+            &liked,
+            &catalog.shared_audience(),
+        )
+        .unwrap();
+
+        assert_eq!(model.weights.len(), 5 + model.tags.len() + 3);
+        assert_eq!(bits(&model.weights), bits(&dense.weights));
+        let dense_opinions: Vec<f64> = catalog
+            .games()
+            .iter()
+            .map(|game| dense_opinion(&dense, game))
+            .collect();
+        assert_eq!(bits(&opinions(&model, &catalog)), bits(&dense_opinions));
+        assert_eq!(
+            bits_by_id(&held_out_opinions(&votes, &catalog, &liked)),
+            bits_by_id(&dense_held_out_opinions(&votes, &catalog, &liked))
+        );
+    }
+
+    #[test]
+    fn a_game_out_of_the_table_is_not_moved_by_the_audience_columns() {
+        let catalog = with_audience(uneven_catalog());
+        let model = opinion_model(&alternate_votes(40), &catalog, &liked_creators()).unwrap();
+        let columns = model.audience.as_ref().unwrap();
+        let first = 5 + model.tags.len();
+
+        assert!(catalog.audience().get(AppId(5)).is_none());
+        for (i, fill) in columns.fill.iter().enumerate() {
+            let standardization = &model.standardization;
+            let term =
+                (fill - standardization.means[first + i]) / standardization.deviations[first + i];
+            assert!(term.abs() < 1e-12, "{term}");
+        }
+    }
+
+    #[test]
+    fn with_no_voted_game_in_the_table_the_opinion_has_no_audience_columns() {
+        let bare = uneven_catalog();
+        let votes: Votes = (1..=40)
+            .map(|id| {
+                let kind = if id % 2 == 0 || id % 3 == 0 {
+                    VoteKind::WouldTry
+                } else {
+                    VoteKind::NotForMe
+                };
+                (AppId(id), vote(kind))
+            })
+            .collect();
+        let far = Audience::new(1, 2, vec![AppId(900), AppId(901)], vec![1.0; 4]).unwrap();
+        let other = uneven_catalog().with_audience(Arc::new(far));
+        let liked = liked_creators();
+
+        let plain = opinion_model(&votes, &bare, &liked).unwrap();
+        let with_table = opinion_model(&votes, &other, &liked).unwrap();
+
+        assert!(with_table.audience.is_none());
+        assert_eq!(bits(&plain.weights), bits(&with_table.weights));
+        assert_eq!(
+            bits(&opinions(&plain, &bare)),
+            bits(&opinions(&with_table, &other))
+        );
+        assert_eq!(
+            bits_by_id(&held_out_opinions(&votes, &bare, &liked)),
+            bits_by_id(&held_out_opinions(&votes, &other, &liked))
+        );
+    }
+
+    #[test]
+    fn the_audience_changes_the_opinion_when_it_is_there() {
+        let bare = uneven_catalog();
+        let with = with_audience(uneven_catalog());
+        let votes = alternate_votes(40);
+        let liked = liked_creators();
+
+        let plain = opinions(&opinion_model(&votes, &bare, &liked).unwrap(), &bare);
+        let audible = opinions(&opinion_model(&votes, &with, &liked).unwrap(), &with);
+
+        assert_ne!(bits(&plain), bits(&audible));
+    }
+
+    #[test]
+    fn a_column_almost_the_same_for_every_voted_game_does_not_blow_up() {
+        let next = f32::from_bits(0.1f32.to_bits() + 1);
+        let ids: Vec<AppId> = (1..=50).map(AppId).collect();
+        let values = (1..=50)
+            .map(|id| match id {
+                41.. => 1.0,
+                7 | 20 => next,
+                _ => 0.1,
+            })
+            .collect();
+        let audience = Audience::new(20261212, 1, ids, values).unwrap();
+        let bare = uneven_catalog();
+        let with = uneven_catalog().with_audience(Arc::new(audience));
+        let votes = alternate_votes(40);
+        let liked = liked_creators();
+
+        let plain = opinions(&opinion_model(&votes, &bare, &liked).unwrap(), &bare);
+        let audible = opinions(&opinion_model(&votes, &with, &liked).unwrap(), &with);
+
+        for (plain, audible) in plain.iter().zip(&audible) {
+            assert!((plain - audible).abs() < 1e-3, "{plain} {audible}");
+        }
+    }
+
+    // Games 4 and 14 are in the same fold, and 4 takes the mean of the voted games
+    #[test]
+    fn a_held_out_opinion_does_not_see_the_audience_of_its_fold() {
+        let catalog = |changed: f32| {
+            let ids: Vec<AppId> = (1..=40).filter(|&id| id != 4).map(AppId).collect();
+            let values = ids
+                .iter()
+                .map(|id| match id.0 {
+                    14 => changed,
+                    id => (id as f32 * 0.37).sin(),
+                })
+                .collect();
+            uneven_catalog()
+                .with_audience(Arc::new(Audience::new(20261212, 1, ids, values).unwrap()))
+        };
+        let votes = alternate_votes(40);
+
+        let before = held_out_opinions(&votes, &catalog(0.5), &liked_creators());
+        let after = held_out_opinions(&votes, &catalog(-3.0), &liked_creators());
+
+        assert_eq!(before[&AppId(4)].to_bits(), after[&AppId(4)].to_bits());
+        assert_ne!(before[&AppId(14)].to_bits(), after[&AppId(14)].to_bits());
+        assert_ne!(before[&AppId(5)].to_bits(), after[&AppId(5)].to_bits());
     }
 
     #[test]

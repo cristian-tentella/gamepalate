@@ -1,4 +1,5 @@
 mod atomic;
+pub mod audience;
 pub mod catalog;
 pub mod config;
 pub mod corrections;

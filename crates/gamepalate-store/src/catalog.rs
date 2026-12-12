@@ -1099,6 +1099,24 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_is_the_same_with_or_without_an_audience() {
+        use gamepalate_core::audience::Audience;
+
+        let plain = test_catalog();
+        let audience = Audience::new(20261212, 1, vec![AppId(1)], vec![0.5]).unwrap();
+        let with = test_catalog().with_audience(std::sync::Arc::new(audience));
+
+        assert_eq!(CACHE_FORMAT, 4);
+        assert_eq!(
+            postcard::to_stdvec(&(CACHE_FORMAT, &plain)).unwrap(),
+            postcard::to_stdvec(&(CACHE_FORMAT, &with)).unwrap()
+        );
+        let bytes = postcard::to_stdvec(&with).unwrap();
+        let back: Catalog = postcard::from_bytes(&bytes).unwrap();
+        assert!(back.audience().is_empty());
+    }
+
+    #[test]
     fn read_catalog_file_leaves_no_cache_or_other_files() {
         let dir = tempfile::tempdir().unwrap();
         let sqlite = dir.path().join("import.sqlite");

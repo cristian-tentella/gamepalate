@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
+    audience::Audience,
     currency::Currency,
     game::{Game, UpcomingGame},
     ids::{AppId, TagId},
@@ -13,6 +14,8 @@ use crate::{
 pub struct Catalog {
     games: Vec<Game>,
     upcoming: Vec<UpcomingGame>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    audience: Arc<Audience>,
     pub tags: BTreeMap<TagId, TagName>,
     pub idf: BTreeMap<TagId, f64>,
     pub freshness: Freshness,
@@ -31,6 +34,7 @@ impl Catalog {
         Catalog {
             games,
             upcoming: Vec::new(),
+            audience: Arc::default(),
             tags,
             idf,
             freshness,
@@ -55,6 +59,21 @@ impl Catalog {
         upcoming.sort_unstable_by_key(|game| game.id);
         self.upcoming = upcoming;
         self
+    }
+
+    /// The same catalog with the audience of its games, which is never saved
+    /// with it.
+    pub fn with_audience(mut self, audience: Arc<Audience>) -> Catalog {
+        self.audience = audience;
+        self
+    }
+
+    pub fn audience(&self) -> &Audience {
+        &self.audience
+    }
+
+    pub fn shared_audience(&self) -> Arc<Audience> {
+        Arc::clone(&self.audience)
     }
 
     pub fn upcoming(&self) -> &[UpcomingGame] {
@@ -235,6 +254,22 @@ mod tests {
         assert!(catalog.upcoming_game(AppId(9)).is_some());
         assert_eq!(catalog.game(AppId(9)), None);
         assert_eq!(catalog.upcoming_game(AppId(1)), None);
+    }
+
+    #[test]
+    fn the_audience_comes_with_the_catalog_and_is_empty_without_it() {
+        let audience = Audience::new(20261212, 1, vec![AppId(1)], vec![0.5]).unwrap();
+        let bare = Catalog::new(
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            freshness(),
+            Currency::italian(),
+        );
+
+        assert!(bare.audience().is_empty());
+        let with = bare.with_audience(Arc::new(audience));
+        assert_eq!(with.audience().get(AppId(1)), Some(&[0.5][..]));
     }
 
     #[test]
