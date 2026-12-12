@@ -64,6 +64,12 @@ pub(crate) fn known_converted(converted: Option<KnownConverted>) {
     }
 }
 
+pub(crate) fn audience_problem(problem: Option<&str>) {
+    if let Some(problem) = problem {
+        tracing::warn!("audience.bin is not used: {problem}");
+    }
+}
+
 fn open_log(dir: &Path) -> io::Result<File> {
     fs::create_dir_all(dir)?;
     let path = dir.join(FILE);

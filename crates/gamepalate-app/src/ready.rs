@@ -183,6 +183,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_audience_survives_an_update_and_the_opening_after_it() {
+        use gamepalate_core::ids::AppId;
+        use gamepalate_store::audience::AUDIENCE_FILE;
+
+        let (dir, steam) = ready_folder(&[(10, 180)]).await;
+        let mut file = b"GPAUDIEN".to_vec();
+        for word in [1u32, 20261212, 2, 1] {
+            file.extend(word.to_le_bytes());
+        }
+        for id in [10u32, 12] {
+            file.extend(id.to_le_bytes());
+        }
+        for value in [0.5f32, -1.5] {
+            file.extend(value.to_le_bytes());
+        }
+        fs::write(dir.path().join(AUDIENCE_FILE), file).unwrap();
+
+        update_catalog(dir.path(), &steam, &Config::default(), |_| {})
+            .await
+            .unwrap();
+        check_ready_with(dir.path(), &steam, true, NOW)
+            .await
+            .unwrap();
+        let files = load_data_files(dir.path()).unwrap();
+
+        assert_eq!(files.audience_problem, None);
+        assert_eq!(files.catalog.audience().get(AppId(12)), Some(&[-1.5][..]));
+        assert!(crate::Gamepalate::open(Some(dir.path().to_path_buf())).is_ok());
+        let bin = fs::read(dir.path().join("catalog.bin")).unwrap_or_default();
+        assert!(bin.is_empty() || !bin.windows(8).any(|w| w == b"GPAUDIEN"));
+    }
+
+    #[tokio::test]
     async fn a_game_above_the_threshold_makes_a_profile() {
         let (dir, steam) = ready_folder(&[(10, 180)]).await;
 

@@ -876,6 +876,7 @@ games = [
                 lists: Default::default(),
                 off_catalog: BTreeMap::new(),
                 known_converted: None,
+                audience_problem: None,
             }
         }
 

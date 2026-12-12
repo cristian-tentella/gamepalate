@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use gamepalate_core::{
     catalog::Catalog, config::Config, corrections::Corrections, families::Families,
@@ -7,6 +7,7 @@ use gamepalate_core::{
 };
 
 use crate::{
+    audience::{AUDIENCE_FILE, load_audience},
     catalog::{CatalogError, load_catalog},
     config::{ConfigError, load_config},
     corrections::{CorrectionsError, load_corrections},
@@ -56,6 +57,7 @@ pub struct DataFiles {
     pub lists: Lists,
     pub off_catalog: OffCatalogGames,
     pub known_converted: Option<KnownConverted>,
+    pub audience_problem: Option<String>,
 }
 
 pub fn load_data_files(dir: &Path) -> Result<DataFiles, DataFilesError> {
@@ -70,7 +72,15 @@ pub fn load_data_files_with(
     config: Config,
     signals: Signals,
 ) -> Result<DataFiles, DataFilesError> {
-    let catalog = load_catalog(&dir.join("catalog.sqlite"))?;
+    let mut catalog = load_catalog(&dir.join("catalog.sqlite"))?;
+    let audience_problem = match load_audience(&dir.join(AUDIENCE_FILE)) {
+        Ok(Some(audience)) => {
+            catalog = catalog.with_audience(Arc::new(audience));
+            None
+        }
+        Ok(None) => None,
+        Err(error) => Some(error.to_string()),
+    };
     let corrections = load_corrections(&dir.join("corrections.toml"))?;
     let families = load_families(&dir.join("families.toml"))?;
     let ReadVotes { votes, known } = load_votes(&dir.join("votes.toml"))?;
@@ -88,6 +98,7 @@ pub fn load_data_files_with(
         lists,
         off_catalog,
         known_converted: None,
+        audience_problem,
     };
     files.known_converted = convert_known(dir, &known, &mut files)?;
     Ok(files)
@@ -159,5 +170,95 @@ mod tests {
             error.to_string(),
             "the vote for 620 has list 9, which is not in lists.toml"
         );
+    }
+
+    fn folder_with_catalog() -> tempfile::TempDir {
+        use gamepalate_core::{
+            catalog::{Catalog, Freshness},
+            currency::Currency,
+            region::Region,
+            timestamp::Timestamp,
+        };
+        use std::collections::{BTreeMap, HashMap};
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        );
+        crate::catalog::write_catalog(
+            &dir.path().join("catalog.sqlite"),
+            &catalog,
+            &HashMap::new(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn load_with_signals(dir: &Path) -> DataFiles {
+        let signals = Signals {
+            read_at: gamepalate_core::timestamp::Timestamp(0),
+            library: Vec::new(),
+            borrowed: Vec::new(),
+            recent: Vec::new(),
+            wishlist: Vec::new(),
+            followed: Vec::new(),
+        };
+        load_data_files_with(dir, Config::default(), signals).unwrap()
+    }
+
+    fn audience_file() -> Vec<u8> {
+        let mut bytes = b"GPAUDIEN".to_vec();
+        for word in [1u32, 20261212, 1, 1, 620] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(0.25f32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn without_the_audience_file_the_table_is_empty_and_nothing_is_said() {
+        let dir = folder_with_catalog();
+
+        let files = load_with_signals(dir.path());
+
+        assert!(files.catalog.audience().is_empty());
+        assert_eq!(files.audience_problem, None);
+    }
+
+    #[test]
+    fn the_audience_file_is_attached_to_the_catalog() {
+        let dir = folder_with_catalog();
+        std::fs::write(dir.path().join(AUDIENCE_FILE), audience_file()).unwrap();
+
+        let files = load_with_signals(dir.path());
+
+        assert_eq!(
+            files
+                .catalog
+                .audience()
+                .get(gamepalate_core::ids::AppId(620)),
+            Some(&[0.25][..])
+        );
+        assert_eq!(files.audience_problem, None);
+    }
+
+    #[test]
+    fn a_broken_audience_file_leaves_the_table_empty_and_says_why() {
+        let dir = folder_with_catalog();
+        let bytes = audience_file();
+        std::fs::write(dir.path().join(AUDIENCE_FILE), &bytes[..bytes.len() - 2]).unwrap();
+
+        let files = load_with_signals(dir.path());
+
+        assert!(files.catalog.audience().is_empty());
+        assert!(files.audience_problem.is_some());
     }
 }
