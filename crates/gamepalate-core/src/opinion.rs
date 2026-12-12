@@ -120,7 +120,6 @@ fn columns(tag_ids: &[TagId]) -> usize {
     5 + tag_ids.len()
 }
 
-// The columns exist only if a voted game is in the table.
 fn audience_columns(
     training_rows: &[TrainingRow],
     audience: &Arc<Audience>,
@@ -237,7 +236,8 @@ fn standardization(rows: &[Vec<(usize, f64)>], columns: usize) -> Standardizatio
     Standardization { means, deviations }
 }
 
-// The same sums for the audience columns, a row after the other.
+// The same sums for the audience columns, a row after the other. A deviation within the rounding
+// of the f32 of the table counts as none: dividing by it would blow up the games out of the votes.
 fn audience_standardization(matrix: &[f64], width: usize, standardization: &mut Standardization) {
     let n = (matrix.len() / width) as f64;
     let mut sums = vec![0.0; width];
@@ -253,13 +253,16 @@ fn audience_standardization(matrix: &[f64], width: usize, standardization: &mut 
             *square += (x - mean).powi(2);
         }
     }
+    let deviations = squares.iter().zip(&means).map(|(square, mean)| {
+        let deviation = (square / n).sqrt();
+        if deviation <= mean.abs() * f64::from(f32::EPSILON) {
+            1.0
+        } else {
+            deviation
+        }
+    });
+    standardization.deviations.extend(deviations);
     standardization.means.extend(means);
-    standardization
-        .deviations
-        .extend(squares.iter().map(|square| {
-            let deviation = (square / n).sqrt();
-            if deviation == 0.0 { 1.0 } else { deviation }
-        }));
 }
 
 fn sigmoid(x: f64) -> f64 {
@@ -1303,6 +1306,56 @@ mod tests {
         let audible = opinions(&opinion_model(&votes, &with, &liked).unwrap(), &with);
 
         assert_ne!(bits(&plain), bits(&audible));
+    }
+
+    #[test]
+    fn a_column_almost_the_same_for_every_voted_game_does_not_blow_up() {
+        let next = f32::from_bits(0.1f32.to_bits() + 1);
+        let ids: Vec<AppId> = (1..=50).map(AppId).collect();
+        let values = (1..=50)
+            .map(|id| match id {
+                41.. => 1.0,
+                7 | 20 => next,
+                _ => 0.1,
+            })
+            .collect();
+        let audience = Audience::new(20261212, 1, ids, values).unwrap();
+        let bare = uneven_catalog();
+        let with = uneven_catalog().with_audience(Arc::new(audience));
+        let votes = alternate_votes(40);
+        let liked = liked_creators();
+
+        let plain = opinions(&opinion_model(&votes, &bare, &liked).unwrap(), &bare);
+        let audible = opinions(&opinion_model(&votes, &with, &liked).unwrap(), &with);
+
+        for (plain, audible) in plain.iter().zip(&audible) {
+            assert!((plain - audible).abs() < 1e-3, "{plain} {audible}");
+        }
+    }
+
+    // Games 4 and 14 are in the same fold, and 4 takes the mean of the voted games
+    #[test]
+    fn a_held_out_opinion_does_not_see_the_audience_of_its_fold() {
+        let catalog = |changed: f32| {
+            let ids: Vec<AppId> = (1..=40).filter(|&id| id != 4).map(AppId).collect();
+            let values = ids
+                .iter()
+                .map(|id| match id.0 {
+                    14 => changed,
+                    id => (id as f32 * 0.37).sin(),
+                })
+                .collect();
+            uneven_catalog()
+                .with_audience(Arc::new(Audience::new(20261212, 1, ids, values).unwrap()))
+        };
+        let votes = alternate_votes(40);
+
+        let before = held_out_opinions(&votes, &catalog(0.5), &liked_creators());
+        let after = held_out_opinions(&votes, &catalog(-3.0), &liked_creators());
+
+        assert_eq!(before[&AppId(4)].to_bits(), after[&AppId(4)].to_bits());
+        assert_ne!(before[&AppId(14)].to_bits(), after[&AppId(14)].to_bits());
+        assert_ne!(before[&AppId(5)].to_bits(), after[&AppId(5)].to_bits());
     }
 
     #[test]
