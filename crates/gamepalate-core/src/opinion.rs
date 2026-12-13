@@ -20,6 +20,9 @@ const STEPS: usize = 400;
 const LEARNING_RATE: f64 = 0.5;
 const L2: f64 = 0.1;
 const FOLDS: usize = 10;
+// The made-up games, as the whole audience table is on average, added to the voted ones when the
+// audience columns are put on one scale: with few voted games in the table, theirs is too narrow.
+const PRIOR_GAMES: f64 = 30.0;
 
 #[derive(Debug, Clone)]
 struct TrainingRow<'a> {
@@ -34,7 +37,8 @@ pub struct Standardization {
 }
 
 // The audience numbers as extra columns after the tags. A game that is not in the table gets
-// `fill`, the mean of the voted games that are, so its standardized terms are 0.
+// `fill`, the mean of the voted games that are and of the made-up ones: it is also the center
+// of the column, so its standardized terms are 0.
 #[derive(Debug, Clone)]
 struct AudienceColumns {
     audience: Arc<Audience>,
@@ -132,7 +136,10 @@ fn audience_columns(
         return None;
     }
     let fill = (0..audience.columns())
-        .map(|c| present.iter().map(|row| f64::from(row[c])).sum::<f64>() / present.len() as f64)
+        .map(|c| {
+            let sum = present.iter().map(|row| f64::from(row[c])).sum::<f64>();
+            (sum + PRIOR_GAMES * audience.means()[c]) / (present.len() as f64 + PRIOR_GAMES)
+        })
         .collect();
 
     Some(AudienceColumns {
@@ -236,31 +243,35 @@ fn standardization(rows: &[Vec<(usize, f64)>], columns: usize) -> Standardizatio
     Standardization { means, deviations }
 }
 
-// The same sums for the audience columns, a row after the other. A deviation within the rounding
-// of the f32 of the table counts as none: dividing by it would blow up the games out of the votes.
-fn audience_standardization(matrix: &[f64], width: usize, standardization: &mut Standardization) {
-    let n = (matrix.len() / width) as f64;
-    let mut sums = vec![0.0; width];
-    for row in matrix.chunks_exact(width) {
-        for (sum, x) in sums.iter_mut().zip(row) {
-            *sum += x;
-        }
-    }
-    let means: Vec<f64> = sums.iter().map(|sum| sum / n).collect();
-    let mut squares = vec![0.0; width];
-    for row in matrix.chunks_exact(width) {
-        for ((square, mean), x) in squares.iter_mut().zip(&means).zip(row) {
+// The same for the audience columns, around `fill` and with the made-up games. A deviation within
+// the rounding of the f32 of the table counts as none: dividing by it would blow up the games out
+// of the votes.
+fn audience_standardization(
+    matrix: &[f64],
+    columns: &AudienceColumns,
+    standardization: &mut Standardization,
+) {
+    let means = &columns.fill;
+    let n = (matrix.len() / means.len()) as f64;
+    let mut squares: Vec<f64> = vec![0.0; means.len()];
+    for row in matrix.chunks_exact(means.len()) {
+        for ((square, mean), x) in squares.iter_mut().zip(means).zip(row) {
             *square += (x - mean).powi(2);
         }
     }
-    let deviations = squares.iter().zip(&means).map(|(square, mean)| {
-        let deviation = (square / n).sqrt();
-        if deviation <= mean.abs() * f64::from(f32::EPSILON) {
-            1.0
-        } else {
-            deviation
-        }
-    });
+    let variances = columns.audience.variances();
+    let deviations = squares
+        .iter()
+        .zip(means)
+        .zip(variances)
+        .map(|((square, mean), variance)| {
+            let deviation = ((square + PRIOR_GAMES * variance) / (n + PRIOR_GAMES)).sqrt();
+            if deviation <= mean.abs() * f64::from(f32::EPSILON) {
+                1.0
+            } else {
+                deviation
+            }
+        });
     standardization.deviations.extend(deviations);
     standardization.means.extend(means);
 }
@@ -433,8 +444,8 @@ fn model(
         .as_ref()
         .map_or_else(Vec::new, |columns| audience_matrix(training_rows, columns));
     let width = audience.as_ref().map_or(0, |columns| columns.fill.len());
-    if width > 0 {
-        audience_standardization(&matrix, width, &mut standardization);
+    if let Some(columns) = &audience {
+        audience_standardization(&matrix, columns, &mut standardization);
     }
     let labels = training_rows
         .iter()
@@ -848,6 +859,37 @@ mod tests {
         Standardization { means, deviations }
     }
 
+    // The scale of the audience columns, a column at a time from the table: what the voted games
+    // in it give, and PRIOR_GAMES games with the mean and the variance of the whole table
+    fn audience_scale(training_rows: &[TrainingRow], audience: &Audience) -> Standardization {
+        let (mut means, mut deviations) = (Vec::new(), Vec::new());
+        for c in 0..audience.columns() {
+            let voted: Vec<f64> = training_rows
+                .iter()
+                .filter_map(|row| audience.get(row.game.id))
+                .map(|row| f64::from(row[c]))
+                .collect();
+            let all: Vec<f64> = audience
+                .ids()
+                .iter()
+                .map(|&id| f64::from(audience.get(id).unwrap()[c]))
+                .collect();
+            let table_mean = all.iter().sum::<f64>() / all.len() as f64;
+            let table_variance =
+                all.iter().map(|x| (x - table_mean).powi(2)).sum::<f64>() / all.len() as f64;
+
+            let center = (voted.iter().sum::<f64>() + PRIOR_GAMES * table_mean)
+                / (voted.len() as f64 + PRIOR_GAMES);
+            let squares = voted.iter().map(|x| (x - center).powi(2)).sum::<f64>();
+            let variance = (squares + PRIOR_GAMES * table_variance)
+                / (training_rows.len() as f64 + PRIOR_GAMES);
+            means.push(center);
+            deviations.push(variance.sqrt());
+        }
+
+        Standardization { means, deviations }
+    }
+
     fn sparse(features: &[f64]) -> Vec<(usize, f64)> {
         features
             .iter()
@@ -883,7 +925,13 @@ mod tests {
             .iter()
             .map(|row| features(row.game, &tags, liked, audience.as_ref()))
             .collect();
-        let standardization = standardization(&features);
+        let mut standardization = standardization(&features);
+        if let Some(AudienceColumns { audience, .. }) = &audience {
+            let scale = audience_scale(training_rows, audience);
+            let first = 5 + tags.len();
+            standardization.means.splice(first.., scale.means);
+            standardization.deviations.splice(first.., scale.deviations);
+        }
         let labels: Vec<f64> = training_rows.iter().map(|row| row.label).collect();
         let width = audience.as_ref().map_or(0, |columns| columns.fill.len());
         let matrix = features
@@ -1259,7 +1307,7 @@ mod tests {
             let standardization = &model.standardization;
             let term =
                 (fill - standardization.means[first + i]) / standardization.deviations[first + i];
-            assert!(term.abs() < 1e-12, "{term}");
+            assert_eq!(term, 0.0);
         }
     }
 
@@ -1333,15 +1381,68 @@ mod tests {
         }
     }
 
-    // Games 4 and 14 are in the same fold, and 4 takes the mean of the voted games
+    // The voted games 7 and 20 are the only ones in the table, and almost the same: alone, they
+    // would give a scale hundreds of times too narrow for the other games of the table
+    #[test]
+    fn two_voted_games_in_the_table_do_not_blow_up_the_others() {
+        let ids: Vec<AppId> = [7, 20].into_iter().chain(41..=50).map(AppId).collect();
+        let values = ids
+            .iter()
+            .map(|id| match id.0 {
+                7 => 0.1,
+                20 => 0.101,
+                id => (id as f32 * 0.9).sin(),
+            })
+            .collect();
+        let bare = uneven_catalog();
+        let with = uneven_catalog()
+            .with_audience(Arc::new(Audience::new(20261212, 1, ids, values).unwrap()));
+        let votes = alternate_votes(40);
+        let liked = liked_creators();
+
+        let plain = opinions(&opinion_model(&votes, &bare, &liked).unwrap(), &bare);
+        let audible = opinions(&opinion_model(&votes, &with, &liked).unwrap(), &with);
+
+        let largest = |opinions: &[f64]| opinions.iter().fold(0.0, |max: f64, x| max.max(x.abs()));
+        assert!(
+            largest(&audible) < 1.5 * largest(&plain),
+            "{} {}",
+            largest(&audible),
+            largest(&plain)
+        );
+    }
+
+    #[test]
+    fn a_column_with_one_value_or_a_table_of_one_game_adds_nothing() {
+        let bare = uneven_catalog();
+        let votes = alternate_votes(40);
+        let liked = liked_creators();
+        let plain = opinions(&opinion_model(&votes, &bare, &liked).unwrap(), &bare);
+
+        for ids in [(1..=50).map(AppId).collect::<Vec<_>>(), vec![AppId(7)]] {
+            let values = vec![0.1; ids.len()];
+            let audience = Audience::new(20261212, 1, ids, values).unwrap();
+            let with = uneven_catalog().with_audience(Arc::new(audience));
+            let model = opinion_model(&votes, &with, &liked).unwrap();
+
+            assert_eq!(model.standardization.deviations.last(), Some(&1.0));
+            for (plain, audible) in plain.iter().zip(opinions(&model, &with)) {
+                assert!((plain - audible).abs() < 1e-12, "{plain} {audible}");
+            }
+        }
+    }
+
+    // Games 4 and 14 are in the same fold, and 4 takes the fill of the column. 14 changes places
+    // with 45, which has no vote, so the table keeps its mean and its variance
     #[test]
     fn a_held_out_opinion_does_not_see_the_audience_of_its_fold() {
-        let catalog = |changed: f32| {
-            let ids: Vec<AppId> = (1..=40).filter(|&id| id != 4).map(AppId).collect();
+        let catalog = |voted: f32, not_voted: f32| {
+            let ids: Vec<AppId> = (1..=50).filter(|&id| id != 4).map(AppId).collect();
             let values = ids
                 .iter()
                 .map(|id| match id.0 {
-                    14 => changed,
+                    14 => voted,
+                    45 => not_voted,
                     id => (id as f32 * 0.37).sin(),
                 })
                 .collect();
@@ -1350,12 +1451,13 @@ mod tests {
         };
         let votes = alternate_votes(40);
 
-        let before = held_out_opinions(&votes, &catalog(0.5), &liked_creators());
-        let after = held_out_opinions(&votes, &catalog(-3.0), &liked_creators());
+        let before = held_out_opinions(&votes, &catalog(0.5, -3.0), &liked_creators());
+        let after = held_out_opinions(&votes, &catalog(-3.0, 0.5), &liked_creators());
 
-        assert_eq!(before[&AppId(4)].to_bits(), after[&AppId(4)].to_bits());
-        assert_ne!(before[&AppId(14)].to_bits(), after[&AppId(14)].to_bits());
-        assert_ne!(before[&AppId(5)].to_bits(), after[&AppId(5)].to_bits());
+        let moved = |id| (before[&AppId(id)] - after[&AppId(id)]).abs();
+        assert!(moved(4) < 1e-12, "{}", moved(4));
+        assert!(moved(14) > 1e-3, "{}", moved(14));
+        assert!(moved(5) > 1e-3, "{}", moved(5));
     }
 
     #[test]
