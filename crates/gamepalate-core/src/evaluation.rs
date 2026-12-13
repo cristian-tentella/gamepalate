@@ -1,11 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use rayon::prelude::*;
 
 use crate::{
     affinity::{
-        ReferenceIndex, ReferenceMatch, affinity_values, closest_references, references,
-        references_similarity,
+        ClosestReferences, Halves, MixedHalves, MixedProfile, ReferenceIndex, ReferenceMatch,
+        audience_columns, closest_references, references, references_similarity,
     },
     catalog::Catalog,
     effective_hours::{HoursSource, hours_by_source},
@@ -32,7 +35,7 @@ const TOP_WIDE: usize = 1000;
 #[derive(Debug, Clone)]
 pub struct PreparedTaste {
     pub taste: Taste,
-    pub nearest: Vec<Vec<ReferenceMatch>>,
+    pub nearest: Vec<ClosestReferences>,
 }
 
 impl PreparedTaste {
@@ -82,6 +85,8 @@ pub struct Evaluation {
 pub struct CompactVectors {
     pub tag_index: TagIndex,
     pub tag_vectors: Vec<CompactTagVector>,
+    /// The games with an audience, by their place, with the audience long 1.
+    pub audiences: Vec<(usize, Vec<f64>)>,
 }
 
 impl CompactVectors {
@@ -91,10 +96,16 @@ impl CompactVectors {
             .par_iter()
             .map(|game_vector| tag_index.compact(&game_vector.tag_vector))
             .collect();
+        let audiences = game_vectors
+            .iter()
+            .enumerate()
+            .filter_map(|(i, game_vector)| Some((i, game_vector.audience.as_ref()?.unit())))
+            .collect();
 
         CompactVectors {
             tag_index,
             tag_vectors,
+            audiences,
         }
     }
 }
@@ -118,8 +129,8 @@ pub fn prepare_taste(game_vectors: &[GameVector], taste: Taste) -> PreparedTaste
     let nearest = game_vectors
         .par_iter()
         .map_init(
-            || vec![0.0; index.len()],
-            |dots, game_vector| closest_references(game_vector, &index, dots, NEAREST),
+            || index.scratch(),
+            |scratch, game_vector| closest_references(game_vector, &index, scratch, NEAREST),
         )
         .collect();
 
@@ -133,10 +144,11 @@ pub fn relevances_without(
     without: Option<AppId>,
     quality_weight: f64,
 ) -> Option<Vec<f64>> {
-    let profile = match without {
-        Some(id) => prepared.taste.without(id).profile(),
-        None => prepared.taste.profile(),
+    let taste = match without {
+        Some(id) => Cow::Owned(prepared.taste.without(id)),
+        None => Cow::Borrowed(&prepared.taste),
     };
+    let profile = taste.profile();
     let profile_norm = norm(&profile);
     if profile_norm == 0.0 {
         return None;
@@ -154,20 +166,45 @@ pub fn relevances_without(
             dense_dot(tag_vector, &dense_profile) / (profile_norm * game_vector.norm)
         })
         .collect();
-    let references_halves: Vec<f64> = prepared
-        .nearest
+    let references_half = |nearest: &[ReferenceMatch]| {
+        references_similarity(
+            nearest
+                .iter()
+                .filter(|reference_match| Some(reference_match.id) != without)
+                .take(REFERENCES),
+        )
+    };
+
+    // Same as MixedProfile::similarity
+    let mixed_profile = MixedProfile::new(&taste, audience_columns(game_vectors));
+    let mixed_norm = mixed_profile.norm();
+    let dense_mixed = compact.tag_index.dense(&mixed_profile.tags);
+    let mixed = compact
+        .audiences
         .iter()
-        .map(|nearest| {
-            references_similarity(
-                nearest
-                    .iter()
-                    .filter(|reference_match| Some(reference_match.id) != without)
-                    .take(REFERENCES),
-            )
+        .map(|(i, audience)| MixedHalves {
+            game: *i,
+            profile: mixed_profile.similarity_with(
+                dense_dot(&compact.tag_vectors[*i], &dense_mixed),
+                &game_vectors[*i],
+                audience,
+                mixed_norm,
+            ),
+            references: references_half(&prepared.nearest[*i].mixed),
         })
         .collect();
+    let halves = Halves {
+        profile: profile_halves,
+        references: prepared
+            .nearest
+            .iter()
+            .map(|nearest| references_half(&nearest.tags))
+            .collect(),
+        mixed,
+    };
 
-    let relevances = affinity_values(&profile_halves, &references_halves)
+    let relevances = halves
+        .affinities()
         .into_iter()
         .zip(game_vectors)
         .map(|(affinity, game_vector)| relevance(affinity, game_vector.quality, quality_weight))
@@ -599,6 +636,83 @@ mod tests {
         );
 
         position(AppId(x), &evaluation_inputs(&inputs, &hours_by_source))
+    }
+
+    #[test]
+    fn the_relevances_are_the_affinities_of_the_taste_with_and_without_a_game() {
+        use std::sync::Arc;
+
+        use crate::{affinity::affinities, audience::Audience};
+
+        // Games 4 and 6 have no audience
+        let tagged = |id: u32, tags: &[u32]| Game {
+            tags: tags
+                .iter()
+                .map(|&tag| GameTag {
+                    id: TagId(tag),
+                    weight: 1.0,
+                })
+                .collect(),
+            ..game(id, 1)
+        };
+        let table = Audience::new(
+            20261212,
+            2,
+            [1, 2, 3, 5, 7].map(AppId).to_vec(),
+            vec![1.0, 0.5, -0.5, 1.0, 0.8, 0.1, 1.0, 1.0, -1.0, 0.2],
+        )
+        .unwrap();
+        let catalog = |table: Audience| {
+            Catalog::new(
+                vec![
+                    tagged(1, &[1]),
+                    tagged(2, &[1, 2]),
+                    tagged(3, &[2, 3]),
+                    tagged(4, &[1, 3]),
+                    tagged(5, &[3]),
+                    tagged(6, &[1, 2, 3]),
+                    tagged(7, &[2]),
+                ],
+                BTreeMap::new(),
+                BTreeMap::from([(TagId(1), 1.0), (TagId(2), 2.0), (TagId(3), 1.5)]),
+                Freshness {
+                    prices_updated_at: NOW,
+                    tags_updated_at: NOW,
+                    region: Region::ITALY,
+                },
+                Currency::italian(),
+            )
+            .with_audience(Arc::new(table))
+        };
+
+        for catalog in [catalog(Audience::default()), catalog(table)] {
+            let vectors = game_vectors(&catalog);
+            let family = Family {
+                name: "Puzzle".to_string(),
+                games: (1..=5).map(AppId).collect(),
+                automatic: None,
+            };
+            let taste = family_taste(
+                &family,
+                &catalog,
+                &OffCatalogGames::new(),
+                &BTreeMap::from([(TagId(2), 0.5)]),
+            );
+            let prepared = prepare_taste(&vectors, taste.clone());
+            let compact = CompactVectors::new(&vectors, &catalog);
+
+            for without in [None, Some(2), Some(4)].map(|id| id.map(AppId)) {
+                let left = without.map_or_else(|| taste.clone(), |id| taste.without(id));
+                let expected: Vec<f64> = affinities(&vectors, &left)
+                    .unwrap()
+                    .iter()
+                    .map(|game| game.affinity)
+                    .collect();
+                let relevances =
+                    relevances_without(&prepared, &vectors, &compact, without, 0.0).unwrap();
+                assert_eq!(relevances, expected);
+            }
+        }
     }
 
     #[test]

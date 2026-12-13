@@ -124,6 +124,7 @@ pub fn upcoming(
                 norm: norm(&tag_vector),
                 tag_vector,
                 quality: 0.0,
+                audience: None,
             }
         })
         .collect();
@@ -448,6 +449,28 @@ mod tests {
         assert_eq!(
             list(&UpcomingOptions::default()),
             ids(&[10, 12, 17, 18, 11])
+        );
+    }
+
+    #[test]
+    fn the_audience_changes_nothing() {
+        let rows = |catalog: Catalog| -> Vec<(AppId, u64)> {
+            listed(catalog, &UpcomingOptions::default(), &Config::default())
+                .iter()
+                .map(|game| (game.id, game.affinity.to_bits()))
+                .collect()
+        };
+        let audience = crate::audience::Audience::new(
+            20261212,
+            2,
+            ids(&[1, 2, 10, 11]),
+            vec![1.0, 0.0, 0.0, 1.0, -1.0, 0.5, 1.0, 0.5],
+        )
+        .unwrap();
+
+        assert_eq!(
+            rows(catalog().with_audience(std::sync::Arc::new(audience))),
+            rows(catalog())
         );
     }
 

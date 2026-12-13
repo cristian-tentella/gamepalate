@@ -274,6 +274,7 @@ mod tests {
                     id: AppId(id),
                     weight,
                     tag_vector: vector(pairs),
+                    audience: None,
                 })
                 .collect(),
         }

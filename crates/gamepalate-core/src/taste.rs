@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
+    audience::AudienceRow,
     catalog::Catalog,
     config::SignalsConfig,
     corrections::Corrections,
@@ -50,6 +51,7 @@ pub struct TasteGame {
     pub id: AppId,
     pub weight: f64,
     pub tag_vector: TagVector,
+    pub audience: Option<AudienceRow>,
 }
 
 pub fn game_tags<'a>(
@@ -82,6 +84,7 @@ pub fn signals_taste(
 ) -> Taste {
     let mut taste = Taste { games: Vec::new() };
     let mut sources: Vec<HoursSource> = Vec::new();
+    let audience = catalog.shared_audience();
 
     for (&id, &(hours, source)) in hours_by_source {
         if hours < signals_config.min_hours {
@@ -110,6 +113,7 @@ pub fn signals_taste(
             id,
             weight,
             tag_vector,
+            audience: AudienceRow::new(&audience, id),
         });
         sources.push(source);
     }
@@ -157,6 +161,7 @@ pub fn family_taste(
 ) -> Taste {
     let mut taste = Taste { games: Vec::new() };
     let mut seen_ids: BTreeSet<AppId> = BTreeSet::new();
+    let audience = catalog.shared_audience();
 
     for &id in &family.games {
         if !seen_ids.insert(id) {
@@ -174,6 +179,7 @@ pub fn family_taste(
             id,
             weight: 1.0,
             tag_vector,
+            audience: AudienceRow::new(&audience, id),
         })
     }
 
@@ -312,6 +318,70 @@ mod tests {
         taste.games.iter().map(|game| game.id).collect()
     }
 
+    fn with_audience(ids: &[u32]) -> Catalog {
+        let audience = crate::audience::Audience::new(
+            20261212,
+            2,
+            ids.iter().map(|&id| AppId(id)).collect(),
+            ids.iter().flat_map(|&id| [id as f32, -1.0]).collect(),
+        )
+        .unwrap();
+        catalog().with_audience(std::sync::Arc::new(audience))
+    }
+
+    #[test]
+    fn the_audience_rides_along_without_touching_the_tags_or_the_weights() {
+        let hours = played(&[(1, 100.0), (4, 10.0), (10, 1000.0)]);
+        let family = Family {
+            name: "f".to_string(),
+            games: vec![AppId(1), AppId(10)],
+            automatic: None,
+        };
+        let signals = |catalog: &Catalog| {
+            signals_taste(
+                &hours,
+                catalog,
+                &off_catalog(),
+                &corrections(),
+                &SignalsConfig::default(),
+            )
+        };
+        let bare = signals(&catalog());
+        let rich = signals(&with_audience(&[1, 3]));
+
+        for (a, b) in bare.games.iter().zip(&rich.games) {
+            assert_eq!(
+                (a.id, a.weight, &a.tag_vector),
+                (b.id, b.weight, &b.tag_vector)
+            );
+        }
+        assert_eq!(bare.profile(), rich.profile());
+        assert!(bare.games.iter().all(|game| game.audience.is_none()));
+        let rows: Vec<Option<&[f32]>> = rich
+            .games
+            .iter()
+            .map(|game| game.audience.as_ref().map(|row| row.values()))
+            .collect();
+        assert_eq!(rows, [Some(&[1.0, -1.0][..]), None, None]);
+
+        let family_taste =
+            |catalog: &Catalog| family_taste(&family, catalog, &off_catalog(), &BTreeMap::new());
+        assert_eq!(
+            family_taste(&catalog()).profile(),
+            family_taste(&with_audience(&[1])).profile()
+        );
+        assert!(
+            family_taste(&with_audience(&[1])).games[0]
+                .audience
+                .is_some()
+        );
+        assert!(
+            family_taste(&with_audience(&[1])).games[1]
+                .audience
+                .is_none()
+        );
+    }
+
     #[test]
     fn signals_taste_keeps_only_the_games_that_count() {
         let hours = played(&[
@@ -352,11 +422,13 @@ mod tests {
                     id: AppId(1),
                     weight: 100.0_f64.ln_1p(),
                     tag_vector: vector(&[(1, 1.0)]),
+                    audience: None,
                 },
                 TasteGame {
                     id: AppId(10),
                     weight: 200.0_f64.ln_1p(),
                     tag_vector: vector(&[(1, 0.5)]),
+                    audience: None,
                 },
             ]
         );
@@ -388,11 +460,13 @@ mod tests {
                     id: AppId(1),
                     weight: 2.0,
                     tag_vector: vector(&[(1, 1.0)]),
+                    audience: None,
                 },
                 TasteGame {
                     id: AppId(2),
                     weight: 1.0,
                     tag_vector: vector(&[(1, 0.5), (2, 1.0)]),
+                    audience: None,
                 },
             ],
         };

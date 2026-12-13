@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    affinity::{affinity_values, halves, profile_similarity},
+    affinity::{MixedProfile, audience_columns, halves, profile_similarity},
     game_vector::GameVector,
     ids::AppId,
     opinion::{held_out_opinions, opinion_model},
@@ -91,6 +91,7 @@ fn held_out_affinities(
 ) -> Option<Vec<f64>> {
     let mut halves = halves(game_vectors, taste)?;
     let profile = taste.profile();
+    let mixed_profile = MixedProfile::new(taste, audience_columns(game_vectors));
 
     for &i in candidates {
         let game_vector = &game_vectors[i];
@@ -109,9 +110,17 @@ fn held_out_affinities(
         } else {
             profile_similarity(game_vector, &held_out_profile, held_out_norm)
         };
+
+        if let Some(row) = &game_vector.audience
+            && let Ok(at) = halves.mixed.binary_search_by_key(&i, |mixed| mixed.game)
+        {
+            let held_out_profile = mixed_profile.without(taste_game);
+            halves.mixed[at].profile =
+                held_out_profile.similarity(game_vector, &row.unit(), held_out_profile.norm());
+        }
     }
 
-    let affinities = affinity_values(&halves.profile, &halves.references);
+    let affinities = halves.affinities();
 
     Some(candidates.iter().map(|&i| affinities[i]).collect())
 }
@@ -356,6 +365,75 @@ mod tests {
 
         assert!(matches.contains_key(&AppId(10)));
         assert!(!matches.contains_key(&AppId(99)));
+    }
+
+    #[test]
+    fn with_an_audience_a_game_of_the_taste_is_scored_without_itself() {
+        use std::sync::Arc;
+
+        use crate::{
+            affinity::halves,
+            audience::{Audience, AudienceRow},
+            taste::{Taste, TasteGame},
+        };
+
+        // Game 4 has no audience
+        let table = Arc::new(
+            Audience::new(
+                20261212,
+                2,
+                [1, 2, 3, 5].map(AppId).to_vec(),
+                vec![1.0, 0.5, -0.5, 1.0, 0.8, 0.1, 1.0, 1.0],
+            )
+            .unwrap(),
+        );
+        let games = [
+            game(1, &[1]),
+            game(2, &[1, 2]),
+            game(3, &[2, 3]),
+            game(4, &[1, 3]),
+            game(5, &[3]),
+        ];
+        let catalog = Catalog::new(
+            games.to_vec(),
+            BTreeMap::new(),
+            BTreeMap::from([(TagId(1), 1.0), (TagId(2), 2.0), (TagId(3), 1.5)]),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        )
+        .with_audience(Arc::clone(&table));
+        let vectors = game_vectors(&catalog);
+        let taste = Taste {
+            games: vectors[..4]
+                .iter()
+                .map(|vector| TasteGame {
+                    id: vector.id,
+                    weight: f64::from(vector.id.0),
+                    tag_vector: vector.tag_vector.clone(),
+                    audience: AudienceRow::new(&table, vector.id),
+                })
+                .collect(),
+        };
+
+        for i in 0..5 {
+            // Only the halves of the candidate leave it out, not the scales of the others
+            let mut expected = halves(&vectors, &taste).unwrap();
+            let rest = halves(&vectors, &taste.without(vectors[i].id)).unwrap();
+            expected.profile[i] = rest.profile[i];
+            expected.references[i] = rest.references[i];
+            for (mixed, rest) in expected.mixed.iter_mut().zip(&rest.mixed) {
+                if mixed.game == i {
+                    *mixed = *rest;
+                }
+            }
+
+            let affinity = held_out_affinities(&vectors, &taste, &[i]).unwrap()[0];
+            assert!((affinity - expected.affinities()[i]).abs() < 1e-12);
+        }
     }
 
     #[test]

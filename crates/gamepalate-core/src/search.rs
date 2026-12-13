@@ -620,13 +620,8 @@ mod tests {
         recommendation_from(region, options, automatic, Continuation::default())
     }
 
-    fn recommendation_from(
-        region: Region,
-        options: &SearchOptions,
-        automatic: Option<&str>,
-        continuation: Continuation,
-    ) -> Recommendation {
-        let catalog = Catalog::new(
+    fn catalog() -> Catalog {
+        Catalog::new(
             vec![
                 game(1, 1),
                 game(2, 1),
@@ -643,8 +638,26 @@ mod tests {
                 region: Region::ITALY,
             },
             Currency::italian(),
-        );
-        let vectors = game_vectors(&catalog);
+        )
+    }
+
+    fn recommendation_from(
+        region: Region,
+        options: &SearchOptions,
+        automatic: Option<&str>,
+        continuation: Continuation,
+    ) -> Recommendation {
+        recommendation_of(&catalog(), region, options, automatic, continuation)
+    }
+
+    fn recommendation_of(
+        catalog: &Catalog,
+        region: Region,
+        options: &SearchOptions,
+        automatic: Option<&str>,
+        continuation: Continuation,
+    ) -> Recommendation {
+        let vectors = game_vectors(catalog);
         let signals = Signals {
             read_at: NOW,
             library: vec![LibraryGame {
@@ -662,7 +675,7 @@ mod tests {
             ..Config::default()
         };
         let inputs = SearchInputs {
-            catalog: &catalog,
+            catalog,
             game_vectors: &vectors,
             signals: &signals,
             votes: &Votes::new(),
@@ -1024,6 +1037,38 @@ mod tests {
             families_of(&SearchOptions::default()),
             [None, puzzle(), None, puzzle()]
         );
+    }
+
+    #[test]
+    fn the_audience_changes_the_order_but_not_the_explanations() {
+        let audience = crate::audience::Audience::new(
+            20261212,
+            2,
+            [1, 2, 3, 5].map(AppId).to_vec(),
+            vec![1.0, 0.0, -1.0, 0.1, 0.0, 1.0, 1.0, 0.1],
+        )
+        .unwrap();
+        let games = |catalog: Catalog| {
+            let options = SearchOptions {
+                signals_only: true,
+                ..SearchOptions::default()
+            };
+            let start = Continuation::default();
+            recommendation_of(&catalog, Region::ITALY, &options, None, start).games
+        };
+        let without = games(catalog());
+        let with = games(catalog().with_audience(std::sync::Arc::new(audience)));
+
+        let ids = |games: &[RecommendedGame]| -> Vec<u32> {
+            games.iter().map(|game| game.id.0).collect()
+        };
+        assert_eq!(ids(&without)[..2], [2, 5]);
+        assert_eq!(ids(&with)[0], 5);
+        for game in &with {
+            let before = without.iter().find(|other| other.id == game.id).unwrap();
+            assert_eq!(game.tags, before.tags);
+            assert_eq!(game.similar_to_id, before.similar_to_id);
+        }
     }
 
     #[test]
