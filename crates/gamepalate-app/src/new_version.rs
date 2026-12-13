@@ -15,7 +15,7 @@ const UNINSTALLER: &str = "unins000.exe";
 pub(crate) const SETUP_FILE: &str = "gamepalate-setup.exe";
 pub(crate) const GUI_EXE: &str = "gamepalate.exe";
 pub(crate) const CLI_EXE: &str = "gamepalate-cli.exe";
-pub(crate) const LINUX_TAR: &str = "gamepalate-x86_64-linux.tar.gz";
+pub(crate) const LINUX_TAR: &str = "gamepalate.tar.gz";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version {
@@ -187,6 +187,33 @@ pub fn checksum(sums: &str, file: &str) -> Option<String> {
     })
 }
 
+/// A file of a release: its name there, with the version and the system, and
+/// the one it gets on the disk, which stays the same from a version to the next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseFile {
+    pub asset: String,
+    pub name: &'static str,
+}
+
+/// Whether a portable exe still has the name it was downloaded with.
+pub(crate) fn is_portable_asset(name: &str) -> bool {
+    is_gui_asset(name) || is_cli_asset(name)
+}
+
+fn is_gui_asset(name: &str) -> bool {
+    has_version(name, "gamepalate-", "-windows-x64-portable.exe")
+}
+
+fn is_cli_asset(name: &str) -> bool {
+    has_version(name, "gamepalate-cli-", "-windows-x64.exe")
+}
+
+fn has_version(name: &str, before: &str, after: &str) -> bool {
+    name.strip_prefix(before)
+        .and_then(|rest| rest.strip_suffix(after))
+        .is_some_and(|version| version.parse::<Version>().is_ok())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installation {
     WindowsSetup,
@@ -212,17 +239,34 @@ impl Installation {
         }
     }
 
-    pub fn files(self, exe: &Path) -> Vec<&'static str> {
+    pub fn files(self, exe: &Path, version: Version) -> Vec<ReleaseFile> {
+        let file = |asset, name| ReleaseFile { asset, name };
         match self {
-            Installation::WindowsSetup => vec![SETUP_FILE],
+            Installation::WindowsSetup => vec![file(
+                format!("gamepalate-{version}-windows-x64-setup.exe"),
+                SETUP_FILE,
+            )],
             Installation::WindowsPortable => {
-                let mut files = vec![GUI_EXE];
-                if exe.parent().is_some_and(|dir| dir.join(CLI_EXE).is_file()) {
-                    files.push(CLI_EXE);
+                let mut files = vec![file(
+                    format!("gamepalate-{version}-windows-x64-portable.exe"),
+                    GUI_EXE,
+                )];
+                let running_cli = exe
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_cli_asset);
+                if running_cli || exe.parent().is_some_and(|dir| dir.join(CLI_EXE).is_file()) {
+                    files.push(file(
+                        format!("gamepalate-cli-{version}-windows-x64.exe"),
+                        CLI_EXE,
+                    ));
                 }
                 files
             }
-            Installation::LinuxPortable => vec![LINUX_TAR],
+            Installation::LinuxPortable => vec![file(
+                format!("gamepalate-{version}-linux-x64.tar.gz"),
+                LINUX_TAR,
+            )],
         }
     }
 }
@@ -390,13 +434,54 @@ mod tests {
     fn the_files_to_download_follow_the_installation() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join(GUI_EXE);
-        assert_eq!(Installation::WindowsSetup.files(&exe), vec![SETUP_FILE]);
-        assert_eq!(Installation::WindowsPortable.files(&exe), vec![GUI_EXE]);
-        std::fs::write(dir.path().join(CLI_EXE), b"").unwrap();
+        let files = |installation: Installation, exe: &Path| -> Vec<(String, &str)> {
+            installation
+                .files(exe, "0.43.0".parse().unwrap())
+                .into_iter()
+                .map(|file| (file.asset, file.name))
+                .collect()
+        };
+        let file = |asset: &str, name| (asset.to_string(), name);
+        let gui = file("gamepalate-0.43.0-windows-x64-portable.exe", GUI_EXE);
+        let cli = file("gamepalate-cli-0.43.0-windows-x64.exe", CLI_EXE);
+
         assert_eq!(
-            Installation::WindowsPortable.files(&exe),
-            vec![GUI_EXE, CLI_EXE]
+            files(Installation::WindowsSetup, &exe),
+            [file("gamepalate-0.43.0-windows-x64-setup.exe", SETUP_FILE)]
         );
-        assert_eq!(Installation::LinuxPortable.files(&exe), vec![LINUX_TAR]);
+        assert_eq!(
+            files(Installation::LinuxPortable, &exe),
+            [file("gamepalate-0.43.0-linux-x64.tar.gz", LINUX_TAR)]
+        );
+        assert_eq!(
+            files(Installation::WindowsPortable, &exe),
+            std::slice::from_ref(&gui)
+        );
+        let downloaded_cli = dir.path().join("gamepalate-cli-0.42.0-windows-x64.exe");
+        assert_eq!(
+            files(Installation::WindowsPortable, &downloaded_cli),
+            [gui.clone(), cli.clone()]
+        );
+        std::fs::write(dir.path().join(CLI_EXE), b"").unwrap();
+        assert_eq!(files(Installation::WindowsPortable, &exe), [gui, cli]);
+    }
+
+    #[test]
+    fn a_portable_exe_is_known_by_the_name_of_its_download() {
+        for name in [
+            "gamepalate-0.43.0-windows-x64-portable.exe",
+            "gamepalate-cli-0.43.0-windows-x64.exe",
+        ] {
+            assert!(is_portable_asset(name), "{name}");
+        }
+        for name in [
+            GUI_EXE,
+            CLI_EXE,
+            "gamepalate-0.43.0-windows-x64-setup.exe",
+            "gamepalate-mine-windows-x64-portable.exe",
+            "other-0.43.0-windows-x64-portable.exe",
+        ] {
+            assert!(!is_portable_asset(name), "{name}");
+        }
     }
 }

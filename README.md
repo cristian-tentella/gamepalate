@@ -40,18 +40,18 @@ The recommendation system runs locally. It downloads data from Steam, GitHub and
 
 ## Download
 
-Download `gamepalate-setup.exe` from the [latest release](https://github.com/cristian-tentella/gamepalate/releases/latest) and run it. It installs gamepalate for your user only, with no administrator rights, and adds it to the Start menu. Uninstalling keeps your data.
+Download `gamepalate-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/cristian-tentella/gamepalate/releases/latest) and run it. It installs gamepalate for your user only, with no administrator rights, and adds it to the Start menu. Uninstalling keeps your data.
 
-To skip the installer, download `gamepalate.exe` and run it from any folder. `SHA256SUMS.txt` lists the checksums of the files.
+To skip the installer, download `gamepalate-<version>-windows-x64-portable.exe` and run it from any folder. `SHA256SUMS.txt` lists the checksums of the files.
 
 The files are not signed yet, so on the first run Windows SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 
 ### Linux
 
-Download `gamepalate-x86_64-linux.tar.gz`, extract it and run `gamepalate` from the extracted folder:
+Download `gamepalate-<version>-linux-x64.tar.gz`, extract it and run `gamepalate` from the extracted folder:
 
 ```
-tar -xzf gamepalate-x86_64-linux.tar.gz
+tar -xzf gamepalate-*-linux-x64.tar.gz
 ./gamepalate/gamepalate
 ```
 

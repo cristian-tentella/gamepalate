@@ -38,7 +38,7 @@ use crate::{
     audience_file::download_audience,
     lock::{LockError, UpdateLock},
     log::failed,
-    new_version::releases_url,
+    new_version::data_url,
     starter::first_part,
 };
 
@@ -381,7 +381,7 @@ async fn update_with<S: Get + Sync>(
     })
 }
 
-/// The download of the first run. With the starter catalog of the release
+/// The download of the first run. With the starter catalog of the data release
 /// it stops after the first part, and a resume does the rest.
 pub async fn download_catalog(
     data_dir: &Path,
@@ -390,8 +390,8 @@ pub async fn download_catalog(
     let config = update_config(data_dir)?;
     let transport = Transport::new(steam_api_key())?;
     let client = Client::new();
-    let releases_url = releases_url();
-    let first_part = first_part(&transport, &client, &releases_url, config.steam_id);
+    let data_url = data_url();
+    let first_part = first_part(&transport, &client, &data_url, config.steam_id);
 
     let (updated, ()) = futures::join!(
         logged_update(

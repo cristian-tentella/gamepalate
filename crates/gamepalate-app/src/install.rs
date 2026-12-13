@@ -16,7 +16,8 @@ use crate::{
     lock::{LockError, UpdateLock},
     log::failed,
     new_version::{
-        CLI_EXE, GUI_EXE, Installation, TIMEOUT, Version, checksum, release_asset_url, releases_url,
+        CLI_EXE, GUI_EXE, Installation, ReleaseFile, TIMEOUT, Version, checksum, is_portable_asset,
+        release_asset_url, releases_url,
     },
 };
 
@@ -188,7 +189,7 @@ impl Target {
             })
     }
 
-    fn discard(&self, files: &[(&str, PathBuf)]) {
+    fn discard(&self, files: &[(ReleaseFile, PathBuf)]) {
         match self.installation {
             Installation::WindowsPortable => {
                 for (_, path) in files {
@@ -206,7 +207,7 @@ impl Target {
 pub struct Downloaded {
     target: Target,
     version: Version,
-    files: Vec<(&'static str, PathBuf)>,
+    files: Vec<(ReleaseFile, PathBuf)>,
     data_dir: PathBuf,
 }
 
@@ -263,11 +264,14 @@ pub async fn download<F: Fetch>(
     data_dir: &Path,
     mut progress: impl FnMut(Progress),
 ) -> Result<Downloaded, InstallError> {
-    let files: Vec<(&'static str, PathBuf)> = target
+    let files: Vec<(ReleaseFile, PathBuf)> = target
         .installation
-        .files(&target.exe)
+        .files(&target.exe, version)
         .into_iter()
-        .map(|file| (file, target.place(file)))
+        .map(|file| {
+            let path = target.place(file.name);
+            (file, path)
+        })
         .collect();
     if let Some((_, first)) = files.first() {
         target.prepare(first)?;
@@ -361,8 +365,8 @@ impl Downloaded {
         let dir = self.target.dir();
         let mut swapped = Vec::new();
         for (file, new) in &self.files {
-            let current = dir.join(file);
-            let old = dir.join(format!("{file}{OLD}"));
+            let current = dir.join(file.name);
+            let old = dir.join(format!("{}{OLD}", file.name));
             if let Err(source) = swap(&current, &old, new, &mut swapped) {
                 put_back(&swapped);
                 self.target.discard(&self.files);
@@ -372,6 +376,7 @@ impl Downloaded {
                 });
             }
         }
+        self.target.set_aside_the_downloaded_exe();
         tracing::info!("installed gamepalate {}", self.version);
 
         if restart {
@@ -444,8 +449,29 @@ impl Downloaded {
 }
 
 impl Target {
+    /// An exe run with the name of its download has the old version in it, and the new one is
+    /// next to it as `gamepalate.exe`. It is still running, so it can only be renamed: the next
+    /// start removes it.
+    fn set_aside_the_downloaded_exe(&self) {
+        let Some(name) = self.exe.file_name().and_then(|name| name.to_str()) else {
+            return;
+        };
+        if is_portable_asset(name) {
+            let old = self.dir().join(format!("{name}{OLD}"));
+            let _ = fs::rename(&self.exe, old)
+                .inspect_err(failed("could not set aside the old version"));
+        }
+    }
+
     pub fn clean_up(&self) {
         let dir = self.dir();
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let old = name.to_str().and_then(|name| name.strip_suffix(OLD));
+            if old.is_some_and(is_portable_asset) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
         for file in [GUI_EXE, CLI_EXE] {
             let _ = fs::remove_file(dir.join(format!("{file}{OLD}")));
             let _ = fs::remove_file(dir.join(format!("{file}{NEW}")));
@@ -458,21 +484,21 @@ impl Target {
 async fn download_files<F: Fetch>(
     fetch: &F,
     releases_url: &str,
-    files: &[(&str, PathBuf)],
+    files: &[(ReleaseFile, PathBuf)],
     progress: &mut impl FnMut(Progress),
 ) -> Result<(), InstallError> {
     let sums = fetch_text(fetch, &release_asset_url(releases_url, SUMS_FILE)).await?;
     let hashes = files
         .iter()
         .map(|(file, _)| {
-            checksum(&sums, file).ok_or_else(|| InstallError::NotListed {
-                file: file.to_string(),
+            checksum(&sums, &file.asset).ok_or_else(|| InstallError::NotListed {
+                file: file.asset.clone(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     for (index, ((file, path), hash)) in files.iter().zip(hashes).enumerate() {
-        let url = release_asset_url(releases_url, file);
+        let url = release_asset_url(releases_url, &file.asset);
         let mut response = send(fetch, &url).await?;
         let length = response.content_length();
         let mut report = |downloaded| {
@@ -502,7 +528,7 @@ async fn download_files<F: Fetch>(
 
         if hex(&hasher.finalize()) != hash {
             return Err(InstallError::Damaged {
-                file: file.to_string(),
+                file: file.asset.clone(),
             });
         }
     }
@@ -785,7 +811,11 @@ mod tests {
         .await
     }
 
-    const NEW_FILES: [(&str, &str); 2] = [(GUI_EXE, "new gui"), (CLI_EXE, "new cli")];
+    const GUI_ASSET: &str = "gamepalate-0.9.0-windows-x64-portable.exe";
+    const CLI_ASSET: &str = "gamepalate-cli-0.9.0-windows-x64.exe";
+    const SETUP_ASSET: &str = "gamepalate-0.9.0-windows-x64-setup.exe";
+    const LINUX_ASSET: &str = "gamepalate-0.9.0-linux-x64.tar.gz";
+    const NEW_FILES: [(&str, &str); 2] = [(GUI_ASSET, "new gui"), (CLI_ASSET, "new cli")];
 
     fn portable_place() -> Place {
         let place = Place::new();
@@ -837,8 +867,8 @@ mod tests {
             *asked.lock().unwrap(),
             [
                 "https://example.test/dl/SHA256SUMS.txt",
-                "https://example.test/dl/gamepalate.exe",
-                "https://example.test/dl/gamepalate-cli.exe",
+                "https://example.test/dl/gamepalate-0.9.0-windows-x64-portable.exe",
+                "https://example.test/dl/gamepalate-cli-0.9.0-windows-x64.exe",
             ]
         );
         assert_eq!(reports.first().and_then(Progress::percent), Some(0));
@@ -851,7 +881,7 @@ mod tests {
         let place = Place::new();
         place.write(GUI_EXE, "old gui");
         place.write("unins000.exe", "");
-        let fake = honest_release(&[(SETUP_FILE, "setup")]);
+        let fake = honest_release(&[(SETUP_ASSET, "setup")]);
         let target = place.target(Installation::WindowsSetup, GUI_EXE);
 
         fetched(&fake, &target, &place).await.unwrap();
@@ -865,7 +895,7 @@ mod tests {
     async fn the_linux_archive_is_downloaded_next_to_the_binaries() {
         let place = Place::new();
         place.write("gamepalate", "old gui");
-        let fake = honest_release(&[(LINUX_TAR, "archive")]);
+        let fake = honest_release(&[(LINUX_ASSET, "archive")]);
         let target = place.target(Installation::LinuxPortable, "gamepalate");
 
         fetched(&fake, &target, &place).await.unwrap();
@@ -877,13 +907,13 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_hash_leaves_nothing_behind() {
         let place = portable_place();
-        let wrong = sums(&[(GUI_EXE, "new gui"), (CLI_EXE, "something else")]);
+        let wrong = sums(&[(GUI_ASSET, "new gui"), (CLI_ASSET, "something else")]);
         let (fake, _) = release(&NEW_FILES, &wrong);
         let target = place.target(Installation::WindowsPortable, GUI_EXE);
 
         let error = fetched(&fake, &target, &place).await.unwrap_err();
 
-        assert!(matches!(error, InstallError::Damaged { file } if file == CLI_EXE));
+        assert!(matches!(error, InstallError::Damaged { file } if file == CLI_ASSET));
         assert_eq!(place.files(), [CLI_EXE, GUI_EXE].map(String::from));
         assert_eq!(place.read(GUI_EXE), "old gui");
         assert_eq!(place.read(CLI_EXE), "old cli");
@@ -893,7 +923,10 @@ mod tests {
     async fn a_wrong_hash_removes_the_linux_staging_folder() {
         let place = Place::new();
         place.write("gamepalate", "old gui");
-        let (fake, _) = release(&[(LINUX_TAR, "archive")], &sums(&[(LINUX_TAR, "other")]));
+        let (fake, _) = release(
+            &[(LINUX_ASSET, "archive")],
+            &sums(&[(LINUX_ASSET, "other")]),
+        );
         let target = place.target(Installation::LinuxPortable, "gamepalate");
 
         let error = fetched(&fake, &target, &place).await.unwrap_err();
@@ -910,7 +943,7 @@ mod tests {
 
         let error = fetched(&fake, &target, &place).await.unwrap_err();
 
-        assert!(matches!(error, InstallError::NotListed { file } if file == CLI_EXE));
+        assert!(matches!(error, InstallError::NotListed { file } if file == CLI_ASSET));
         assert_eq!(
             *asked.lock().unwrap(),
             ["https://example.test/dl/SHA256SUMS.txt"]
@@ -1018,6 +1051,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exe_with_the_name_of_its_download_gives_way_to_the_usual_one() {
+        const DOWNLOADED: &str = "gamepalate-0.8.0-windows-x64-portable.exe";
+        let place = Place::new();
+        place.write(DOWNLOADED, "old gui");
+        let fake = honest_release(&NEW_FILES);
+        let target = place.target(Installation::WindowsPortable, DOWNLOADED);
+        let launcher = FakeLaunch::default();
+
+        let downloaded = fetched(&fake, &target, &place).await.unwrap();
+        let _installed = downloaded.install(&launcher, true).unwrap();
+
+        let old = format!("{DOWNLOADED}{OLD}");
+        assert_eq!(place.files(), [old, GUI_EXE.to_string()]);
+        assert_eq!(place.read(GUI_EXE), "new gui");
+        assert_eq!(
+            launcher.launched(),
+            [Launched::Start(place.app().join(GUI_EXE))]
+        );
+
+        place
+            .target(Installation::WindowsPortable, GUI_EXE)
+            .clean_up();
+        assert_eq!(place.files(), [GUI_EXE]);
+    }
+
+    #[tokio::test]
     async fn a_rename_that_fails_halfway_puts_everything_back() {
         let place = portable_place();
         fs::create_dir(place.app().join("gamepalate-cli.exe.old")).unwrap();
@@ -1044,7 +1103,7 @@ mod tests {
     async fn installed_setup(restart: bool) -> (Place, Installed, Vec<Launched>) {
         let place = Place::new();
         place.write("unins000.exe", "");
-        let fake = honest_release(&[(SETUP_FILE, "setup")]);
+        let fake = honest_release(&[(SETUP_ASSET, "setup")]);
         let target = place.target(Installation::WindowsSetup, GUI_EXE);
         let launcher = FakeLaunch::default();
 
@@ -1119,13 +1178,13 @@ mod tests {
         fake.files.insert(
             SUMS_FILE.to_string(),
             format!(
-                "{}  {LINUX_TAR}
+                "{}  {LINUX_ASSET}
 ",
                 sha(&bytes)
             )
             .into_bytes(),
         );
-        fake.files.insert(LINUX_TAR.to_string(), bytes);
+        fake.files.insert(LINUX_ASSET.to_string(), bytes);
         fake
     }
 

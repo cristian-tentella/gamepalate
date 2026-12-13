@@ -26,11 +26,13 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
       - name: Package
         run: |
+          $version = $env:TAG.Substring(1)
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/gamepalate.exe, target/release/gamepalate-cli.exe dist/
+          Copy-Item target/release/gamepalate.exe "dist/gamepalate-$version-windows-x64-portable.exe"
+          Copy-Item target/release/gamepalate-cli.exe "dist/gamepalate-cli-$version-windows-x64.exe"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc /Q "/O$PWD\dist" crates/gamepalate-gui/gamepalate.iss
+          & $iscc /Q "/O$PWD\dist" "/Fgamepalate-$version-windows-x64-setup" crates/gamepalate-gui/gamepalate.iss
           if ($LASTEXITCODE) { throw "ISCC failed with $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:
@@ -65,7 +67,7 @@ jobs:
           mkdir -p dist/gamepalate
           cp target/release/gamepalate target/release/gamepalate-cli dist/gamepalate/
           cp crates/gamepalate-gui/gamepalate.desktop crates/gamepalate-gui/gamepalate.png LICENSE-MIT LICENSE-APACHE dist/gamepalate/
-          tar -C dist -czf dist/gamepalate-x86_64-linux.tar.gz gamepalate
+          tar -C dist -czf "dist/gamepalate-${TAG#v}-linux-x64.tar.gz" gamepalate
           rm -r dist/gamepalate
       - uses: actions/upload-artifact@v4
         with:
@@ -87,17 +89,22 @@ jobs:
       - name: Version file
         run: |
           printf '{ "version": "%s" }\n' "${TAG#v}" > dist/version.json
+      # gamepalate 0.42.0 and earlier look for these names to install the new version, and for the
+      # starter catalog in the latest release
+      - name: Names for the earlier versions
+        if: github.ref_name == 'v0.43.0'
+        working-directory: dist
+        run: |
+          version="${TAG#v}"
+          cp "gamepalate-$version-windows-x64-setup.exe" gamepalate-setup.exe
+          cp "gamepalate-$version-windows-x64-portable.exe" gamepalate.exe
+          cp "gamepalate-cli-$version-windows-x64.exe" gamepalate-cli.exe
+          cp "gamepalate-$version-linux-x64.tar.gz" gamepalate-x86_64-linux.tar.gz
       - name: Checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
-      - name: Starter catalog
-        run: |
-          if [ -f dist/starter-catalog.txt ]; then
-            echo "starter-catalog.txt is already in dist"
-          elif gh release download --repo "$GITHUB_REPOSITORY" --pattern starter-catalog.txt --dir dist; then
-            echo "starter-catalog.txt carried over from the latest release: $(head -n 1 dist/starter-catalog.txt)"
-          else
-            echo "::warning::starter-catalog.txt not found in the latest release, attach it to the draft by hand"
-          fi
+      - name: Starter catalog for the earlier versions
+        if: github.ref_name == 'v0.43.0'
+        run: gh release download data --repo "$GITHUB_REPOSITORY" --pattern starter-catalog.txt --dir dist
       - name: Draft the release
         run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "gamepalate $TAG"
