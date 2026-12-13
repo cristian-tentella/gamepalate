@@ -9,6 +9,9 @@ use crate::{
     taste::{Taste, TasteGame},
 };
 
+// How many times larger than the scale of the tags the mixed one can be
+const MAX_MIXED_SCALE: f64 = 10.0;
+
 #[derive(Debug, Clone)]
 pub struct Reference {
     pub id: AppId,
@@ -357,8 +360,8 @@ pub struct MixedHalves {
 
 impl Halves {
     /// A game without an audience keeps the Affinity of its tags alone. Both kinds are scaled on
-    /// the games with an audience, so they can stay in the same list. With no such game it is the
-    /// Affinity of the tags as it always was.
+    /// the games with an audience, so they can stay in the same list. With no such game, or no
+    /// usable scale, it is the Affinity of the tags as it always was.
     pub fn affinities(&self) -> Vec<f64> {
         if self.mixed.is_empty() {
             return affinity_values(&self.profile, &self.references);
@@ -375,6 +378,13 @@ impl Halves {
             scale_of(&|mixed| mixed.profile),
             scale_of(&|mixed| mixed.references),
         ];
+        // Opposite audiences can bring the mean of a half to zero or under, and its scale would
+        // blow up or turn the order around
+        let usable = |(mixed, tags): (&f64, &f64)| *mixed > 0.0 && *mixed <= MAX_MIXED_SCALE * tags;
+        if !mixed_scales.iter().zip(&tags_scales).all(usable) {
+            return affinity_values(&self.profile, &self.references);
+        }
+
         // Two audiences can be opposite, and a negative Affinity would turn the Opinion around
         let affinity = |profile: f64, references: f64, scales: [f64; 2]| {
             (0.5 * profile * scales[0] + 0.5 * references * scales[1]).max(0.0)
@@ -483,7 +493,10 @@ mod tests {
     use std::{collections::BTreeMap, sync::Arc};
 
     use super::*;
-    use crate::{audience::Audience, audience::AudienceRow, tag_vector::apply_multipliers};
+    use crate::{
+        audience::{Audience, AudienceRow},
+        tag_vector::apply_multipliers,
+    };
 
     const COLUMNS: usize = 6;
 
@@ -713,6 +726,50 @@ mod tests {
         let affinities = values(&games, &taste);
         assert_eq!(affinities[1], 0.0);
         assert!(affinities[0] > affinities[2] && affinities[2] > 0.0);
+    }
+
+    #[test]
+    fn without_a_usable_mixed_scale_the_affinity_is_the_one_of_the_tags() {
+        // A mean under zero, at zero, and so small that its scale is over the limit
+        for (profile, references) in [
+            ([0.3, -0.7], [0.4, 0.6]),
+            ([0.3, 0.2], [0.4, -0.7]),
+            ([0.5, -0.5], [0.4, 0.6]),
+            ([0.5, -0.499], [0.4, 0.6]),
+        ] {
+            let halves = Halves {
+                profile: vec![0.5, 0.2, 0.4],
+                references: vec![0.6, 0.1, 0.5],
+                mixed: (0..2)
+                    .map(|game| MixedHalves {
+                        game,
+                        profile: profile[game],
+                        references: references[game],
+                    })
+                    .collect(),
+            };
+
+            assert_eq!(
+                halves.affinities(),
+                affinity_values(&halves.profile, &halves.references)
+            );
+        }
+    }
+
+    #[test]
+    fn a_taste_opposite_to_every_audience_keeps_the_order_of_the_tags() {
+        let taste = Taste {
+            games: vec![liked(1, 1.0, &[(1, 1.0)], Some(UP))],
+        };
+        let games = [
+            game(10, &[(1, 1.0), (2, 3.0)], Some(DOWN)),
+            game(11, &[(1, 1.0), (2, 1.0)], Some(DOWN)),
+            game(12, &[(1, 2.0), (2, 1.0)], None),
+        ];
+
+        let affinities = values(&games, &taste);
+        assert_eq!(affinities, values(&bare(&games), &taste));
+        assert!(affinities[2] > affinities[1] && affinities[1] > affinities[0]);
     }
 
     #[test]
