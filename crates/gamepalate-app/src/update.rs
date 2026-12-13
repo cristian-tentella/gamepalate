@@ -35,6 +35,7 @@ use reqwest::Client;
 
 use crate::{
     account::steam_api_key,
+    audience_file::download_audience,
     lock::{LockError, UpdateLock},
     log::failed,
     new_version::releases_url,
@@ -392,15 +393,18 @@ pub async fn download_catalog(
     let releases_url = releases_url();
     let first_part = first_part(&transport, &client, &releases_url, config.steam_id);
 
-    logged_update(
-        data_dir,
-        &transport,
-        &config,
-        false,
-        Some(first_part),
-        progress,
-    )
-    .await
+    let (updated, ()) = futures::join!(
+        logged_update(
+            data_dir,
+            &transport,
+            &config,
+            false,
+            Some(first_part),
+            progress,
+        ),
+        download_audience(data_dir),
+    );
+    updated
 }
 
 pub(crate) fn update_config(data_dir: &Path) -> Result<Config, UpdateError> {

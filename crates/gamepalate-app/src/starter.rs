@@ -10,31 +10,21 @@ use gamepalate_steam::{
     signals::get_owned_games,
     transport::{Fetch, Get},
 };
-use reqwest::{Method, Request, Url};
 use tokio::time::timeout;
 
-use crate::{log::failed, new_version::release_asset_url};
+use crate::{
+    download::{DownloadError, download_limited},
+    log::failed,
+    new_version::release_asset_url,
+};
 
 const FILE: &str = "starter-catalog.txt";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 enum StarterError {
-    #[error("{url} is not a valid address")]
-    Url { url: String },
-
-    #[error("could not reach {url}")]
-    Network {
-        url: String,
-        #[source]
-        source: reqwest::Error,
-    },
-
-    #[error("{url} answered HTTP {status}")]
-    Status {
-        url: String,
-        status: reqwest::StatusCode,
-    },
+    #[error(transparent)]
+    Download(DownloadError),
 
     #[error("{url} did not answer in {}s", TIMEOUT.as_secs())]
     TimedOut { url: String },
@@ -44,6 +34,15 @@ enum StarterError {
 
     #[error(transparent)]
     File(#[from] StarterCatalogError),
+}
+
+impl From<DownloadError> for StarterError {
+    fn from(error: DownloadError) -> StarterError {
+        match error {
+            DownloadError::TooLarge { bytes, .. } => StarterCatalogError::TooLarge { bytes }.into(),
+            error => StarterError::Download(error),
+        }
+    }
 }
 
 /// The apps a first download asks before the others: the Library, then the
@@ -86,9 +85,12 @@ async fn starter_catalog<F: Fetch>(
     releases_url: &str,
 ) -> Result<StarterCatalog, StarterError> {
     let url = release_asset_url(releases_url, FILE);
-    let bytes = timeout(TIMEOUT, download(fetch, &url))
-        .await
-        .map_err(|_| StarterError::TimedOut { url: url.clone() })??;
+    let bytes = timeout(
+        TIMEOUT,
+        download_limited(fetch, &url, STARTER_CATALOG_MAX_BYTES),
+    )
+    .await
+    .map_err(|_| StarterError::TimedOut { url: url.clone() })??;
 
     let starter = parse_starter_catalog(&bytes)?;
     if starter.apps.is_empty() {
@@ -104,37 +106,6 @@ async fn starter_catalog<F: Fetch>(
     Ok(starter)
 }
 
-async fn download<F: Fetch>(fetch: &F, url: &str) -> Result<Vec<u8>, StarterError> {
-    let parsed = Url::parse(url).map_err(|_| StarterError::Url {
-        url: url.to_string(),
-    })?;
-    let network = |source| StarterError::Network {
-        url: url.to_string(),
-        source,
-    };
-
-    let response = fetch
-        .fetch(Request::new(Method::GET, parsed))
-        .await
-        .map_err(network)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(StarterError::Status {
-            url: url.to_string(),
-            status,
-        });
-    }
-    let mut response = response;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network)? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > STARTER_CATALOG_MAX_BYTES {
-            return Err(StarterCatalogError::TooLarge { bytes: bytes.len() }.into());
-        }
-    }
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{future, sync::Mutex};
@@ -144,6 +115,7 @@ mod tests {
         ids::{AppId, TagId},
     };
     use gamepalate_steam::transport::SteamError;
+    use reqwest::Request;
     use serde_json::{Value, json};
 
     use super::*;

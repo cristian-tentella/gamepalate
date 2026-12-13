@@ -7,7 +7,7 @@ pub const AUDIENCE_FILE: &str = "audience.bin";
 const SIGNATURE: &[u8; 8] = b"GPAUDIEN";
 const VERSION: u32 = 1;
 const HEADER_BYTES: usize = 8 + 4 * 4;
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 // Every voted game gets all the columns, so a small file with many of them would fill the memory
 const MAX_COLUMNS: u32 = 256;
 
