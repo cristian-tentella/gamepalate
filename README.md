@@ -4,7 +4,7 @@
 
 gamepalate is a Steam game recommender. It builds a tag profile from your library and playtime, then ranks the Steam catalog against it to produce a list of suggestions. You vote on them, and your votes feed back into the ranking.
 
-The recommendation system runs locally. The only network calls go to Steam.
+The recommendation system runs locally. It downloads data from Steam, GitHub and ProtonDB, and your votes never leave your computer.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/discover-dark.png">
@@ -62,6 +62,8 @@ On WSL2 (WSLg), the window shows only through X11 with the software renderer: ru
 ## Data
 
 Data lives in `%APPDATA%\gamepalate` on Windows and `~/.local/share/gamepalate` on Linux (config, votes, corrections, `catalog.sqlite`). Override with `GAMEPALATE_DATA_DIR`.
+
+`audience.bin`, in the same folder, has a few numbers per game about who plays it, computed from public Steam reviews by at least 50 people per game. It has no review text and no authors. gamepalate downloads it with the catalog, from the [data release](https://github.com/cristian-tentella/gamepalate/releases/tag/data).
 
 The API key is stored in Windows Credential Manager, or on Linux in the desktop keyring (GNOME Keyring, KWallet) through Secret Service. It can also be read from `STEAM_API_KEY`, which is the way to go on desktops without a keyring, such as a bare i3 or Sway. Logs go to `logs/gamepalate.log` in the data folder (API keys and Steam IDs are redacted).
 
