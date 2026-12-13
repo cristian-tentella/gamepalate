@@ -2,6 +2,7 @@ use std::path::Path;
 
 use gamepalate_app::{
     account::steam_api_key,
+    audience_file::download_audience,
     update::{Progress, UpdateError, Updated, renew_catalog, update_catalog},
 };
 use gamepalate_core::config::Config;
@@ -17,14 +18,23 @@ pub fn run(data_dir: &Path) -> anyhow::Result<()> {
     };
     let transport = Transport::new(steam_api_key())?;
     let runtime = tokio::runtime::Runtime::new()?;
+    let audience = {
+        let data_dir = data_dir.to_path_buf();
+        runtime.spawn(async move { download_audience(&data_dir).await })
+    };
+    let result = update(&runtime, data_dir, &transport, &config);
+    let _ = runtime.block_on(audience);
+    result
+}
 
+fn update(
+    runtime: &tokio::runtime::Runtime,
+    data_dir: &Path,
+    transport: &Transport,
+    config: &Config,
+) -> anyhow::Result<()> {
     let updated = runtime
-        .block_on(update_catalog(
-            data_dir,
-            &transport,
-            &config,
-            print_progress,
-        ))
+        .block_on(update_catalog(data_dir, transport, config, print_progress))
         .map_err(update_error)?;
     print_updated(&updated);
     if updated.full || updated.renewal.is_some() {
@@ -32,7 +42,7 @@ pub fn run(data_dir: &Path) -> anyhow::Result<()> {
     }
 
     let renewed = runtime
-        .block_on(renew_catalog(data_dir, &transport, &config, print_progress))
+        .block_on(renew_catalog(data_dir, transport, config, print_progress))
         .map_err(update_error)?;
     print_updated(&renewed);
     Ok(())

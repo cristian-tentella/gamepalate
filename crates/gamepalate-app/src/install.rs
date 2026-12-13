@@ -587,7 +587,7 @@ fn extract(archive: &Path, into: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

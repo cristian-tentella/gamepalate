@@ -7,6 +7,8 @@ use serde_json::Value;
 const RELEASES_URL: &str =
     "https://github.com/cristian-tentella/gamepalate/releases/latest/download";
 const RELEASES_URL_VARIABLE: &str = "GAMEPALATE_RELEASES_URL";
+const DATA_URL: &str = "https://github.com/cristian-tentella/gamepalate/releases/download/data";
+const DATA_URL_VARIABLE: &str = "GAMEPALATE_DATA_URL";
 const RELEASE_PAGE_URL: &str = "https://github.com/cristian-tentella/gamepalate/releases/tag";
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 const UNINSTALLER: &str = "unins000.exe";
@@ -91,11 +93,20 @@ pub enum CheckError {
 }
 
 pub fn releases_url() -> String {
-    env::var(RELEASES_URL_VARIABLE)
+    url_from(RELEASES_URL_VARIABLE, RELEASES_URL)
+}
+
+/// Where the data release is, with the audience table and its index.
+pub fn data_url() -> String {
+    url_from(DATA_URL_VARIABLE, DATA_URL)
+}
+
+fn url_from(variable: &str, default: &str) -> String {
+    env::var(variable)
         .ok()
         .filter(|url| !url.trim().is_empty())
         .map_or_else(
-            || RELEASES_URL.to_string(),
+            || default.to_string(),
             |url| url.trim().trim_end_matches('/').to_string(),
         )
 }

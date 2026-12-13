@@ -1,5 +1,6 @@
 pub mod account;
 pub mod app;
+pub mod audience_file;
 mod avif;
 mod capsules;
 pub mod catalog_file;
@@ -11,6 +12,7 @@ mod details;
 pub mod discover;
 mod discover_place;
 mod discover_queue;
+mod download;
 pub mod families;
 mod images;
 pub mod install;
