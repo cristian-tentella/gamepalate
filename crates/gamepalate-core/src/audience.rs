@@ -10,6 +10,8 @@ pub struct Audience {
     columns: usize,
     ids: Vec<AppId>,
     values: Vec<f32>,
+    means: Vec<f64>,
+    variances: Vec<f64>,
 }
 
 impl Audience {
@@ -22,11 +24,14 @@ impl Audience {
             return None;
         }
 
+        let (means, variances) = means_and_variances(&values, columns);
         Some(Audience {
             date,
             columns,
             ids,
             values,
+            means,
+            variances,
         })
     }
 
@@ -51,10 +56,43 @@ impl Audience {
         &self.ids
     }
 
+    /// The mean of each column over all the games of the table.
+    pub fn means(&self) -> &[f64] {
+        &self.means
+    }
+
+    /// The variance of each column over all the games of the table.
+    pub fn variances(&self) -> &[f64] {
+        &self.variances
+    }
+
     pub fn get(&self, id: AppId) -> Option<&[f32]> {
         let i = self.ids.binary_search(&id).ok()?;
         Some(&self.values[i * self.columns..(i + 1) * self.columns])
     }
+}
+
+fn means_and_variances(values: &[f32], columns: usize) -> (Vec<f64>, Vec<f64>) {
+    let rows = || values.chunks_exact(columns);
+    let n = rows().len().max(1) as f64;
+
+    let mut sums = vec![0.0; columns];
+    for row in rows() {
+        for (sum, &x) in sums.iter_mut().zip(row) {
+            *sum += f64::from(x);
+        }
+    }
+    let means: Vec<f64> = sums.iter().map(|sum| sum / n).collect();
+
+    let mut squares = vec![0.0; columns];
+    for row in rows() {
+        for ((square, mean), &x) in squares.iter_mut().zip(&means).zip(row) {
+            *square += (f64::from(x) - mean).powi(2);
+        }
+    }
+    let variances = squares.iter().map(|square| square / n).collect();
+
+    (means, variances)
 }
 
 /// One game's numbers in a shared table: a pointer and a row, never a copy.
@@ -152,6 +190,21 @@ mod tests {
             [-0.6, 0.8]
         );
         assert!(AudienceRow::new(&table, AppId(10)).is_none());
+    }
+
+    #[test]
+    fn each_column_has_its_mean_and_variance() {
+        let table = Audience::new(0, 2, ids(&[1, 2]), vec![1.0, 5.0, 3.0, 5.0]).unwrap();
+        assert_eq!(table.means(), [2.0, 5.0]);
+        assert_eq!(table.variances(), [1.0, 0.0]);
+
+        let one = Audience::new(0, 2, ids(&[1]), vec![1.0, -5.0]).unwrap();
+        assert_eq!(one.means(), [1.0, -5.0]);
+        assert_eq!(one.variances(), [0.0, 0.0]);
+
+        let none = Audience::new(0, 2, Vec::new(), Vec::new()).unwrap();
+        assert_eq!(none.means(), [0.0, 0.0]);
+        assert_eq!(none.variances(), [0.0, 0.0]);
     }
 
     #[test]
