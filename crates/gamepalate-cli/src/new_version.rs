@@ -200,15 +200,20 @@ mod tests {
         }
     }
 
+    fn gui_asset(version: &str) -> String {
+        format!("gamepalate-{version}-windows-x64-portable.exe")
+    }
+
     fn release(version: &str) -> FakeRelease {
         let hash: String = Sha256::digest(b"new gui")
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
+        let asset = gui_asset(version);
         let files = [
             ("version.json", format!(r#"{{"version":"{version}"}}"#)),
-            ("SHA256SUMS.txt", format!("{hash}  gamepalate.exe\n")),
-            ("gamepalate.exe", "new gui".to_string()),
+            ("SHA256SUMS.txt", format!("{hash}  {asset}\n")),
+            (asset.as_str(), "new gui".to_string()),
         ];
         FakeRelease {
             files: files
@@ -323,8 +328,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (target, app) = portable(root.path());
         let mut fake = release("99.0.0");
-        fake.files
-            .insert("gamepalate.exe".to_string(), b"tampered".to_vec());
+        fake.files.insert(gui_asset("99.0.0"), b"tampered".to_vec());
 
         let (result, _) = ran(&fake, Some(target), &root.path().join("data"), true).await;
 

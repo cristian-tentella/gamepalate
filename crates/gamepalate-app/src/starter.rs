@@ -46,15 +46,15 @@ impl From<DownloadError> for StarterError {
 }
 
 /// The apps a first download asks before the others: the Library, then the
-/// popular apps of the starter catalog of the release, with its tag
+/// popular apps of the starter catalog of the data release, with its tag
 /// frequencies. Without the starter catalog there is no first part.
 pub(crate) async fn first_part<S: Get, F: Fetch>(
     steam: &S,
     fetch: &F,
-    releases_url: &str,
+    data_url: &str,
     steam_id: Option<SteamId>,
 ) -> Option<StarterCatalog> {
-    let starter = starter_catalog(fetch, releases_url)
+    let starter = starter_catalog(fetch, data_url)
         .await
         .inspect_err(failed(
             "could not read the starter catalog, downloading the catalog at once",
@@ -82,9 +82,9 @@ pub(crate) async fn first_part<S: Get, F: Fetch>(
 
 async fn starter_catalog<F: Fetch>(
     fetch: &F,
-    releases_url: &str,
+    data_url: &str,
 ) -> Result<StarterCatalog, StarterError> {
-    let url = release_asset_url(releases_url, FILE);
+    let url = release_asset_url(data_url, FILE);
     let bytes = timeout(
         TIMEOUT,
         download_limited(fetch, &url, STARTER_CATALOG_MAX_BYTES),
