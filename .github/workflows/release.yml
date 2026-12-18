@@ -89,10 +89,8 @@ jobs:
       - name: Version file
         run: |
           printf '{ "version": "%s" }\n' "${TAG#v}" > dist/version.json
-      # gamepalate 0.42.0 and earlier look for these names to install the new version, and for the
-      # starter catalog in the latest release
+      # gamepalate 0.42.0 and earlier look for these names in the latest release to install it
       - name: Names for the earlier versions
-        if: github.ref_name == 'v0.43.0'
         working-directory: dist
         run: |
           version="${TAG#v}"
@@ -103,6 +101,7 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
+      # gamepalate 0.42.0 and earlier look for it in the latest release
       - name: Starter catalog for the earlier versions
         if: github.ref_name == 'v0.43.0'
         run: gh release download data --repo "$GITHUB_REPOSITORY" --pattern starter-catalog.txt --dir dist
