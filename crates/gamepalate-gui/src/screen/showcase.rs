@@ -18,7 +18,7 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Block, GameDetails, GameTagsView, Gamepalate, TrailerPlace,
+    AppId, Block, GameDetails, GameTagsView, Gamepalate, PlaytimeBand, TrailerPlace,
     reviews::{ReviewPage, ReviewQuery},
 };
 use iced::{
@@ -64,6 +64,7 @@ const SHEET_INSET: f32 = 40.0;
 const SHEET_MARGIN: f32 = 32.0;
 // About a space at the size of the notes, between two tags.
 const TAG_SPACING: f32 = 4.0;
+const BAND_ICON_GAP: f32 = 3.0;
 // Between two lines of small text that go together, and the lines of the tags when they wrap.
 pub const LINE_SPACING: f32 = 4.0;
 // Between the keys of the sheets and the features.
@@ -633,7 +634,10 @@ impl Showcase {
 
     /// The year, the developers and the tags, small, as a few lines under the name.
     pub fn facts<'a>(&'a self, id: AppId, tags: &[String]) -> Option<Element<'a, Message>> {
-        self.pages.details(id).map(|details| facts(details, tags))
+        let band = self.gamepalate.playtime_band(id);
+        self.pages
+            .details(id)
+            .map(|details| facts(details, band, tags))
     }
 
     /// The keys of the sheets as one button, then the features; `compact` for a narrow column.
@@ -648,7 +652,8 @@ impl Showcase {
 
     /// The year and the developers in one small line, with Early Access when it is.
     pub fn byline(&self, id: AppId) -> Option<Element<'_, Message>> {
-        self.pages.details(id).map(byline)
+        let band = self.gamepalate.playtime_band(id);
+        self.pages.details(id).map(|details| byline(details, band))
     }
 
     /// The keys of the sheets under the thumbnails, as text after their keys, Features last.
@@ -710,14 +715,65 @@ impl Showcase {
     }
 }
 
-fn byline(details: &GameDetails) -> Element<'_, Message> {
+/// The pieces of the line under the name: the year and the developers, then the playtime. With a
+/// playtime the pieces break between one another, so the clock never ends a line alone.
+fn pieces<'a, M: Clone + 'a>(
+    line: Option<String>,
+    band: Option<PlaytimeBand>,
+    dot_after: bool,
+) -> Vec<Element<'a, M>> {
+    let line = line.map(|line| {
+        let line = if band.is_some() {
+            before_band(&line)
+        } else {
+            line
+        };
+        text(line).size(font::NOTE_SIZE).style(style::muted).into()
+    });
+    let band = band.map(|band| {
+        let band = tooltip(
+            row![
+                text(font::SCHEDULE)
+                    .font(font::ICONS)
+                    .size(font::NOTE_SIZE)
+                    .style(style::muted),
+                text(format::playtime_band(band))
+                    .size(font::NOTE_SIZE)
+                    .style(style::muted),
+            ]
+            .spacing(BAND_ICON_GAP)
+            .align_y(Center),
+            container(text("Typical playtime of players who recommend it").size(font::NOTE_SIZE))
+                .padding([6, 10])
+                .style(style::popup),
+            tooltip::Position::Bottom,
+        );
+
+        if dot_after {
+            row![band, text("·").size(font::NOTE_SIZE).style(style::muted)]
+                .spacing(TAG_SPACING)
+                .into()
+        } else {
+            band.into()
+        }
+    });
+
+    line.into_iter().chain(band).collect()
+}
+
+/// A space that does not break, so the dot never goes down alone.
+fn before_band(line: &str) -> String {
+    format!("{line}\u{a0}·")
+}
+
+fn byline(details: &GameDetails, band: Option<PlaytimeBand>) -> Element<'_, Message> {
     let store = &details.store;
     let line = format::byline(
         format::year(store.release_date),
         format::developers(&store.developers),
     );
     let early_access = store.is_early_access.then(|| {
-        text(if line.is_some() {
+        text(if line.is_some() && band.is_none() {
             " · Early Access"
         } else {
             "Early Access"
@@ -725,21 +781,37 @@ fn byline(details: &GameDetails) -> Element<'_, Message> {
         .size(font::NOTE_SIZE)
         .style(style::accent)
     });
+    let (spacing, line_spacing) = if band.is_some() {
+        (TAG_SPACING, LINE_SPACING)
+    } else {
+        (0.0, 0.0)
+    };
 
-    row![]
-        .push(line.map(|line| text(line).size(font::NOTE_SIZE).style(style::muted)))
+    row(pieces(line, band, early_access.is_some()))
         .push(early_access)
+        .spacing(spacing)
         .wrap()
+        .vertical_spacing(line_spacing)
         .into()
 }
 
-fn facts<'a>(details: &'a GameDetails, tags: &[String]) -> Element<'a, Message> {
+fn facts<'a>(
+    details: &'a GameDetails,
+    band: Option<PlaytimeBand>,
+    tags: &[String],
+) -> Element<'a, Message> {
     let store = &details.store;
-    let byline = format::byline(
+    let line = format::byline(
         format::year(store.release_date),
         format::developers(&store.developers),
-    )
-    .map(|byline| text(byline).size(font::NOTE_SIZE).style(style::muted));
+    );
+    let spacing = if band.is_some() { TAG_SPACING } else { 0.0 };
+    let byline = (line.is_some() || band.is_some()).then(|| {
+        row(pieces(line, band, false))
+            .spacing(spacing)
+            .wrap()
+            .vertical_spacing(LINE_SPACING)
+    });
     let early_access = store.is_early_access.then(|| {
         text("Early Access")
             .size(font::NOTE_SIZE)
@@ -982,6 +1054,182 @@ mod tests {
     fn open(popups: &mut Popups, popup: Popup) {
         popups.toggle(popup, true);
         popups.pictured(Some(picture()));
+    }
+
+    #[test]
+    fn the_line_has_a_piece_only_for_what_is_there() {
+        let line = || Some("2019 · Mobius Digital".to_string());
+        let band = Some(PlaytimeBand::From20To50);
+
+        assert_eq!(pieces::<Message>(line(), None, false).len(), 1);
+        assert_eq!(pieces::<Message>(None, None, true).len(), 0);
+        assert_eq!(pieces::<Message>(line(), band, false).len(), 2);
+        assert_eq!(pieces::<Message>(None, band, true).len(), 1);
+    }
+
+    fn load_fonts() {
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap();
+        for bytes in [font::REGULAR_BYTES, font::ICONS_BYTES] {
+            fonts.load_font(bytes.into());
+        }
+    }
+
+    /// The renderer of the app without a window, with its fonts.
+    async fn renderer() -> iced::Renderer {
+        load_fonts();
+
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            font::REGULAR,
+            iced::Pixels(14.0),
+            Some("tiny-skia"),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn laid_out(
+        mut element: Element<'_, Message>,
+        renderer: &iced::Renderer,
+        width: f32,
+    ) -> iced::advanced::layout::Node {
+        let mut tree = iced::advanced::widget::Tree::new(&element);
+        let limits = iced::advanced::layout::Limits::new(
+            iced::Size::ZERO,
+            iced::Size::new(width, f32::INFINITY),
+        );
+        element.as_widget_mut().layout(&mut tree, renderer, &limits)
+    }
+
+    const LONG: &str = "2019 · QLOC, Shiver, NetherRealm Studios";
+
+    fn long_details(is_early_access: bool) -> GameDetails {
+        GameDetails {
+            store: gamepalate_app::ItemDetails {
+                short_description: None,
+                developers: ["QLOC", "Shiver", "NetherRealm Studios"]
+                    .map(str::to_string)
+                    .to_vec(),
+                release_date: Some(gamepalate_app::Timestamp(1_555_977_600_000)),
+                header_url: None,
+                screenshot_urls: Vec::new(),
+                trailers: Vec::new(),
+                player_categories: Vec::new(),
+                controller: None,
+                italian: None,
+                steam_deck: None,
+                is_early_access,
+            },
+            modes: Vec::new(),
+            deck: Vec::new(),
+            protondb: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_clock_and_the_band_stay_together_at_any_width() {
+        let renderer = renderer().await;
+        let details = long_details(false);
+        let band = || Some(PlaytimeBand::From20To50);
+        let one_line = laid_out(
+            text("20–50 h").size(font::NOTE_SIZE).into(),
+            &renderer,
+            999.0,
+        )
+        .size()
+        .height;
+        let mut wrapped = 0;
+        let mut beside = 0;
+
+        for width in 80..420 {
+            let width = width as f32;
+            let facts = laid_out(facts(&details, band(), &[]), &renderer, width);
+            for line in [
+                laid_out(byline(&details, band()), &renderer, width),
+                facts.children()[0].clone(),
+            ] {
+                let [names, band] = line.children() else {
+                    panic!("{width}: {line:?}");
+                };
+                let [icon, hours] = band.children() else {
+                    panic!("{width}: {band:?}");
+                };
+
+                assert!(icon.bounds().x < hours.bounds().x, "{width}");
+                assert_eq!(hours.bounds().height, one_line, "{width}");
+                assert_eq!(band.bounds().height, one_line, "{width}");
+                assert!(band.bounds().x + band.bounds().width <= width, "{width}");
+                if band.bounds().x == 0.0 {
+                    let below = names.bounds().y + names.bounds().height + LINE_SPACING;
+                    assert_eq!(band.bounds().y, below, "{width}");
+                    wrapped += 1;
+                } else {
+                    assert_eq!(band.bounds().y, 0.0, "{width}");
+                    beside += 1;
+                }
+            }
+        }
+        assert!(wrapped > 0 && beside > 0);
+    }
+
+    #[test]
+    fn the_dot_before_the_band_never_takes_a_line_for_itself() {
+        use iced::advanced::{
+            graphics::text::Paragraph,
+            text::{self, Paragraph as _},
+        };
+
+        load_fonts();
+        let line = before_band(LONG);
+
+        for width in 80..420 {
+            let paragraph = Paragraph::with_text(text::Text {
+                content: line.as_str(),
+                bounds: iced::Size::new(width as f32, f32::INFINITY),
+                size: font::NOTE_SIZE.into(),
+                line_height: text::LineHeight::default(),
+                font: font::REGULAR,
+                align_x: text::Alignment::Default,
+                align_y: iced::alignment::Vertical::Top,
+                shaping: text::Shaping::default(),
+                wrapping: text::Wrapping::default(),
+            });
+            let last = paragraph.buffer().layout_runs().last().unwrap();
+            let start = last.glyphs.first().unwrap().start;
+
+            assert!(last.text[start..].chars().count() > 2, "{width}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_band_the_line_is_the_one_of_before() {
+        let renderer = renderer().await;
+        let details = long_details(true);
+        let old = |width| {
+            let line: Element<'_, Message> = row![
+                text(LONG).size(font::NOTE_SIZE),
+                text(" · Early Access").size(font::NOTE_SIZE),
+            ]
+            .wrap()
+            .into();
+            laid_out(line, &renderer, width)
+        };
+        let names = |width| laid_out(text(LONG).size(font::NOTE_SIZE).into(), &renderer, width);
+
+        for width in 80..420 {
+            let width = width as f32;
+            let line = laid_out(byline(&details, None), &renderer, width);
+            assert_eq!(format!("{line:?}"), format!("{:?}", old(width)), "{width}");
+
+            let facts = laid_out(facts(&details, None, &[]), &renderer, width);
+            assert_eq!(facts.children()[0].size(), names(width).size(), "{width}");
+            assert_eq!(
+                facts.children()[1].bounds().y,
+                names(width).size().height + LINE_SPACING,
+                "{width}"
+            );
+        }
     }
 
     #[test]

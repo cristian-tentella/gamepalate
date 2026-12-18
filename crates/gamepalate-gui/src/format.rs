@@ -1,7 +1,7 @@
 use gamepalate_app::{
     Blame, Controller, Cost, Currency, DiscoverPlace, EndsIn, FewReviews, KnownFrom, LeftOut,
-    LooseningKind, Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews, SearchOptions,
-    SteamDeck, Timestamp, VoteKind, ends_in, reviews::Review, settings::KeySource,
+    LooseningKind, PlaytimeBand, Price, ProtonDb, ProtonTier, ReleasePrecision, Reviews,
+    SearchOptions, SteamDeck, Timestamp, VoteKind, ends_in, reviews::Review, settings::KeySource,
 };
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -463,6 +463,16 @@ pub fn byline(year: Option<String>, developers: Option<String>) -> Option<String
     match (year, developers) {
         (Some(year), Some(developers)) => Some(format!("{year} · {developers}")),
         (year, developers) => year.or(developers),
+    }
+}
+
+pub fn playtime_band(band: PlaytimeBand) -> &'static str {
+    match band {
+        PlaytimeBand::Under5 => "Under 5 h",
+        PlaytimeBand::From5To10 => "5–10 h",
+        PlaytimeBand::From10To20 => "10–20 h",
+        PlaytimeBand::From20To50 => "20–50 h",
+        PlaytimeBand::Over50 => "Over 50 h",
     }
 }
 
@@ -1419,6 +1429,19 @@ mod tests {
         assert_eq!(byline(None, developers()).unwrap(), "Cyanide Studio");
         assert_eq!(byline(Some("2018".to_string()), None).unwrap(), "2018");
         assert_eq!(byline(None, None), None);
+    }
+
+    #[test]
+    fn each_playtime_band_has_its_text() {
+        for (band, text) in [
+            (PlaytimeBand::Under5, "Under 5 h"),
+            (PlaytimeBand::From5To10, "5–10 h"),
+            (PlaytimeBand::From10To20, "10–20 h"),
+            (PlaytimeBand::From20To50, "20–50 h"),
+            (PlaytimeBand::Over50, "Over 50 h"),
+        ] {
+            assert_eq!(playtime_band(band), text);
+        }
     }
 
     #[test]

@@ -96,7 +96,7 @@ pub fn releases_url() -> String {
     url_from(RELEASES_URL_VARIABLE, RELEASES_URL)
 }
 
-/// Where the data release is, with the audience table and its index.
+/// Where the data release is, with the audience and playtime tables and their index.
 pub fn data_url() -> String {
     url_from(DATA_URL_VARIABLE, DATA_URL)
 }

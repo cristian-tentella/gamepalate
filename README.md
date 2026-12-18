@@ -63,7 +63,7 @@ On WSL2 (WSLg), the window shows only through X11 with the software renderer: ru
 
 Data lives in `%APPDATA%\gamepalate` on Windows and `~/.local/share/gamepalate` on Linux (config, votes, corrections, `catalog.sqlite`). Override with `GAMEPALATE_DATA_DIR`.
 
-`audience.bin`, in the same folder, has a few numbers per game about who plays it, computed from public Steam reviews by at least 50 people per game. It has no review text and no authors. gamepalate downloads it with the catalog, from the [data release](https://github.com/cristian-tentella/gamepalate/releases/tag/data).
+`audience.bin`, in the same folder, has a few numbers per game about who plays it, computed from public Steam reviews by at least 50 people per game. It has no review text and no authors. gamepalate downloads it with the catalog, from the [data release](https://github.com/cristian-tentella/gamepalate/releases/tag/data). `playtime.bin` comes the same way and has the typical playtime of each game, from at least 30 reviews that recommend it.
 
 The API key is stored in Windows Credential Manager, or on Linux in the desktop keyring (GNOME Keyring, KWallet) through Secret Service. It can also be read from `STEAM_API_KEY`, which is the way to go on desktops without a keyring, such as a bare i3 or Sway. Logs go to `logs/gamepalate.log` in the data folder (API keys and Steam IDs are redacted).
 

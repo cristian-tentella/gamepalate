@@ -54,7 +54,8 @@ use crate::{
     details::StoreDetails,
     families::{CreatedFamilies, families_on_open, renamed_choice},
     images::{ImageCache, cache_dir},
-    log::{audience_problem, failed, known_converted},
+    log::{audience_problem, failed, known_converted, playtime_problem},
+    playtime::{PlaytimeBand, playtime_band},
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
@@ -98,6 +99,7 @@ impl Gamepalate {
             load_data_files(&dir).inspect_err(failed("could not read the data files"))?;
         known_converted(files.known_converted);
         audience_problem(files.audience_problem.as_deref());
+        playtime_problem(files.playtime_problem.as_deref());
         let created_families = families_on_open(
             &dir.join(FAMILIES_FILE),
             &mut files,
@@ -217,6 +219,15 @@ impl Gamepalate {
                 price: game.price.map(|price| price.as_of(now)),
                 ..game.clone()
             })
+    }
+
+    /// How long people typically play the game, from `playtime.bin`. `None` without the file or
+    /// without the game in it.
+    pub fn playtime_band(&self, id: AppId) -> Option<PlaytimeBand> {
+        self.files
+            .playtimes
+            .get(id)
+            .map(|minutes| playtime_band(minutes.median))
     }
 
     /// Goes up at every change of the votes, lists, corrections or families: what a page made of them
