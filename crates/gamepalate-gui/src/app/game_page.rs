@@ -139,6 +139,7 @@ impl GamePage {
 
     pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) -> Task<Message> {
         self.gamepalate = Arc::clone(gamepalate);
+        self.showcase.use_gamepalate(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
         if let Some(game) = gamepalate.game_view(self.game.id) {
             self.game = game;
@@ -832,6 +833,23 @@ mod tests {
 
     fn today() -> Date {
         "2026-11-13".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_playtime_shows_after_the_update_at_startup() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open, open_with_playtime};
+
+        let dir = data_folder();
+        let gamepalate = open(dir.path());
+        let (mut page, _task) = GamePage::new(&gamepalate, GAME, None).unwrap();
+        assert_eq!(page.showcase.band(GAME), None);
+
+        let _task = page.use_gamepalate(&open_with_playtime(dir.path()));
+
+        assert_eq!(
+            page.showcase.band(GAME),
+            Some(gamepalate_app::PlaytimeBand::From20To50)
+        );
     }
 
     #[test]

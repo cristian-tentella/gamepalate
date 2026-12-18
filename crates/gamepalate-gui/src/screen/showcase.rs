@@ -286,6 +286,11 @@ impl Showcase {
         }
     }
 
+    /// A new facade after an update, with the same game shown.
+    pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) {
+        self.gamepalate = Arc::clone(gamepalate);
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let before = (self.item, self.zoomed);
         match message {
@@ -1039,6 +1044,92 @@ fn note<'a>(label: &'static str) -> Element<'a, Message> {
 
 fn sheet_note<'a, M: 'a>(label: &'static str) -> Element<'a, M> {
     text(label).size(BODY_SIZE).style(style::muted).into()
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::{collections::BTreeMap, fs, path::Path};
+
+    use gamepalate_app::{Currency, Price, Region, Reviews, Timestamp};
+    use gamepalate_core::{
+        catalog::{Catalog, Freshness},
+        game::Game,
+    };
+    use gamepalate_store::catalog::write_catalog;
+
+    use super::*;
+
+    pub const GAME: AppId = AppId(753640);
+
+    /// A data folder with one game and without `playtime.bin`.
+    pub fn data_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let game = Game {
+            id: GAME,
+            name: "Outer Wilds".to_string(),
+            price: Price {
+                original_cents: 2299,
+                discount: None,
+            },
+            reviews: Reviews {
+                total: 1000,
+                positive: 950,
+            },
+            is_early_access: false,
+            tags: Vec::new(),
+            developers: Vec::new(),
+            franchises: Vec::new(),
+            release_date: None,
+        };
+        let catalog = Catalog::new(
+            vec![game],
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Freshness {
+                prices_updated_at: Timestamp(0),
+                tags_updated_at: Timestamp(0),
+                region: Region::ITALY,
+            },
+            Currency::italian(),
+        );
+        write_catalog(
+            &dir.path().join("catalog.sqlite"),
+            &catalog,
+            &HashMap::new(),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "steam_id = \"76561198000000000\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("signals.json"),
+            r#"{"readAt":0,"library":[],"recent":[],"wishlist":[],"followed":[]}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    pub fn open(dir: &Path) -> Arc<Gamepalate> {
+        Arc::new(Gamepalate::open(Some(dir.to_path_buf())).unwrap())
+    }
+
+    /// What the update at startup does: the file comes in and the folder opens again.
+    pub fn open_with_playtime(dir: &Path) -> Arc<Gamepalate> {
+        let mut file = b"GPPLAYTM".to_vec();
+        for word in [1u32, 20261218, 1, GAME.0, 1200, 1785, 2586] {
+            file.extend(word.to_le_bytes());
+        }
+        fs::write(dir.join("playtime.bin"), file).unwrap();
+        open(dir)
+    }
+
+    impl Showcase {
+        pub fn band(&self, id: AppId) -> Option<PlaytimeBand> {
+            self.gamepalate.playtime_band(id)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -25,6 +25,8 @@ tokio = { version = "1", features = ["rt", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+gamepalate-core = { version = "0.44.0", path = "../gamepalate-core" }
+gamepalate-store = { version = "0.44.0", path = "../gamepalate-store" }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
