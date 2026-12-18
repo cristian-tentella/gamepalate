@@ -183,6 +183,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_opening_works_without_the_playtime_file_and_with_a_broken_one() {
+        use gamepalate_core::ids::AppId;
+        use gamepalate_store::playtime::PLAYTIME_FILE;
+
+        let (dir, steam) = ready_folder(&[(10, 180)]).await;
+        check_ready_with(dir.path(), &steam, true, NOW)
+            .await
+            .unwrap();
+        let open = || crate::Gamepalate::open(Some(dir.path().to_path_buf())).unwrap();
+        assert_eq!(open().playtime_band(AppId(10)), None);
+
+        let mut file = b"GPPLAYTM".to_vec();
+        for word in [1u32, 20261218, 1, 10, 300, 700, 1500] {
+            file.extend(word.to_le_bytes());
+        }
+        fs::write(dir.path().join(PLAYTIME_FILE), &file).unwrap();
+        assert_eq!(
+            open().playtime_band(AppId(10)),
+            Some(crate::PlaytimeBand::From10To20)
+        );
+        assert_eq!(open().playtime_band(AppId(11)), None);
+
+        fs::write(dir.path().join(PLAYTIME_FILE), &file[..file.len() - 3]).unwrap();
+        assert_eq!(open().playtime_band(AppId(10)), None);
+    }
+
+    #[tokio::test]
     async fn the_audience_survives_an_update_and_the_opening_after_it() {
         use gamepalate_core::ids::AppId;
         use gamepalate_store::audience::AUDIENCE_FILE;

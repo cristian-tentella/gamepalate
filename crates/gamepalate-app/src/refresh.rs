@@ -6,7 +6,7 @@ use gamepalate_steam::transport::{Get, Transport};
 use crate::{
     account::steam_api_key,
     app::{Gamepalate, OpenError},
-    audience_file::download_audience,
+    audience_file::download_data_tables,
     log::failed,
     ready::{ReadyError, check_ready_with},
     update::{
@@ -123,7 +123,7 @@ pub async fn refresh(
     let transport = Transport::new(steam_api_key()).map_err(UpdateError::from)?;
     let audience = async {
         if plan.prices {
-            download_audience(data_dir).await;
+            download_data_tables(data_dir).await;
         }
     };
     let (outcome, ()) = futures::join!(

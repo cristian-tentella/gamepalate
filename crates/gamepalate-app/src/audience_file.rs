@@ -6,8 +6,9 @@ use std::{
 };
 
 use gamepalate_steam::transport::Fetch;
-use gamepalate_store::audience::{
-    AUDIENCE_FILE, AudienceError, MAX_BYTES, load_audience, parse_audience,
+use gamepalate_store::{
+    audience::{self, AUDIENCE_FILE, load_audience, parse_audience},
+    playtime::{self, PLAYTIME_FILE, load_playtimes, parse_playtimes},
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -26,14 +27,14 @@ const INDEX_TIMEOUT: Duration = Duration::from_secs(10);
 const TABLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
-enum AudienceFileError {
+enum TableFileError {
     #[error(transparent)]
     Download(#[from] DownloadError),
 
     #[error("{url} did not answer in {}s", .limit.as_secs())]
     TimedOut { url: String, limit: Duration },
 
-    #[error("the index of the audience table is not valid: {0}")]
+    #[error("the index of the tables is not valid: {0}")]
     Index(&'static str),
 
     #[error("the table is {found} bytes, and the index says {expected}")]
@@ -43,7 +44,7 @@ enum AudienceFileError {
     Hash,
 
     #[error("the table is not valid: {0}")]
-    Table(#[from] AudienceError),
+    Table(String),
 
     #[error("the table is dated {found}, and the index says {expected}")]
     Date { expected: u32, found: u32 },
@@ -61,6 +62,7 @@ enum Renewed {
 
 enum Index {
     Off,
+    Absent,
     Table(Table),
 }
 
@@ -71,55 +73,120 @@ struct Table {
     sha256: String,
 }
 
-/// `renew_audience` with the real GitHub, for the callers outside the facade.
-pub async fn download_audience(data_dir: &Path) {
-    renew_audience(data_dir, &reqwest::Client::new(), &data_url()).await;
+/// Which table a renewal is about: its field in the index, its file in the data folder, and how to
+/// read what is there.
+struct Kind {
+    name: &'static str,
+    file: &'static str,
+    max_bytes: u64,
+    failed: &'static str,
+    current: fn(&Path) -> Option<u32>,
+    check: fn(&[u8]) -> Result<u32, String>,
+    // The index of today has no playtime field, and that is not a problem.
+    optional: bool,
 }
 
-/// Brings `audience.bin` up to date with the data release. A failure goes to
-/// the log and leaves the table that is there; only an index with `"audience":
-/// null` takes it away.
-pub(crate) async fn renew_audience<F: Fetch>(data_dir: &Path, fetch: &F, data_url: &str) {
-    match renewed(data_dir, fetch, data_url).await {
-        Ok(Renewed::Current) => {}
-        Ok(Renewed::Replaced { date }) => tracing::info!("audience table of {date} downloaded"),
-        Ok(Renewed::Removed) => tracing::info!("audience table removed: the data release has none"),
-        Err(error) => failed("could not renew the audience table")(&error),
+const AUDIENCE: Kind = Kind {
+    name: "audience",
+    file: AUDIENCE_FILE,
+    max_bytes: audience::MAX_BYTES,
+    failed: "could not renew the audience table",
+    current: |path| load_audience(path).ok().flatten().map(|table| table.date()),
+    check: |bytes| {
+        parse_audience(bytes)
+            .map(|table| table.date())
+            .map_err(|error| error.to_string())
+    },
+    optional: false,
+};
+
+const PLAYTIME: Kind = Kind {
+    name: "playtime",
+    file: PLAYTIME_FILE,
+    max_bytes: playtime::MAX_BYTES,
+    failed: "could not renew the playtime table",
+    current: |path| {
+        load_playtimes(path)
+            .ok()
+            .flatten()
+            .map(|table| table.date())
+    },
+    check: |bytes| {
+        parse_playtimes(bytes)
+            .map(|table| table.date())
+            .map_err(|error| error.to_string())
+    },
+    optional: true,
+};
+
+/// `renew_tables` with the real GitHub, for the callers outside the facade.
+pub async fn download_data_tables(data_dir: &Path) {
+    renew_tables(data_dir, &reqwest::Client::new(), &data_url()).await;
+}
+
+/// Brings `audience.bin` and `playtime.bin` up to date with the data release. The index is
+/// downloaded once and each table goes its own way: a failure goes to the log and leaves the table
+/// that is there, and never stops the other. Only an index with `null` for a table takes it away.
+pub(crate) async fn renew_tables<F: Fetch>(data_dir: &Path, fetch: &F, data_url: &str) {
+    let index = match fetch_index(fetch, data_url).await {
+        Ok(index) => index,
+        Err(error) => {
+            failed(AUDIENCE.failed)(&error);
+            failed(PLAYTIME.failed)(&error);
+            return;
+        }
+    };
+    for kind in [&AUDIENCE, &PLAYTIME] {
+        match renewed(kind, data_dir, fetch, data_url, &index).await {
+            Ok(Renewed::Current) => {}
+            Ok(Renewed::Replaced { date }) => {
+                tracing::info!("{} table of {date} downloaded", kind.name);
+            }
+            Ok(Renewed::Removed) => {
+                tracing::info!("{} table removed: the data release has none", kind.name);
+            }
+            Err(error) => failed(kind.failed)(&error),
+        }
     }
 }
 
+async fn fetch_index<F: Fetch>(fetch: &F, data_url: &str) -> Result<Vec<u8>, TableFileError> {
+    let url = release_asset_url(data_url, INDEX_FILE);
+    limited(fetch, &url, INDEX_MAX_BYTES, INDEX_TIMEOUT).await
+}
+
 async fn renewed<F: Fetch>(
+    kind: &Kind,
     data_dir: &Path,
     fetch: &F,
     data_url: &str,
-) -> Result<Renewed, AudienceFileError> {
-    let path = data_dir.join(AUDIENCE_FILE);
-    let url = release_asset_url(data_url, INDEX_FILE);
-    let bytes = limited(fetch, &url, INDEX_MAX_BYTES, INDEX_TIMEOUT).await?;
-    let table = match parse_index(&bytes)? {
+    index: &[u8],
+) -> Result<Renewed, TableFileError> {
+    let path = data_dir.join(kind.file);
+    let table = match parse_index(kind, index)? {
         Index::Off => return remove(&path),
+        Index::Absent => return Ok(Renewed::Current),
         Index::Table(table) => table,
     };
 
-    let current = load_audience(&path).ok().flatten();
-    if current.is_some_and(|current| current.date() == table.date) {
+    if (kind.current)(&path) == Some(table.date) {
         return Ok(Renewed::Current);
     }
 
     let url = release_asset_url(data_url, &table.file);
-    let bytes = limited(fetch, &url, MAX_BYTES as usize, TABLE_TIMEOUT).await?;
+    let bytes = limited(fetch, &url, kind.max_bytes as usize, TABLE_TIMEOUT).await?;
     if bytes.len() as u64 != table.bytes {
-        return Err(AudienceFileError::Length {
+        return Err(TableFileError::Length {
             expected: table.bytes,
             found: bytes.len(),
         });
     }
     if hex(&Sha256::digest(&bytes)) != table.sha256 {
-        return Err(AudienceFileError::Hash);
+        return Err(TableFileError::Hash);
     }
-    let found = parse_audience(&bytes)?.date();
+    let found = (kind.check)(&bytes).map_err(TableFileError::Table)?;
     if found != table.date {
-        return Err(AudienceFileError::Date {
+        return Err(TableFileError::Date {
             expected: table.date,
             found,
         });
@@ -134,28 +201,30 @@ async fn limited<F: Fetch>(
     url: &str,
     max_bytes: usize,
     limit: Duration,
-) -> Result<Vec<u8>, AudienceFileError> {
+) -> Result<Vec<u8>, TableFileError> {
     timeout(limit, download_limited(fetch, url, max_bytes))
         .await
-        .map_err(|_| AudienceFileError::TimedOut {
+        .map_err(|_| TableFileError::TimedOut {
             url: url.to_string(),
             limit,
         })?
         .map_err(Into::into)
 }
 
-fn parse_index(bytes: &[u8]) -> Result<Index, AudienceFileError> {
-    let shape = AudienceFileError::Index;
+fn parse_index(kind: &Kind, bytes: &[u8]) -> Result<Index, TableFileError> {
+    let shape = TableFileError::Index;
     let index: Value = serde_json::from_slice(bytes).map_err(|_| shape("it is not JSON"))?;
-    let audience = index
-        .as_object()
-        .and_then(|index| index.get("audience"))
-        .ok_or(shape("it has no audience field"))?;
-    if audience.is_null() {
+    let entry = index.as_object().and_then(|index| index.get(kind.name));
+    let entry = match entry {
+        Some(entry) => entry,
+        None if kind.optional && index.is_object() => return Ok(Index::Absent),
+        None => return Err(shape("it has no field for the table")),
+    };
+    if entry.is_null() {
         return Ok(Index::Off);
     }
 
-    let field = |name| audience.get(name).ok_or(shape("a field is missing"));
+    let field = |name| entry.get(name).ok_or(shape("a field is missing"));
     let file = field("file")?
         .as_str()
         .filter(|file| is_plain_name(file))
@@ -166,7 +235,7 @@ fn parse_index(bytes: &[u8]) -> Result<Index, AudienceFileError> {
         .ok_or(shape("the date is not a number"))?;
     let bytes = field("bytes")?
         .as_u64()
-        .filter(|bytes| *bytes <= MAX_BYTES)
+        .filter(|bytes| *bytes <= kind.max_bytes)
         .ok_or(shape("the size is not a number up to the limit"))?;
     let sha256 = field("sha256")?
         .as_str()
@@ -192,22 +261,22 @@ fn is_plain_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn remove(path: &Path) -> Result<Renewed, AudienceFileError> {
+fn remove(path: &Path) -> Result<Renewed, TableFileError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(Renewed::Removed),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Renewed::Current),
-        Err(source) => Err(AudienceFileError::Disk {
+        Err(source) => Err(TableFileError::Disk {
             path: path.to_path_buf(),
             source,
         }),
     }
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), AudienceFileError> {
+fn write(path: &Path, bytes: &[u8]) -> Result<(), TableFileError> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
-    let disk = |source| AudienceFileError::Disk {
+    let disk = |source| TableFileError::Disk {
         path: path.to_path_buf(),
         source,
     };
@@ -339,13 +408,22 @@ mod tests {
         names
     }
 
-    async fn renew(dir: &Path, fetch: &FakeGithub) -> Result<Renewed, AudienceFileError> {
-        renewed(dir, fetch, DATA).await
+    async fn renew(dir: &Path, fetch: &FakeGithub) -> Result<Renewed, TableFileError> {
+        renew_kind(&AUDIENCE, dir, fetch).await
+    }
+
+    async fn renew_kind(
+        kind: &Kind,
+        dir: &Path,
+        fetch: &FakeGithub,
+    ) -> Result<Renewed, TableFileError> {
+        let index = fetch_index(fetch, DATA).await?;
+        renewed(kind, dir, fetch, DATA, &index).await
     }
 
     /// The error cases: the table that was there stays as it was, with no
     /// temporary file next to it.
-    async fn keeps_the_old_table(fetch: FakeGithub) -> AudienceFileError {
+    async fn keeps_the_old_table(fetch: FakeGithub) -> TableFileError {
         let old = table(20261101);
         let dir = data_dir_with(&old);
 
@@ -446,7 +524,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::Index(_)));
+        assert!(matches!(error, TableFileError::Index(_)));
     }
 
     #[tokio::test]
@@ -463,7 +541,7 @@ mod tests {
 
             let error = keeps_the_old_table(fetch).await;
 
-            assert!(matches!(error, AudienceFileError::Index(_)), "{body}");
+            assert!(matches!(error, TableFileError::Index(_)), "{body}");
         }
     }
 
@@ -475,7 +553,7 @@ mod tests {
         for (name, value) in [
             ("date", serde_json::json!("20261213")),
             ("date", serde_json::json!(-1)),
-            ("bytes", serde_json::json!(MAX_BYTES + 1)),
+            ("bytes", serde_json::json!(audience::MAX_BYTES + 1)),
             ("sha256", serde_json::json!("abc")),
             ("sha256", serde_json::json!("z".repeat(64))),
             ("file", serde_json::json!(7)),
@@ -487,7 +565,7 @@ mod tests {
 
             let error = keeps_the_old_table(fetch).await;
 
-            assert!(matches!(error, AudienceFileError::Index(_)), "{name}");
+            assert!(matches!(error, TableFileError::Index(_)), "{name}");
         }
     }
 
@@ -497,7 +575,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AudienceFileError::Download(DownloadError::Status { .. })
+            TableFileError::Download(DownloadError::Status { .. })
         ));
     }
 
@@ -510,7 +588,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AudienceFileError::Download(DownloadError::Status { .. })
+            TableFileError::Download(DownloadError::Status { .. })
         ));
     }
 
@@ -524,7 +602,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::Length { .. }));
+        assert!(matches!(error, TableFileError::Length { .. }));
     }
 
     #[tokio::test]
@@ -539,7 +617,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::Hash));
+        assert!(matches!(error, TableFileError::Hash));
     }
 
     #[tokio::test]
@@ -553,7 +631,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::Table(_)));
+        assert!(matches!(error, TableFileError::Table(_)));
     }
 
     #[tokio::test]
@@ -568,7 +646,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AudienceFileError::Date {
+            TableFileError::Date {
                 expected: 20261213,
                 found: 20261214
             }
@@ -577,9 +655,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_table_that_is_too_big_stops_the_download() {
-        let big = vec![0u8; MAX_BYTES as usize + 1];
+        let big = vec![0u8; audience::MAX_BYTES as usize + 1];
         let index = serde_json::json!({ "audience": {
-            "file": NAME, "date": 20261213, "bytes": MAX_BYTES, "sha256": "a".repeat(64),
+            "file": NAME, "date": 20261213, "bytes": audience::MAX_BYTES, "sha256": "a".repeat(64),
         } })
         .to_string()
         .into_bytes();
@@ -589,7 +667,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AudienceFileError::Download(DownloadError::TooLarge { .. })
+            TableFileError::Download(DownloadError::TooLarge { .. })
         ));
     }
 
@@ -601,7 +679,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AudienceFileError::Download(DownloadError::TooLarge { .. })
+            TableFileError::Download(DownloadError::TooLarge { .. })
         ));
     }
 
@@ -630,7 +708,7 @@ mod tests {
 
             let error = renew(dir.path(), &fetch).await.unwrap_err();
 
-            assert!(matches!(error, AudienceFileError::Index(_)), "{name}");
+            assert!(matches!(error, TableFileError::Index(_)), "{name}");
             assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")], "{name}");
             assert_eq!(fs::read(dir.path().join(AUDIENCE_FILE)).unwrap(), old);
         }
@@ -643,7 +721,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::TimedOut { .. }));
+        assert!(matches!(error, TableFileError::TimedOut { .. }));
         assert_eq!(start.elapsed(), INDEX_TIMEOUT);
     }
 
@@ -658,7 +736,7 @@ mod tests {
 
         let error = keeps_the_old_table(fetch).await;
 
-        assert!(matches!(error, AudienceFileError::TimedOut { .. }));
+        assert!(matches!(error, TableFileError::TimedOut { .. }));
         assert_eq!(start.elapsed(), TABLE_TIMEOUT);
     }
 
@@ -670,7 +748,7 @@ mod tests {
 
         let error = write(&path, &table(20261213)).unwrap_err();
 
-        assert!(matches!(error, AudienceFileError::Disk { .. }));
+        assert!(matches!(error, TableFileError::Disk { .. }));
         assert_eq!(files(dir.path()), [AUDIENCE_FILE]);
     }
 
@@ -679,8 +757,292 @@ mod tests {
         let old = table(20261101);
         let dir = data_dir_with(&old);
 
-        renew_audience(dir.path(), &FakeGithub::new(vec![]), DATA).await;
+        renew_tables(dir.path(), &FakeGithub::new(vec![]), DATA).await;
 
         assert_eq!(fs::read(dir.path().join(AUDIENCE_FILE)).unwrap(), old);
+    }
+
+    const PLAYTIME_NAME: &str = "playtime-20261218.bin";
+
+    fn playtime_table(date: u32) -> Vec<u8> {
+        let mut bytes = b"GPPLAYTM".to_vec();
+        for word in [1u32, date, 2, 10, 20, 60, 120, 300, 5, 5, 5] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn playtime_entry(file: &str, date: u32, table: &[u8]) -> Value {
+        serde_json::json!({
+            "file": file,
+            "date": date,
+            "bytes": table.len(),
+            "sha256": hex(&Sha256::digest(table)),
+        })
+    }
+
+    fn both_index(audience: Value, playtime: Value) -> Vec<u8> {
+        serde_json::json!({ "audience": audience, "playtime": playtime })
+            .to_string()
+            .into_bytes()
+    }
+
+    fn both_github(date: u32) -> FakeGithub {
+        let (audience, playtime) = (table(date), playtime_table(date));
+        FakeGithub::new(vec![
+            (
+                INDEX_FILE,
+                file(both_index(
+                    playtime_entry(NAME, date, &audience),
+                    playtime_entry(PLAYTIME_NAME, date, &playtime),
+                )),
+            ),
+            (NAME, file(audience)),
+            (PLAYTIME_NAME, file(playtime)),
+        ])
+    }
+
+    fn read(dir: &Path, name: &str) -> Option<Vec<u8>> {
+        fs::read(dir.join(name)).ok()
+    }
+
+    #[tokio::test]
+    async fn both_tables_are_downloaded_with_one_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = both_github(20261218);
+
+        renew_tables(dir.path(), &fetch, DATA).await;
+
+        assert_eq!(read(dir.path(), AUDIENCE_FILE), Some(table(20261218)));
+        assert_eq!(
+            read(dir.path(), PLAYTIME_FILE),
+            Some(playtime_table(20261218))
+        );
+        let index = format!("{DATA}/{INDEX_FILE}");
+        assert_eq!(fetch.asked().iter().filter(|url| **url == index).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_playtime_table_replaces_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(PLAYTIME_FILE), playtime_table(20261101)).unwrap();
+
+        let renewed = renew_kind(&PLAYTIME, dir.path(), &both_github(20261218))
+            .await
+            .unwrap();
+
+        assert_eq!(renewed, Renewed::Replaced { date: 20261218 });
+        assert_eq!(
+            read(dir.path(), PLAYTIME_FILE),
+            Some(playtime_table(20261218))
+        );
+        assert_eq!(files(dir.path()), [PLAYTIME_FILE]);
+    }
+
+    #[tokio::test]
+    async fn the_same_playtime_date_downloads_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(PLAYTIME_FILE), playtime_table(20261218)).unwrap();
+        let fetch = both_github(20261218);
+
+        let renewed = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap();
+
+        assert_eq!(renewed, Renewed::Current);
+        assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")]);
+    }
+
+    #[tokio::test]
+    async fn a_playtime_null_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(PLAYTIME_FILE), playtime_table(20261101)).unwrap();
+        let audience = table(20261213);
+        let index = both_index(
+            playtime_entry(NAME, 20261213, &audience),
+            serde_json::Value::Null,
+        );
+        let fetch = FakeGithub::new(vec![(INDEX_FILE, file(index)), (NAME, file(audience))]);
+
+        renew_tables(dir.path(), &fetch, DATA).await;
+
+        assert_eq!(read(dir.path(), PLAYTIME_FILE), None);
+        assert_eq!(read(dir.path(), AUDIENCE_FILE), Some(table(20261213)));
+    }
+
+    #[tokio::test]
+    async fn an_index_without_playtime_is_nothing_and_asks_for_nothing() {
+        let old = playtime_table(20261101);
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(PLAYTIME_FILE), &old).unwrap();
+        let fetch = github(20261213);
+
+        let renewed = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap();
+
+        assert_eq!(renewed, Renewed::Current);
+        assert_eq!(read(dir.path(), PLAYTIME_FILE), Some(old));
+        assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")]);
+    }
+
+    #[tokio::test]
+    async fn a_broken_playtime_entry_keeps_the_file_and_the_audience_goes_on() {
+        let old = playtime_table(20261101);
+        let audience = table(20261213);
+        for entry in [
+            serde_json::json!("none"),
+            serde_json::json!({}),
+            serde_json::json!(false),
+            serde_json::json!({ "file": PLAYTIME_NAME, "date": "x", "bytes": 1, "sha256": "a" }),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(PLAYTIME_FILE), &old).unwrap();
+            let index = both_index(playtime_entry(NAME, 20261213, &audience), entry);
+            let fetch = FakeGithub::new(vec![
+                (INDEX_FILE, file(index)),
+                (NAME, file(audience.clone())),
+            ]);
+
+            let error = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap_err();
+            renew_tables(dir.path(), &fetch, DATA).await;
+
+            assert!(matches!(error, TableFileError::Index(_)));
+            assert_eq!(read(dir.path(), PLAYTIME_FILE), Some(old.clone()));
+            assert_eq!(read(dir.path(), AUDIENCE_FILE), Some(audience.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_playtime_file_that_fails_the_checks_keeps_the_file_and_the_audience_goes_on() {
+        let old = playtime_table(20261101);
+        let audience = table(20261213);
+        let good = playtime_table(20261213);
+        let mut not_valid = good.clone();
+        not_valid[8] = 9;
+        let mut other_date = playtime_table(20261214);
+        other_date.push(0);
+        let cases: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (good.clone(), good[..good.len() - 4].to_vec()),
+            (good.clone(), {
+                let mut changed = good.clone();
+                *changed.last_mut().unwrap() ^= 1;
+                changed
+            }),
+            (not_valid.clone(), not_valid),
+            (playtime_table(20261214), playtime_table(20261214)),
+        ];
+        for (indexed, served) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(PLAYTIME_FILE), &old).unwrap();
+            let index = both_index(
+                playtime_entry(NAME, 20261213, &audience),
+                playtime_entry(PLAYTIME_NAME, 20261213, &indexed),
+            );
+            let fetch = FakeGithub::new(vec![
+                (INDEX_FILE, file(index)),
+                (NAME, file(audience.clone())),
+                (PLAYTIME_NAME, file(served)),
+            ]);
+
+            let error = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap_err();
+            renew_tables(dir.path(), &fetch, DATA).await;
+
+            assert!(matches!(
+                error,
+                TableFileError::Length { .. }
+                    | TableFileError::Hash
+                    | TableFileError::Table(_)
+                    | TableFileError::Date { .. }
+            ));
+            assert_eq!(read(dir.path(), PLAYTIME_FILE), Some(old.clone()));
+            assert_eq!(read(dir.path(), AUDIENCE_FILE), Some(audience.clone()));
+            assert_eq!(files(dir.path()), [AUDIENCE_FILE, PLAYTIME_FILE]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_playtime_that_is_not_found_does_not_stop_the_audience() {
+        let audience = table(20261213);
+        let playtime = playtime_table(20261213);
+        let index = both_index(
+            playtime_entry(NAME, 20261213, &audience),
+            playtime_entry(PLAYTIME_NAME, 20261213, &playtime),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = FakeGithub::new(vec![
+            (INDEX_FILE, file(index)),
+            (NAME, file(audience.clone())),
+        ]);
+
+        renew_tables(dir.path(), &fetch, DATA).await;
+
+        assert_eq!(read(dir.path(), AUDIENCE_FILE), Some(audience));
+        assert_eq!(read(dir.path(), PLAYTIME_FILE), None);
+    }
+
+    #[tokio::test]
+    async fn a_broken_or_missing_audience_does_not_stop_the_playtime() {
+        let playtime = playtime_table(20261218);
+        let entry = playtime_entry(PLAYTIME_NAME, 20261218, &playtime);
+        for audience in [
+            serde_json::json!("none"),
+            serde_json::json!({ "file": "../x", "date": 1, "bytes": 1, "sha256": "a" }),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let index = both_index(audience, entry.clone());
+            let fetch = FakeGithub::new(vec![
+                (INDEX_FILE, file(index)),
+                (PLAYTIME_NAME, file(playtime.clone())),
+            ]);
+
+            renew_tables(dir.path(), &fetch, DATA).await;
+
+            assert_eq!(read(dir.path(), PLAYTIME_FILE), Some(playtime.clone()));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = serde_json::json!({ "playtime": entry })
+            .to_string()
+            .into_bytes();
+        let fetch = FakeGithub::new(vec![
+            (INDEX_FILE, file(index)),
+            (PLAYTIME_NAME, file(playtime.clone())),
+        ]);
+        let error = renew_kind(&AUDIENCE, dir.path(), &fetch).await.unwrap_err();
+        renew_tables(dir.path(), &fetch, DATA).await;
+
+        assert!(matches!(error, TableFileError::Index(_)));
+        assert_eq!(read(dir.path(), PLAYTIME_FILE), Some(playtime));
+    }
+
+    #[tokio::test]
+    async fn a_playtime_file_name_with_a_path_is_never_asked_for() {
+        let table = playtime_table(20261213);
+        let dir = tempfile::tempdir().unwrap();
+        let index = both_index(
+            serde_json::Value::Null,
+            playtime_entry("../playtime.bin", 20261213, &table),
+        );
+        let fetch = FakeGithub::new(vec![(INDEX_FILE, file(index))]);
+
+        let error = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap_err();
+
+        assert!(matches!(error, TableFileError::Index(_)));
+        assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")]);
+    }
+
+    #[tokio::test]
+    async fn a_playtime_file_over_the_limit_stops_the_download() {
+        let index = both_index(
+            serde_json::Value::Null,
+            serde_json::json!({
+                "file": PLAYTIME_NAME, "date": 1, "bytes": playtime::MAX_BYTES + 1,
+                "sha256": "a".repeat(64),
+            }),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let fetch = FakeGithub::new(vec![(INDEX_FILE, file(index))]);
+
+        let error = renew_kind(&PLAYTIME, dir.path(), &fetch).await.unwrap_err();
+
+        assert!(matches!(error, TableFileError::Index(_)));
+        assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")]);
     }
 }

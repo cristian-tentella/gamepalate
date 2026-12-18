@@ -70,6 +70,12 @@ pub(crate) fn audience_problem(problem: Option<&str>) {
     }
 }
 
+pub(crate) fn playtime_problem(problem: Option<&str>) {
+    if let Some(problem) = problem {
+        tracing::warn!("playtime.bin is not used: {problem}");
+    }
+}
+
 fn open_log(dir: &Path) -> io::Result<File> {
     fs::create_dir_all(dir)?;
     let path = dir.join(FILE);

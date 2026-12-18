@@ -35,7 +35,7 @@ use reqwest::Client;
 
 use crate::{
     account::steam_api_key,
-    audience_file::download_audience,
+    audience_file::download_data_tables,
     lock::{LockError, UpdateLock},
     log::failed,
     new_version::data_url,
@@ -402,7 +402,7 @@ pub async fn download_catalog(
             Some(first_part),
             progress,
         ),
-        download_audience(data_dir),
+        download_data_tables(data_dir),
     );
     updated
 }

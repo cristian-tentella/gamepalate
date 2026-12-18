@@ -12,5 +12,6 @@ mod keys;
 pub mod known;
 pub mod lists;
 pub mod off_catalog;
+pub mod playtime;
 pub mod signals;
 pub mod votes;

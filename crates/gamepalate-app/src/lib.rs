@@ -22,6 +22,7 @@ mod lock;
 pub mod log;
 pub mod names;
 pub mod new_version;
+pub mod playtime;
 pub mod profile;
 pub mod ready;
 pub mod refresh;
@@ -83,6 +84,7 @@ pub use gamepalate_steam::{
     transport::SteamError,
 };
 pub use links::{eneba_url, hltb_url, library_url, play_url, protondb_url, store_client_url};
+pub use playtime::{PlaytimeBand, playtime_band};
 pub mod trailer {
     pub use gamepalate_steam::trailer::{
         AudioRendition, Manifest, Segments, TrailerDownloader, TrailerError, VideoRendition,

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use gamepalate_app::{
     account::steam_api_key,
-    audience_file::download_audience,
+    audience_file::download_data_tables,
     update::{Progress, UpdateError, Updated, renew_catalog, update_catalog},
 };
 use gamepalate_core::config::Config;
@@ -20,7 +20,7 @@ pub fn run(data_dir: &Path) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let audience = {
         let data_dir = data_dir.to_path_buf();
-        runtime.spawn(async move { download_audience(&data_dir).await })
+        runtime.spawn(async move { download_data_tables(&data_dir).await })
     };
     let result = update(&runtime, data_dir, &transport, &config);
     let _ = runtime.block_on(audience);
