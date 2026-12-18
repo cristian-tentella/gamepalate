@@ -18,7 +18,7 @@ use std::{
 };
 
 use gamepalate_app::{
-    AppId, Block, GameDetails, GameTagsView, Gamepalate, TrailerPlace,
+    AppId, Block, GameDetails, GameTagsView, Gamepalate, PlaytimeBand, TrailerPlace,
     reviews::{ReviewPage, ReviewQuery},
 };
 use iced::{
@@ -64,6 +64,7 @@ const SHEET_INSET: f32 = 40.0;
 const SHEET_MARGIN: f32 = 32.0;
 // About a space at the size of the notes, between two tags.
 const TAG_SPACING: f32 = 4.0;
+const BAND_ICON_GAP: f32 = 3.0;
 // Between two lines of small text that go together, and the lines of the tags when they wrap.
 pub const LINE_SPACING: f32 = 4.0;
 // Between the keys of the sheets and the features.
@@ -633,7 +634,10 @@ impl Showcase {
 
     /// The year, the developers and the tags, small, as a few lines under the name.
     pub fn facts<'a>(&'a self, id: AppId, tags: &[String]) -> Option<Element<'a, Message>> {
-        self.pages.details(id).map(|details| facts(details, tags))
+        let band = self.gamepalate.playtime_band(id);
+        self.pages
+            .details(id)
+            .map(|details| facts(details, band, tags))
     }
 
     /// The keys of the sheets as one button, then the features; `compact` for a narrow column.
@@ -648,7 +652,8 @@ impl Showcase {
 
     /// The year and the developers in one small line, with Early Access when it is.
     pub fn byline(&self, id: AppId) -> Option<Element<'_, Message>> {
-        self.pages.details(id).map(byline)
+        let band = self.gamepalate.playtime_band(id);
+        self.pages.details(id).map(|details| byline(details, band))
     }
 
     /// The keys of the sheets under the thumbnails, as text after their keys, Features last.
@@ -710,14 +715,60 @@ impl Showcase {
     }
 }
 
-fn byline(details: &GameDetails) -> Element<'_, Message> {
+/// The pieces of the line under the name: the year and the developers, then the playtime. With a
+/// playtime the pieces break between one another, so the clock never ends a line alone.
+fn pieces<'a, M: Clone + 'a>(
+    line: Option<String>,
+    band: Option<PlaytimeBand>,
+    dot_after: bool,
+) -> Vec<Element<'a, M>> {
+    let line = line.map(|line| {
+        let line = if band.is_some() {
+            format!("{line} ·")
+        } else {
+            line
+        };
+        text(line).size(font::NOTE_SIZE).style(style::muted).into()
+    });
+    let band = band.map(|band| {
+        let band = tooltip(
+            row![
+                text(font::SCHEDULE)
+                    .font(font::ICONS)
+                    .size(font::NOTE_SIZE)
+                    .style(style::muted),
+                text(format::playtime_band(band))
+                    .size(font::NOTE_SIZE)
+                    .style(style::muted),
+            ]
+            .spacing(BAND_ICON_GAP)
+            .align_y(Center),
+            container(text("Typical playtime of players who recommend it").size(font::NOTE_SIZE))
+                .padding([6, 10])
+                .style(style::popup),
+            tooltip::Position::Bottom,
+        );
+
+        if dot_after {
+            row![band, text("·").size(font::NOTE_SIZE).style(style::muted)]
+                .spacing(TAG_SPACING)
+                .into()
+        } else {
+            band.into()
+        }
+    });
+
+    line.into_iter().chain(band).collect()
+}
+
+fn byline(details: &GameDetails, band: Option<PlaytimeBand>) -> Element<'_, Message> {
     let store = &details.store;
     let line = format::byline(
         format::year(store.release_date),
         format::developers(&store.developers),
     );
     let early_access = store.is_early_access.then(|| {
-        text(if line.is_some() {
+        text(if line.is_some() && band.is_none() {
             " · Early Access"
         } else {
             "Early Access"
@@ -725,21 +776,33 @@ fn byline(details: &GameDetails) -> Element<'_, Message> {
         .size(font::NOTE_SIZE)
         .style(style::accent)
     });
+    let spacing = if band.is_some() { TAG_SPACING } else { 0.0 };
 
-    row![]
-        .push(line.map(|line| text(line).size(font::NOTE_SIZE).style(style::muted)))
+    row(pieces(line, band, early_access.is_some()))
         .push(early_access)
+        .spacing(spacing)
         .wrap()
+        .vertical_spacing(LINE_SPACING)
         .into()
 }
 
-fn facts<'a>(details: &'a GameDetails, tags: &[String]) -> Element<'a, Message> {
+fn facts<'a>(
+    details: &'a GameDetails,
+    band: Option<PlaytimeBand>,
+    tags: &[String],
+) -> Element<'a, Message> {
     let store = &details.store;
-    let byline = format::byline(
+    let line = format::byline(
         format::year(store.release_date),
         format::developers(&store.developers),
-    )
-    .map(|byline| text(byline).size(font::NOTE_SIZE).style(style::muted));
+    );
+    let spacing = if band.is_some() { TAG_SPACING } else { 0.0 };
+    let byline = (line.is_some() || band.is_some()).then(|| {
+        row(pieces(line, band, false))
+            .spacing(spacing)
+            .wrap()
+            .vertical_spacing(LINE_SPACING)
+    });
     let early_access = store.is_early_access.then(|| {
         text("Early Access")
             .size(font::NOTE_SIZE)
@@ -982,6 +1045,17 @@ mod tests {
     fn open(popups: &mut Popups, popup: Popup) {
         popups.toggle(popup, true);
         popups.pictured(Some(picture()));
+    }
+
+    #[test]
+    fn the_line_has_a_piece_only_for_what_is_there() {
+        let line = || Some("2019 · Mobius Digital".to_string());
+        let band = Some(PlaytimeBand::From20To50);
+
+        assert_eq!(pieces::<Message>(line(), None, false).len(), 1);
+        assert_eq!(pieces::<Message>(None, None, true).len(), 0);
+        assert_eq!(pieces::<Message>(line(), band, false).len(), 2);
+        assert_eq!(pieces::<Message>(None, band, true).len(), 1);
     }
 
     #[test]
