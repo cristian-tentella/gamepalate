@@ -82,7 +82,7 @@ struct Kind {
     failed: &'static str,
     current: fn(&Path) -> Option<u32>,
     check: fn(&[u8]) -> Result<u32, String>,
-    // The index of today has no playtime field, and that is not a problem.
+    // The first indexes have no playtime field, and that is not a problem.
     optional: bool,
 }
 
@@ -916,8 +916,6 @@ mod tests {
         let good = playtime_table(20261213);
         let mut not_valid = good.clone();
         not_valid[8] = 9;
-        let mut other_date = playtime_table(20261214);
-        other_date.push(0);
         let cases: Vec<(Vec<u8>, Vec<u8>)> = vec![
             (good.clone(), good[..good.len() - 4].to_vec()),
             (good.clone(), {
