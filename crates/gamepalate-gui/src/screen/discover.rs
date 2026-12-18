@@ -164,6 +164,7 @@ impl Discover {
     /// A new facade takes the place of the one at the revision `old`.
     pub fn use_gamepalate(&mut self, old: Option<u64>, gamepalate: &Arc<Gamepalate>) {
         self.gamepalate = Arc::clone(gamepalate);
+        self.showcase.use_gamepalate(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
         self.model.update(Input::Replaced {
             old,
@@ -1364,6 +1365,23 @@ mod tests {
     use gamepalate_app::FilterOptions;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_playtime_shows_after_the_update_at_startup() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open, open_with_playtime};
+
+        let dir = data_folder();
+        let gamepalate = open(dir.path());
+        let (mut page, _task) = Discover::opened(&gamepalate, None);
+        assert_eq!(page.showcase.band(GAME), None);
+
+        page.use_gamepalate(None, &open_with_playtime(dir.path()));
+
+        assert_eq!(
+            page.showcase.band(GAME),
+            Some(gamepalate_app::PlaytimeBand::From20To50)
+        );
+    }
 
     #[test]
     fn p_plays_or_pauses_the_trailer_and_m_mutes_it() {
