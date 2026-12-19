@@ -1,7 +1,7 @@
 use std::fmt;
 
 use gamepalate_app::{
-    FilterOptions, SearchOptions, SortBy, UpcomingOptions, UpcomingSort, parse_price,
+    FilterOptions, PlaytimeBand, SearchOptions, SortBy, UpcomingOptions, UpcomingSort, parse_price,
 };
 use iced::{
     Center, Element, Fill, Theme, padding,
@@ -11,7 +11,7 @@ use iced::{
     },
 };
 
-use crate::{font, format, style};
+use crate::{font, format, style, style::Chip};
 
 const LABEL_WIDTH: f32 = 64.0;
 const NUMBER_WIDTH: f32 = 72.0;
@@ -20,6 +20,8 @@ const WINDOW_WIDTH: f32 = 148.0;
 const TAG_WIDTH: f32 = 196.0;
 const SPACING: f32 = 12.0;
 const PANEL_WIDTH: f32 = 520.0;
+const UNKNOWN_PLAYTIMES: &str =
+    "Games without a known playtime, like most new releases, are left out";
 const INFO: char = '\u{E88E}';
 // The years the fields of Released take.
 const FIRST_YEAR: i32 = 1970;
@@ -207,6 +209,7 @@ pub enum Message {
     EarlyAccess(bool),
     Input(Field, String),
     Window(Window),
+    Playtime(PlaytimeBand),
     AddTag(String),
     RemoveTag(String),
     AddWithoutTag(String),
@@ -223,6 +226,20 @@ pub enum Action {
     Search(SearchOptions),
 }
 
+/// Whether a filter is on. Without the table of playtimes its bands do nothing, so they don't
+/// count.
+pub fn any_on(filters: &FilterOptions, playtimes: bool) -> bool {
+    let idle = FilterOptions {
+        playtime: if playtimes {
+            Vec::new()
+        } else {
+            filters.playtime.clone()
+        },
+        ..FilterOptions::default()
+    };
+    *filters != idle
+}
+
 pub struct Panel {
     without_early_access: bool,
     placeholders: [String; 8],
@@ -232,7 +249,8 @@ pub struct Panel {
     offers_bets: bool,
     for_owned: bool,
     for_upcoming: bool,
-    offers_release_date: bool,
+    // The table of playtimes is there: without it the row has nothing to filter by.
+    playtimes: bool,
     // Include your wishlist, when the list offers it, and as it was when the panel opened.
     wishlist: Option<bool>,
     shown_wishlist: Option<bool>,
@@ -247,6 +265,7 @@ impl Panel {
         tags: Vec<String>,
         defaults: &FilterOptions,
         currency: String,
+        playtimes: bool,
         options: &SearchOptions,
     ) -> Panel {
         let mut panel = Panel {
@@ -258,7 +277,7 @@ impl Panel {
             offers_bets: true,
             for_owned: false,
             for_upcoming: false,
-            offers_release_date: false,
+            playtimes,
             wishlist: None,
             shown_wishlist: None,
             texts: Default::default(),
@@ -291,10 +310,19 @@ impl Panel {
         self
     }
 
-    /// The panel with the release date, the last days or the years, which only Released has.
-    pub fn with_release_date(mut self) -> Panel {
-        self.offers_release_date = true;
-        self
+    /// The row of Playtime is there.
+    pub fn offers_playtime(&self) -> bool {
+        self.playtimes && !self.for_upcoming
+    }
+
+    /// A band is on, so the games without a known playtime don't pass: the panel says it.
+    fn leaves_out_unknown_playtimes(&self) -> bool {
+        self.offers_playtime() && !self.filters.playtime.is_empty()
+    }
+
+    /// The table of playtimes came or went, as after an update: the row follows it.
+    pub fn use_playtimes(&mut self, playtimes: bool) {
+        self.playtimes = playtimes;
     }
 
     /// The panel with Include your wishlist first, ticked or not.
@@ -340,6 +368,14 @@ impl Panel {
                 filters.released_within_days = days;
                 for field in [Field::FirstYear, Field::LastYear] {
                     self.forget_error(field);
+                }
+            }
+            Message::Playtime(band) => {
+                if filters.playtime.contains(&band) {
+                    filters.playtime.retain(|on| *on != band);
+                } else {
+                    filters.playtime.push(band);
+                    filters.playtime.sort_unstable();
                 }
             }
             Message::AddTag(tag) => add(&mut filters.tags, tag),
@@ -411,7 +447,33 @@ impl Panel {
             &[Field::MinReviews, Field::MaxReviews, Field::MinPositive],
         );
 
-        let released = self.offers_release_date.then(|| {
+        let playtime = self.offers_playtime().then(|| {
+            let chips = PlaytimeBand::ALL.into_iter().map(|band| {
+                let state = if filters.playtime.contains(&band) {
+                    Chip::Only
+                } else {
+                    Chip::Off
+                };
+                button(text(format::playtime_band(band)).size(font::BAR_SIZE))
+                    .padding([4, 10])
+                    .style(style::filter_chip(state))
+                    .on_press(Message::Playtime(band))
+                    .into()
+            });
+            let unknown = self.leaves_out_unknown_playtimes().then(|| {
+                container(
+                    text(UNKNOWN_PLAYTIMES)
+                        .size(font::NOTE_SIZE)
+                        .style(style::muted),
+                )
+                .padding(padding::left(LABEL_WIDTH + SPACING))
+            });
+            column![self.line("Playtime", row(chips).spacing(6).align_y(Center), &[])]
+                .push(unknown)
+                .spacing(4)
+        });
+
+        let released = (!self.for_upcoming).then(|| {
             let window = filters.released_within_days;
             let years = window.is_none();
             self.line(
@@ -510,6 +572,7 @@ impl Panel {
             .push(wishlist)
             .push((!self.for_owned && !self.for_upcoming).then_some(price))
             .push((!self.for_upcoming).then_some(reviews))
+            .push(playtime)
             .push(released)
             .push(tags)
             .push(choices)
@@ -776,6 +839,7 @@ mod tests {
             vec!["Metroidvania".to_string()],
             &defaults,
             "€".to_string(),
+            true,
             options,
         )
     }
@@ -1153,7 +1217,7 @@ mod tests {
         let mut options = SearchOptions::default();
         options.filters.release_from_year = Some(2024);
         options.filters.release_to_year = Some(2026);
-        let mut panel = panel(&options).with_release_date();
+        let mut panel = panel(&options);
 
         assert_eq!(panel.texts[index(Field::FirstYear)], "2024");
         assert_eq!(panel.texts[index(Field::LastYear)], "2026");
@@ -1168,11 +1232,103 @@ mod tests {
     }
 
     #[test]
-    fn only_the_panel_of_released_offers_the_release_date() {
+    fn the_panel_has_the_playtime_and_the_release_date_but_not_for_upcoming() {
         let options = SearchOptions::default();
+        let released = panel(&options);
+        let upcoming = panel(&options).for_upcoming();
 
-        assert!(!panel(&options).offers_release_date);
-        assert!(panel(&options).with_release_date().offers_release_date);
+        assert!(released.offers_playtime());
+        assert!(!upcoming.offers_playtime());
+    }
+
+    #[test]
+    fn a_band_is_turned_on_and_off_and_they_stay_in_order() {
+        let options = SearchOptions::default();
+        let mut panel = panel(&options);
+
+        panel.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        panel.update(&options, Message::Playtime(PlaytimeBand::From5To10));
+        panel.update(&options, Message::Playtime(PlaytimeBand::From10To20));
+        panel.update(&options, Message::Playtime(PlaytimeBand::From10To20));
+        let changed = done(&mut panel, &options);
+
+        assert_eq!(
+            changed.filters.playtime,
+            vec![PlaytimeBand::From5To10, PlaytimeBand::Over50]
+        );
+    }
+
+    #[test]
+    fn the_panel_says_what_the_bands_leave_out_only_while_one_is_on() {
+        let options = SearchOptions::default();
+        let mut released = panel(&options);
+        assert!(!released.leaves_out_unknown_playtimes());
+
+        released.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        assert!(released.leaves_out_unknown_playtimes());
+        released.use_playtimes(false);
+        assert!(!released.leaves_out_unknown_playtimes(), "no table, no row");
+        released.use_playtimes(true);
+
+        released.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        assert!(!released.leaves_out_unknown_playtimes());
+    }
+
+    #[test]
+    fn cancel_drops_the_bands_and_done_without_changes_only_closes() {
+        let mut options = SearchOptions::default();
+        options.filters.playtime = vec![PlaytimeBand::Under5];
+        let mut panel = panel(&options);
+
+        panel.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        assert_eq!(panel.update(&options, Message::Cancel), Action::Close);
+        panel.show(&options);
+        assert_eq!(panel.filters.playtime, vec![PlaytimeBand::Under5]);
+        assert_eq!(panel.update(&options, Message::Done), Action::Close);
+    }
+
+    #[test]
+    fn reset_turns_every_band_off_and_applies_after_done() {
+        let mut options = SearchOptions::default();
+        options.filters.playtime = vec![PlaytimeBand::Under5, PlaytimeBand::Over50];
+        let mut panel = panel(&options);
+
+        panel.update(&options, Message::Reset);
+        let reset = done(&mut panel, &options);
+
+        assert!(reset.filters.playtime.is_empty());
+    }
+
+    #[test]
+    fn the_bands_count_as_a_filter_only_with_the_table() {
+        let mut filters = FilterOptions::default();
+        assert!(!any_on(&filters, true));
+
+        filters.playtime = vec![PlaytimeBand::Under5];
+        assert!(any_on(&filters, true));
+        assert!(!any_on(&filters, false));
+
+        filters.min_reviews = Some(100);
+        assert!(any_on(&filters, false));
+    }
+
+    #[test]
+    fn the_row_follows_the_table_of_playtimes_even_with_the_panel_already_made() {
+        let mut options = SearchOptions::default();
+        options.filters.playtime = vec![PlaytimeBand::Under5];
+        let mut panel = Panel::new(
+            Vec::new(),
+            &FilterOptions::default(),
+            "€".to_string(),
+            false,
+            &options,
+        );
+        assert!(!panel.offers_playtime());
+
+        panel.use_playtimes(true);
+
+        assert!(panel.offers_playtime());
+        assert_eq!(panel.filters.playtime, vec![PlaytimeBand::Under5]);
     }
 
     #[test]
@@ -1215,7 +1371,7 @@ mod tests {
     #[test]
     fn a_window_goes_into_the_options_and_takes_the_years_out() {
         let options = SearchOptions::default();
-        let mut panel = panel(&options).with_release_date();
+        let mut panel = panel(&options);
         type_in(&mut panel, &options, Field::FirstYear, "2020");
         type_in(&mut panel, &options, Field::LastYear, "2024");
 
@@ -1232,7 +1388,7 @@ mod tests {
         let mut options = SearchOptions::default();
         options.filters.release_from_year = Some(2020);
         options.filters.release_to_year = Some(2024);
-        let mut panel = panel(&options).with_release_date();
+        let mut panel = panel(&options);
 
         panel.update(&options, Message::Window(Window(Some(30))));
         assert_eq!(panel.texts[index(Field::FirstYear)], "2020");
@@ -1252,7 +1408,7 @@ mod tests {
     #[test]
     fn a_wrong_year_does_not_count_while_the_window_is_on() {
         let options = SearchOptions::default();
-        let mut panel = panel(&options).with_release_date();
+        let mut panel = panel(&options);
         type_in(&mut panel, &options, Field::FirstYear, "20x");
         panel.update(&options, Message::Window(Window(Some(90))));
 
@@ -1274,7 +1430,7 @@ mod tests {
     fn the_window_of_the_options_is_shown_and_reset_goes_back_to_any_time() {
         let mut options = SearchOptions::default();
         options.filters.released_within_days = Some(45);
-        let mut panel = panel(&options).with_release_date();
+        let mut panel = panel(&options);
         assert_eq!(panel.filters.released_within_days, Some(45));
 
         panel.update(&options, Message::Reset);

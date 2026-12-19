@@ -75,6 +75,8 @@ pub(super) struct Browse {
     /// Why the last list could not be made: the options and the rows are those of before.
     error: Option<String>,
     panel: Option<Panel>,
+    /// The facade has the table of playtimes: without it the bands do nothing.
+    playtimes: bool,
     panel_open: bool,
     tools_height: f32,
     selected: Option<usize>,
@@ -180,6 +182,7 @@ impl Default for Browse {
             currency: None,
             error: None,
             panel: None,
+            playtimes: false,
             panel_open: false,
             tools_height: 0.0,
             selected: None,
@@ -269,11 +272,13 @@ impl Browse {
             self.loaded = true;
             self.options = gamepalate.gui_settings().browse;
         }
+        self.playtimes = gamepalate.has_playtimes();
         self.panel = Some(
             Panel::new(
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
                 format::currency_symbol(gamepalate.currency()),
+                self.playtimes,
                 &search_options(&self.options.filters),
             )
             .without_bets(),
@@ -312,7 +317,28 @@ impl Browse {
         self.stale || self.revision != Some(revision)
     }
 
-    pub(super) fn mark_stale(&mut self) {
+    /// Another facade: the list is made again the next time Browse is entered. A list filtered by
+    /// playtime does not wait when the table is new, since the count on the button and the panel
+    /// already follow it.
+    pub(super) fn use_gamepalate(
+        &mut self,
+        gamepalate: &Arc<Gamepalate>,
+        new_playtimes: bool,
+    ) -> Task<SearchMessage> {
+        self.mark_stale();
+        self.playtimes = gamepalate.has_playtimes();
+        if let Some(panel) = &mut self.panel {
+            panel.use_playtimes(self.playtimes);
+        }
+        match self.listed.clone() {
+            Some(name) if new_playtimes && !self.options.filters.playtime.is_empty() => {
+                self.apply(gamepalate, self.options.clone(), &name, true)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn mark_stale(&mut self) {
         self.stale = true;
     }
 
@@ -453,6 +479,7 @@ impl Browse {
                     vec!["Roguelike".to_string()],
                     &FilterOptions::default(),
                     "€".to_string(),
+                    true,
                     &SearchOptions::default(),
                 )
                 .without_bets(),
@@ -663,7 +690,7 @@ impl Browse {
     /// The count, the chips and the button of the other filters, on one line while they fit.
     fn toolbar(&self) -> Element<'_, SearchMessage> {
         let arrow = if self.panel_open { '▴' } else { '▾' };
-        let others = others_on(&self.options.filters);
+        let others = others_on(&self.options.filters, self.playtimes);
         let label = if others == 0 {
             format!("Filters {arrow}")
         } else {
@@ -1073,8 +1100,9 @@ fn next_choice(choice: Choice) -> Choice {
     }
 }
 
-/// How many of the filters in the popup are on: a range counts once, with one end or both.
-fn others_on(filters: &FilterOptions) -> usize {
+/// How many of the filters in the popup are on: a range counts once, with one end or both,
+/// and the bands of playtime only with their table.
+fn others_on(filters: &FilterOptions, playtimes: bool) -> usize {
     [
         filters.min_reviews.is_some() || filters.max_reviews.is_some(),
         filters.min_positive_percent.is_some(),
@@ -1084,6 +1112,9 @@ fn others_on(filters: &FilterOptions) -> usize {
         filters.min_discount_percent.is_some(),
         !filters.tags.is_empty(),
         !filters.without_tags.is_empty(),
+        playtimes && !filters.playtime.is_empty(),
+        filters.release_from_year.is_some() || filters.release_to_year.is_some(),
+        filters.released_within_days.is_some(),
     ]
     .into_iter()
     .filter(|on| *on)
@@ -1607,17 +1638,37 @@ mod tests {
     #[test]
     fn the_button_counts_the_filters_of_the_popup_and_not_the_chips() {
         let mut filters = FilterOptions::default();
-        assert_eq!(others_on(&filters), 0);
+        assert_eq!(others_on(&filters, true), 0);
 
         filters.only_discounted = true;
-        assert_eq!(others_on(&filters), 0, "On sale is a chip");
+        assert_eq!(others_on(&filters, true), 0, "On sale is a chip");
 
         filters.min_price_cents = Some(100);
         filters.max_price_cents = Some(500);
         filters.max_reviews = Some(10);
         filters.min_reviews = Some(1);
         filters.tags = vec!["Roguelike".to_string()];
-        assert_eq!(others_on(&filters), 3, "a range counts once");
+        assert_eq!(others_on(&filters, true), 3, "a range counts once");
+    }
+
+    #[test]
+    fn the_button_counts_the_playtime_and_the_release_once_each() {
+        let mut filters = FilterOptions {
+            playtime: vec![
+                gamepalate_app::PlaytimeBand::Under5,
+                gamepalate_app::PlaytimeBand::Over50,
+            ],
+            ..FilterOptions::default()
+        };
+        assert_eq!(others_on(&filters, true), 1, "the bands count once");
+        assert_eq!(others_on(&filters, false), 0, "no table, no filter");
+
+        filters.release_from_year = Some(2020);
+        filters.release_to_year = Some(2024);
+        assert_eq!(others_on(&filters, true), 2, "the two years count once");
+
+        filters.released_within_days = Some(30);
+        assert_eq!(others_on(&filters, true), 3);
     }
 
     #[test]
@@ -1870,6 +1921,38 @@ mod tests {
         browse.keep(place);
         assert_eq!(browse.selected, Some(9));
         assert_eq!(browse.offset, 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_list_filtered_by_playtime_follows_a_new_table_where_it_is() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open, open_with_median};
+
+        let dir = data_folder();
+        let bare = open(dir.path());
+        let mut options = BrowseOptions::default();
+        options.filters.only_discounted = false;
+        options.filters.playtime = vec![gamepalate_app::PlaytimeBand::From20To50];
+        bare.change_gui_settings(|settings| settings.browse = options)
+            .unwrap();
+        let mut browse = Browse::default();
+        let listed = |browse: &Browse| browse.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        let offered = |browse: &Browse| browse.panel.as_ref().unwrap().offers_playtime();
+
+        let _task = browse.enter(&bare, "");
+        assert_eq!(listed(&browse), [GAME], "without the table nothing is cut");
+        assert!(!offered(&browse));
+
+        browse.selected = Some(0);
+        let _task = browse.use_gamepalate(&open_with_median(dir.path(), 1785), true);
+        assert_eq!(listed(&browse), [GAME]);
+        assert_eq!(browse.selected, Some(0), "the same game stays selected");
+        assert!(offered(&browse) && !browse.stale);
+
+        let _task = browse.use_gamepalate(&open_with_median(dir.path(), 60), true);
+        assert!(listed(&browse).is_empty(), "the game is in another band");
+
+        let _task = browse.use_gamepalate(&open(dir.path()), false);
+        assert!(browse.stale, "the same table waits for the next entry");
     }
 
     #[test]

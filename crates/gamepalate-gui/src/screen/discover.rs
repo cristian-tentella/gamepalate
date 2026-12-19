@@ -135,10 +135,11 @@ impl Discover {
                 gamepalate.tag_names(),
                 &gamepalate.config_filters(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 options,
             )
         };
-        let released_panel = panel(&start.options).with_release_date();
+        let released_panel = panel(&start.options);
         let upcoming_panel = panel(&filters::upcoming_search(&start.upcoming)).for_upcoming();
         let sources = filters::sources(start.families.clone());
         let (model, effects) = DiscoverModel::open(start);
@@ -162,15 +163,25 @@ impl Discover {
     }
 
     /// A new facade takes the place of the one at the revision `old`.
-    pub fn use_gamepalate(&mut self, old: Option<u64>, gamepalate: &Arc<Gamepalate>) {
+    pub fn use_gamepalate(
+        &mut self,
+        old: Option<u64>,
+        gamepalate: &Arc<Gamepalate>,
+    ) -> Task<Message> {
+        let new_playtimes = !self.gamepalate.same_playtimes(gamepalate);
+        self.panel.use_playtimes(gamepalate.has_playtimes());
+        self.upcoming_panel
+            .use_playtimes(gamepalate.has_playtimes());
         self.gamepalate = Arc::clone(gamepalate);
         self.showcase.use_gamepalate(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
-        self.model.update(Input::Replaced {
+        let effects = self.model.update(Input::Replaced {
             old,
             revision: gamepalate.revision(),
             has_upcoming_games: gamepalate.has_upcoming_games(),
+            new_playtimes,
         });
+        self.run(effects)
     }
 
     /// Another page takes the place of Discover.
@@ -505,7 +516,11 @@ impl Discover {
         let summary = if updating {
             Some("Updating…".to_string())
         } else {
-            format::filters(&search, self.gamepalate.currency())
+            format::filters(
+                &search,
+                self.gamepalate.currency(),
+                self.gamepalate.has_playtimes(),
+            )
         };
         let arrow = if self.panel_open { '▴' } else { '▾' };
         let sort: Element<'_, Message> = if upcoming {
@@ -1375,12 +1390,58 @@ mod tests {
         let (mut page, _task) = Discover::opened(&gamepalate, None);
         assert_eq!(page.showcase.band(GAME), None);
 
-        page.use_gamepalate(None, &open_with_playtime(dir.path()));
+        let _task = page.use_gamepalate(None, &open_with_playtime(dir.path()));
 
         assert_eq!(
             page.showcase.band(GAME),
             Some(gamepalate_app::PlaytimeBand::From20To50)
         );
+    }
+
+    #[tokio::test]
+    async fn the_playtime_row_comes_with_the_table_after_the_update_at_startup() {
+        use crate::screen::showcase::testing::{data_folder, open, open_with_playtime};
+
+        let dir = data_folder();
+        let gamepalate = open(dir.path());
+        let (mut page, _task) = Discover::opened(&gamepalate, None);
+        assert!(!page.panel.offers_playtime());
+
+        let _task =
+            page.use_gamepalate(Some(gamepalate.revision()), &open_with_playtime(dir.path()));
+
+        assert!(page.panel.offers_playtime());
+    }
+
+    #[tokio::test]
+    async fn another_table_makes_the_filtered_queue_again_but_the_same_files_keep_it() {
+        use crate::screen::showcase::testing::{data_folder, open, open_with_median};
+
+        let dir = data_folder();
+        let first = open_with_median(dir.path(), 1785);
+        let mut settings = first.gui_settings();
+        settings.search.filters.playtime = vec![gamepalate_app::PlaytimeBand::From20To50];
+        first
+            .change_gui_settings(|saved| *saved = settings)
+            .unwrap();
+        let made_again = |page: &mut Discover, now: &Arc<Gamepalate>| {
+            page.model.update(Input::Left {
+                revision: first.revision(),
+            });
+            let _task = page.use_gamepalate(Some(first.revision()), now);
+            let effects = page
+                .model
+                .update(Input::Returned(Box::new(now.discover_start(None))));
+            !effects.requests.is_empty()
+        };
+
+        let (mut page, _task) = Discover::opened(&first, None);
+        let same = open(dir.path());
+        assert!(!made_again(&mut page, &same), "the same files keep it");
+
+        let (mut page, _task) = Discover::opened(&first, None);
+        let other = open_with_median(dir.path(), 2000);
+        assert!(made_again(&mut page, &other), "another table, same size");
     }
 
     #[test]
@@ -1730,11 +1791,12 @@ mod tests {
                 Vec::new(),
                 &FilterOptions::default(),
                 "€".to_string(),
+                true,
                 options,
             )
         };
         let plain = SearchOptions::default();
-        let mut released = panel(&plain).with_release_date();
+        let mut released = panel(&plain);
         let mut upcoming = panel(&plain).for_upcoming();
         let mut back = SearchOptions::default();
         back.filters.max_price_cents = Some(1500);

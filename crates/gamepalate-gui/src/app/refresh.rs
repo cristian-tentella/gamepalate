@@ -854,16 +854,30 @@ impl App {
 
     fn enter(&mut self, gamepalate: Arc<Gamepalate>) -> Task<Message> {
         let old = self.gamepalate.as_deref().map(Gamepalate::revision);
-        if let Screen::Discover(discover) = &mut self.screen {
-            discover.use_gamepalate(old, &gamepalate);
-        }
-        if let Some(parked) = &mut self.parked {
-            parked.use_gamepalate(old, &gamepalate);
-        }
+        let new_playtimes = self.new_playtimes(&gamepalate);
+        let shown = match &mut self.screen {
+            Screen::Discover(discover) => discover
+                .use_gamepalate(old, &gamepalate)
+                .map(Message::Discover),
+            // The other lists keep their facade until they open again, but not when their filters
+            // would be about another table
+            Screen::Votes(votes) if new_playtimes => {
+                votes.use_gamepalate(&gamepalate).map(Message::Votes)
+            }
+            Screen::Refine(refine) if new_playtimes => {
+                refine.use_gamepalate(&gamepalate).map(Message::Refine)
+            }
+            _ => Task::none(),
+        };
+        let parked = self.parked.as_mut().map_or_else(Task::none, |parked| {
+            parked
+                .use_gamepalate(old, &gamepalate)
+                .map(Message::Discover)
+        });
         let placed = self.new_gamepalate(&gamepalate);
         self.gamepalate = Some(gamepalate);
         self.find_pending();
-        placed
+        Task::batch([shown, parked, placed])
     }
 
     pub(super) fn find_pending(&mut self) {

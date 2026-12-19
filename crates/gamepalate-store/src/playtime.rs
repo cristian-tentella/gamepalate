@@ -1,6 +1,9 @@
 use std::{io::Read, path::Path};
 
-use gamepalate_core::ids::AppId;
+use gamepalate_core::{
+    ids::AppId,
+    playtime::{Playtimes, TypicalMinutes},
+};
 
 pub const PLAYTIME_FILE: &str = "playtime.bin";
 
@@ -40,40 +43,6 @@ pub enum PlaytimeError {
 
     #[error("the hours of a game are zero or out of order")]
     BadHours,
-}
-
-/// The typical minutes played of a game: the 25th percentile, the median and the 75th.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TypicalMinutes {
-    pub low: u32,
-    pub median: u32,
-    pub high: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Playtimes {
-    date: u32,
-    ids: Vec<AppId>,
-    minutes: Vec<TypicalMinutes>,
-}
-
-impl Playtimes {
-    pub fn date(&self) -> u32 {
-        self.date
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    pub fn get(&self, appid: AppId) -> Option<TypicalMinutes> {
-        let at = self.ids.binary_search(&appid).ok()?;
-        Some(self.minutes[at])
-    }
 }
 
 /// A missing file is `Ok(None)`: the table is optional.
@@ -157,7 +126,7 @@ pub fn parse_playtimes(bytes: &[u8]) -> Result<Playtimes, PlaytimeError> {
         return Err(PlaytimeError::BadHours);
     }
 
-    Ok(Playtimes { date, ids, minutes })
+    Playtimes::new(date, ids, minutes).ok_or(PlaytimeError::BadHours)
 }
 
 #[cfg(test)]

@@ -70,7 +70,7 @@ pub fn short_filters(summary: &str, most: usize) -> Option<String> {
     })
 }
 
-pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
+pub fn filters(options: &SearchOptions, currency: &Currency, playtimes: bool) -> Option<String> {
     let filters = &options.filters;
     let mut parts = Vec::new();
 
@@ -99,6 +99,9 @@ pub fn filters(options: &SearchOptions, currency: &Currency) -> Option<String> {
     }
     if let Some(percent) = filters.min_positive_percent {
         parts.push(format!("≥ {percent}% positive"));
+    }
+    if playtimes && !filters.playtime.is_empty() {
+        parts.push(playtime_bands(&filters.playtime));
     }
     match (filters.release_from_year, filters.release_to_year) {
         (Some(first), Some(last)) if first == last => parts.push(format!("Released in {first}")),
@@ -206,6 +209,7 @@ pub fn loosening(kind: LooseningKind) -> String {
         LooseningKind::MinReviews(min) => format!("Lower the minimum reviews to {}", count(min)),
         LooseningKind::MinPositivePercent(percent) => format!("Accept {percent}% positive"),
         LooseningKind::AnyReleaseDate => "Show every release date".to_string(),
+        LooseningKind::AnyPlaytime => "Show every playtime".to_string(),
         LooseningKind::NewReleases => "New releases".to_string(),
     }
 }
@@ -466,6 +470,43 @@ pub fn byline(year: Option<String>, developers: Option<String>) -> Option<String
     }
 }
 
+/// The bands that are on, the neighbouring ones as one range: «5–20 h», «Under 10 h», «Over 20 h»,
+/// and the others after a comma.
+fn playtime_bands(bands: &[PlaytimeBand]) -> String {
+    // The upper end of each band, in hours; the last has none.
+    const LIMITS: [u32; 4] = [5, 10, 20, 50];
+    let mut on = [false; 5];
+    for band in bands {
+        if let Some(index) = PlaytimeBand::ALL.iter().position(|each| each == band) {
+            on[index] = true;
+        }
+    }
+    if on.iter().all(|on| *on) {
+        return "Any known playtime".to_string();
+    }
+
+    let mut runs = Vec::new();
+    let mut first = 0;
+    while first < on.len() {
+        if !on[first] {
+            first += 1;
+            continue;
+        }
+        let mut last = first;
+        while last + 1 < on.len() && on[last + 1] {
+            last += 1;
+        }
+        runs.push(match (first, last) {
+            (0, last) => format!("Under {} h", LIMITS[last]),
+            (first, 4) => format!("Over {} h", LIMITS[first - 1]),
+            (first, last) => format!("{}–{} h", LIMITS[first - 1], LIMITS[last]),
+        });
+        first = last + 1;
+    }
+
+    runs.join(", ")
+}
+
 pub fn playtime_band(band: PlaytimeBand) -> &'static str {
     match band {
         PlaytimeBand::Under5 => "Under 5 h",
@@ -629,6 +670,10 @@ pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
             LeftOut::ReleasedAfter(year) => format!("it came out after {year}"),
             LeftOut::NoReleaseDate => "it has no release date".to_string(),
             LeftOut::NotNew(days) => format!("it didn't come out in the {}", window(*days)),
+            LeftOut::Playtime(band) => {
+                format!("its typical playtime is {}", playtime_band(*band))
+            }
+            LeftOut::NoPlaytime => "its typical playtime isn't known".to_string(),
             LeftOut::Price => "outside your price range".to_string(),
             LeftOut::Discount => "not discounted enough".to_string(),
             LeftOut::MissingTag(tag) => format!("no tag {tag}"),
@@ -1011,7 +1056,7 @@ mod tests {
         };
         options.filters.without_voted = true;
 
-        assert_eq!(filters(&options, &Currency::italian()), None);
+        assert_eq!(filters(&options, &Currency::italian(), true), None);
     }
 
     #[test]
@@ -1039,11 +1084,11 @@ mod tests {
         options.filters.max_price_cents = Some(1500);
 
         assert_eq!(
-            filters(&options, &Currency::italian()),
+            filters(&options, &Currency::italian(), true),
             Some("On sale · ≤ 15,00€".to_string())
         );
         assert_eq!(
-            filters(&options, &dollars()),
+            filters(&options, &dollars(), true),
             Some("On sale · ≤ $15.00".to_string())
         );
     }
@@ -1057,7 +1102,7 @@ mod tests {
         options.filters.tags = vec!["Metroidvania".to_string(), "Souls-like".to_string()];
 
         assert_eq!(
-            filters(&options, &Currency::italian()),
+            filters(&options, &Currency::italian(), true),
             Some("4,99€–20,00€ · ≥ 1,000 reviews · Tags: Metroidvania, Souls-like".to_string())
         );
     }
@@ -1070,7 +1115,7 @@ mod tests {
             options.filters.release_from_year = first;
             options.filters.release_to_year = last;
             options.filters.tags = vec!["Puzzle".to_string()];
-            filters(&options, &Currency::italian())
+            filters(&options, &Currency::italian(), true)
         };
 
         assert_eq!(
@@ -1166,12 +1211,12 @@ mod tests {
         options.filters.min_positive_percent = Some(85);
         options.filters.released_within_days = Some(7);
         assert_eq!(
-            filters(&options, &Currency::italian()),
+            filters(&options, &Currency::italian(), true),
             Some("≥ 85% positive · Released in the last week".to_string())
         );
         options.filters.released_within_days = Some(45);
         assert_eq!(
-            filters(&options, &Currency::italian()),
+            filters(&options, &Currency::italian(), true),
             Some("≥ 85% positive · Released in the last 45 days".to_string())
         );
         assert_eq!(
@@ -1429,6 +1474,48 @@ mod tests {
         assert_eq!(byline(None, developers()).unwrap(), "Cyanide Studio");
         assert_eq!(byline(Some("2018".to_string()), None).unwrap(), "2018");
         assert_eq!(byline(None, None), None);
+    }
+
+    fn playtime_summary(bands: &[PlaytimeBand], table: bool) -> Option<String> {
+        let mut options = SearchOptions::default();
+        options.filters.playtime = bands.to_vec();
+        filters(&options, &Currency::italian(), table)
+    }
+
+    #[test]
+    fn the_summary_joins_neighbouring_playtime_bands() {
+        use PlaytimeBand::*;
+        let said = |bands: &[PlaytimeBand]| playtime_summary(bands, true).unwrap();
+
+        assert_eq!(said(&[From20To50]), "20–50 h");
+        assert_eq!(said(&[Under5]), "Under 5 h");
+        assert_eq!(said(&[Over50]), "Over 50 h");
+        assert_eq!(said(&[From5To10, From10To20]), "5–20 h");
+        assert_eq!(said(&[Under5, From5To10]), "Under 10 h");
+        assert_eq!(said(&[From20To50, Over50]), "Over 20 h");
+        assert_eq!(said(&[Under5, From20To50]), "Under 5 h, 20–50 h");
+        assert_eq!(
+            said(&[Under5, From10To20, Over50]),
+            "Under 5 h, 10–20 h, Over 50 h"
+        );
+        assert_eq!(said(&PlaytimeBand::ALL), "Any known playtime");
+    }
+
+    #[test]
+    fn the_summary_has_no_playtime_without_the_table_or_the_bands() {
+        assert_eq!(playtime_summary(&[PlaytimeBand::Over50], false), None);
+        assert_eq!(playtime_summary(&[], true), None);
+    }
+
+    #[test]
+    fn the_playtime_comes_before_the_release_in_the_summary() {
+        let mut options = SearchOptions::default();
+        options.filters.playtime = vec![PlaytimeBand::From5To10];
+        options.filters.release_from_year = Some(2020);
+        assert_eq!(
+            filters(&options, &Currency::italian(), true).as_deref(),
+            Some("5–10 h · Released ≥ 2020")
+        );
     }
 
     #[test]

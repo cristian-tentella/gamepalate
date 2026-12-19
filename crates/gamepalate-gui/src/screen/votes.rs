@@ -214,6 +214,7 @@ impl Votes {
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 &SearchOptions::default(),
             ),
             panel_open: false,
@@ -258,6 +259,19 @@ impl Votes {
         let load = votes.load();
 
         (votes, Task::batch([task, toast, load, scroll]))
+    }
+
+    /// A new facade with another table of playtimes: the list is made again, with the same game
+    /// selected if it is still there.
+    pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) -> Task<Message> {
+        self.gamepalate = Arc::clone(gamepalate);
+        self.panel.use_playtimes(gamepalate.has_playtimes());
+        self.showcase.use_gamepalate(gamepalate);
+        self.save_menu = SaveMenu::new(gamepalate);
+        let refreshed = self.refresh();
+        self.note_menu.keep_for(self.current().map(|game| game.id));
+
+        Task::batch([refreshed, self.load(), self.load_capsules()])
     }
 
     pub fn resized(&mut self) {
@@ -1032,11 +1046,16 @@ impl Votes {
 
     /// True when Bets only or a filter of the panel is on.
     fn is_filtered(&self) -> bool {
-        self.only_bets || self.filters != FilterOptions::default()
+        self.only_bets || filters::any_on(&self.filters, self.gamepalate.has_playtimes())
     }
 
     fn filters_summary(&self) -> Option<String> {
-        filters_summary(&self.filters, self.only_bets, self.gamepalate.currency())
+        filters_summary(
+            &self.filters,
+            self.only_bets,
+            self.gamepalate.currency(),
+            self.gamepalate.has_playtimes(),
+        )
     }
 
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
@@ -1190,8 +1209,9 @@ fn filters_summary(
     filters: &FilterOptions,
     only_bets: bool,
     currency: &Currency,
+    playtimes: bool,
 ) -> Option<String> {
-    format::filters(&search_options(filters, only_bets), currency)
+    format::filters(&search_options(filters, only_bets), currency, playtimes)
 }
 
 /// The corner of the grid a segment sits in, counting along the rows.
@@ -1387,6 +1407,7 @@ mod tests {
             vec!["Roguelike".to_string()],
             &FilterOptions::default(),
             "€".to_string(),
+            true,
             &search_options(filters, false),
         )
     }
@@ -1407,6 +1428,33 @@ mod tests {
             release_precision: ReleasePrecision::Day,
             upcoming: false,
         }
+    }
+
+    #[tokio::test]
+    async fn the_list_and_the_panel_follow_a_new_table_of_playtimes() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open, open_with_median};
+
+        let dir = data_folder();
+        let bare = open(dir.path());
+        bare.vote(GAME, gamepalate_app::VoteKind::WouldTry, false, false, None)
+            .unwrap();
+        bare.change_gui_settings(|settings| {
+            settings.votes.filters.playtime = vec![gamepalate_app::PlaytimeBand::From20To50];
+        })
+        .unwrap();
+        let (mut page, _task) = Votes::new(&bare, Places::default());
+        assert!(page.list.has_games(), "without the table nothing is cut");
+        assert!(!page.panel.offers_playtime());
+        assert!(!page.is_filtered(), "there is nothing to reset");
+
+        let _task = page.use_gamepalate(&open_with_median(dir.path(), 1785));
+        assert!(page.list.has_games(), "the game is in the band");
+        assert!(page.panel.offers_playtime());
+        assert!(page.is_filtered());
+
+        let _task = page.use_gamepalate(&open_with_median(dir.path(), 60));
+        assert!(!page.list.has_games(), "the game is in another band");
+        assert!(page.panel.offers_playtime());
     }
 
     #[test]
@@ -1742,15 +1790,15 @@ mod tests {
         };
 
         assert_eq!(
-            filters_summary(&FilterOptions::default(), false, &currency),
+            filters_summary(&FilterOptions::default(), false, &currency, true),
             None
         );
         assert_eq!(
-            filters_summary(&filters, false, &currency).as_deref(),
+            filters_summary(&filters, false, &currency, true).as_deref(),
             Some("On sale · ≤ 20,00€ · ≥ 85% positive · Tags: Roguelike")
         );
         assert_eq!(
-            filters_summary(&FilterOptions::default(), true, &currency).as_deref(),
+            filters_summary(&FilterOptions::default(), true, &currency, true).as_deref(),
             Some("Bets only")
         );
     }

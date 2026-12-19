@@ -1117,8 +1117,12 @@ pub(crate) mod testing {
 
     /// What the update at startup does: the file comes in and the folder opens again.
     pub fn open_with_playtime(dir: &Path) -> Arc<Gamepalate> {
+        open_with_median(dir, 1785)
+    }
+
+    pub fn open_with_median(dir: &Path, median: u32) -> Arc<Gamepalate> {
         let mut file = b"GPPLAYTM".to_vec();
-        for word in [1u32, 20261218, 1, GAME.0, 1200, 1785, 2586] {
+        for word in [1u32, 20261218, 1, GAME.0, 1, median, median] {
             file.extend(word.to_le_bytes());
         }
         fs::write(dir.join("playtime.bin"), file).unwrap();

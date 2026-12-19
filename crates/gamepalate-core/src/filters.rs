@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
     catalog::Catalog,
@@ -8,6 +8,7 @@ use crate::{
     families::Families,
     game::{Game, GameTag, Price},
     ids::{AppId, TagId},
+    playtime::{PlaytimeBand, Playtimes, playtime_band},
     search::{NEW_DAYS, NEW_MIN_REVIEWS},
     signals::Signals,
     timestamp::{Timestamp, utc_year},
@@ -30,12 +31,74 @@ pub struct FilterOptions {
     pub release_to_year: Option<i32>,
     // Only the games out in the last days, from the menu of Released
     pub released_within_days: Option<u32>,
+    // The bands of typical playtime to keep, in order and each once; none is no limit
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            skip_serializing_if = "Vec::is_empty",
+            serialize_with = "bands::write",
+            deserialize_with = "bands::read"
+        )
+    )]
+    pub playtime: Vec<PlaytimeBand>,
     pub min_price_cents: Option<u32>,
     pub max_price_cents: Option<u32>,
     pub only_discounted: bool,
     pub min_discount_percent: Option<u8>,
     pub tags: Vec<String>,
     pub without_tags: Vec<String>,
+}
+
+#[cfg(feature = "serde")]
+mod bands {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny};
+
+    use super::{PlaytimeBand, normalized};
+
+    pub fn write<S: Serializer>(bands: &[PlaytimeBand], serializer: S) -> Result<S::Ok, S::Error> {
+        let keys: Vec<&str> = bands.iter().map(|band| band.key()).collect();
+        keys.serialize(serializer)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Bands(Vec<lenient::Key>),
+        Other(IgnoredAny),
+    }
+
+    // A band this build doesn't know is left out, and the others stay. What is not a list is no
+    // band, and not an error: one would lose the whole file.
+    pub fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PlaytimeBand>, D::Error> {
+        let keys = match Saved::deserialize(deserializer)? {
+            Saved::Bands(keys) => keys,
+            Saved::Other(_) => Vec::new(),
+        };
+        let bands = keys
+            .iter()
+            .filter_map(|key| key.0.as_deref().and_then(PlaytimeBand::from_key));
+        Ok(normalized(bands))
+    }
+
+    mod lenient {
+        use serde::{Deserialize, Deserializer};
+
+        pub struct Key(pub Option<String>);
+
+        impl<'de> Deserialize<'de> for Key {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Key, D::Error> {
+                Ok(Key(String::deserialize(deserializer).ok()))
+            }
+        }
+    }
+}
+
+/// The bands in order and each once.
+pub fn normalized(bands: impl IntoIterator<Item = PlaytimeBand>) -> Vec<PlaytimeBand> {
+    let mut bands: Vec<PlaytimeBand> = bands.into_iter().collect();
+    bands.sort_unstable();
+    bands.dedup();
+    bands
 }
 
 /// The two lists of Refine: the games you own and haven't really played, and the ones you would
@@ -62,8 +125,17 @@ pub enum Filter {
     MinPositivePercent(u8),
     Voted,
     EarlyAccess,
-    ReleaseYears { from: Option<i32>, to: Option<i32> },
+    ReleaseYears {
+        from: Option<i32>,
+        to: Option<i32>,
+    },
     ReleasedWithin(u32),
+    /// The games whose typical playtime is in one of the bands; a game that isn't in the table
+    /// doesn't pass.
+    Playtime {
+        bands: Vec<PlaytimeBand>,
+        table: Arc<Playtimes>,
+    },
     MinPrice(u32),
     MaxPrice(u32),
     OnlyDiscounted,
@@ -88,6 +160,7 @@ impl Filter {
             Filter::EarlyAccess => "early access",
             Filter::ReleaseYears { .. } => "release years",
             Filter::ReleasedWithin(_) => "release date",
+            Filter::Playtime { .. } => "playtime",
             Filter::MinPrice(_) => "min price",
             Filter::MaxPrice(_) => "max price",
             Filter::OnlyDiscounted => "only discounted",
@@ -134,6 +207,9 @@ impl Filter {
             Filter::ReleasedWithin(days) => game
                 .release_date
                 .is_some_and(|date| now.ms_since(date) <= i64::from(*days) * DAY_MS),
+            Filter::Playtime { bands, table } => table
+                .get(game.id)
+                .is_some_and(|minutes| bands.contains(&playtime_band(minutes.median))),
             Filter::MinPrice(min) => price.final_cents() >= *min,
             Filter::MaxPrice(max) => price.final_cents() <= *max,
             Filter::OnlyDiscounted => discount_percent(price) > 0,
@@ -388,14 +464,19 @@ pub fn active_filters(
     {
         filters.push(Filter::EarlyAccess);
     }
-    filters.extend(release_filters(options));
+    filters.extend(release_filters(options, catalog));
     filters.extend(price_filters(options));
     filters.extend(tag_filters(options, catalog)?);
 
     Ok(filters)
 }
 
-fn release_filters(options: &FilterOptions) -> Vec<Filter> {
+/// Whether the options ask for bands of playtime and the table to tell them is there.
+fn playtime_is_active(options: &FilterOptions, catalog: &Catalog) -> bool {
+    !options.playtime.is_empty() && !catalog.playtimes().is_empty()
+}
+
+fn release_filters(options: &FilterOptions, catalog: &Catalog) -> Vec<Filter> {
     let mut filters = Vec::new();
     if options.release_from_year.is_some() || options.release_to_year.is_some() {
         filters.push(Filter::ReleaseYears {
@@ -405,6 +486,12 @@ fn release_filters(options: &FilterOptions) -> Vec<Filter> {
     }
     if let Some(days) = options.released_within_days {
         filters.push(Filter::ReleasedWithin(days));
+    }
+    if playtime_is_active(options, catalog) {
+        filters.push(Filter::Playtime {
+            bands: normalized(options.playtime.iter().copied()),
+            table: catalog.shared_playtimes(),
+        });
     }
     filters
 }
@@ -467,12 +554,7 @@ pub fn chosen_filters(
     if options.without_early_access == Some(true) {
         filters.push(Filter::EarlyAccess);
     }
-    if options.release_from_year.is_some() || options.release_to_year.is_some() {
-        filters.push(Filter::ReleaseYears {
-            from: options.release_from_year,
-            to: options.release_to_year,
-        });
-    }
+    filters.extend(release_filters(options, catalog));
     filters.extend(price_and_tag_filters(options, catalog)?);
 
     Ok(filters)
@@ -543,8 +625,11 @@ pub enum LooseningKind {
     MinPositivePercent(u8),
     /// No release years and no window.
     AnyReleaseDate,
-    /// The last `NEW_DAYS` days with at least `NEW_MIN_REVIEWS` reviews, and no years.
+    /// The last `NEW_DAYS` days with at least `NEW_MIN_REVIEWS` reviews, no years and no
+    /// bands of playtime.
     NewReleases,
+    /// No bands of playtime.
+    AnyPlaytime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -586,6 +671,9 @@ pub fn loosenings(
     if options.release_from_year.is_some() || options.release_to_year.is_some() || windowed {
         kinds.push(LooseningKind::AnyReleaseDate);
     }
+    if playtime_is_active(options, catalog) {
+        kinds.push(LooseningKind::AnyPlaytime);
+    }
 
     let mut found = Vec::new();
     for kind in kinds {
@@ -598,7 +686,9 @@ pub fn loosenings(
                 wider.release_to_year = None;
                 wider.released_within_days = None;
             }
+            LooseningKind::AnyPlaytime => wider.playtime.clear(),
             LooseningKind::NewReleases => {
+                wider.playtime.clear();
                 wider.release_from_year = None;
                 wider.release_to_year = None;
                 wider.released_within_days = Some(NEW_DAYS);
@@ -728,6 +818,7 @@ mod tests {
             release_from_year: Some(2020),
             release_to_year: Some(2024),
             released_within_days: None,
+            playtime: vec![],
             min_price_cents: Some(500),
             max_price_cents: Some(2000),
             only_discounted: true,
@@ -1524,6 +1615,210 @@ mod tests {
         assert_eq!(
             loosenings(&plain, &config, &old, &context, 1, NOW).unwrap(),
             vec![]
+        );
+    }
+
+    fn with_hours(catalog: Catalog, medians: &[(u32, u32)]) -> Catalog {
+        use crate::playtime::TypicalMinutes;
+
+        let ids = medians.iter().map(|&(id, _)| AppId(id)).collect();
+        let minutes = medians
+            .iter()
+            .map(|&(_, median)| TypicalMinutes {
+                low: 1,
+                median,
+                high: median,
+            })
+            .collect();
+        catalog.with_playtimes(Arc::new(Playtimes::new(1, ids, minutes).unwrap()))
+    }
+
+    fn banded(bands: &[PlaytimeBand]) -> FilterOptions {
+        FilterOptions {
+            playtime: bands.to_vec(),
+            ..FilterOptions::default()
+        }
+    }
+
+    fn candidates(catalog: &Catalog, filters: &[Filter]) -> Vec<u32> {
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        apply_filters(catalog, filters, &context, NOW)
+            .candidates
+            .iter()
+            .map(|id| id.0)
+            .collect()
+    }
+
+    fn hours_catalog() -> Catalog {
+        // 1 is 2 h, 2 is 7 h, 3 is 15 h, 4 is 60 h, 5 has no hours
+        with_hours(
+            dated_catalog(&[
+                (1, 100, 90, None),
+                (2, 100, 90, None),
+                (3, 100, 90, None),
+                (4, 100, 90, None),
+                (5, 100, 90, None),
+            ]),
+            &[(1, 120), (2, 420), (3, 900), (4, 3600)],
+        )
+    }
+
+    #[test]
+    fn the_games_in_a_band_pass_and_none_is_no_limit() {
+        let catalog = hours_catalog();
+        let bands = [PlaytimeBand::From5To10, PlaytimeBand::Over50];
+
+        let filters = chosen_filters(&banded(&bands), &catalog).unwrap();
+        assert_eq!(candidates(&catalog, &filters), vec![2, 4]);
+
+        let filters = chosen_filters(&banded(&[]), &catalog).unwrap();
+        assert_eq!(filters, Vec::new());
+        assert_eq!(candidates(&catalog, &filters), vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_game_without_hours_never_passes_not_even_with_every_band() {
+        let catalog = hours_catalog();
+
+        let filters = chosen_filters(&banded(&PlaytimeBand::ALL), &catalog).unwrap();
+
+        assert_eq!(candidates(&catalog, &filters), vec![1, 2, 3, 4]);
+        assert_eq!(filters[0].name(), "playtime");
+        assert!(filters[0].is_blamable());
+    }
+
+    #[test]
+    fn without_the_table_there_is_no_playtime_filter() {
+        let bare = dated_catalog(&[(1, 100, 90, None)]);
+        let options = banded(&[PlaytimeBand::Under5]);
+
+        assert_eq!(chosen_filters(&options, &bare).unwrap(), Vec::new());
+        let active = active_filters(&options, &Config::default(), &bare).unwrap();
+        assert!(!active.iter().any(|f| matches!(f, Filter::Playtime { .. })));
+        assert_eq!(
+            active,
+            active_filters(&FilterOptions::default(), &Config::default(), &bare).unwrap()
+        );
+    }
+
+    #[test]
+    fn with_no_band_the_table_changes_nothing() {
+        let plain = hours_catalog();
+        let bare = dated_catalog(&[
+            (1, 100, 90, None),
+            (2, 100, 90, None),
+            (3, 100, 90, None),
+            (4, 100, 90, None),
+            (5, 100, 90, None),
+        ]);
+        let config = Config::default();
+        let options = FilterOptions::default();
+
+        let with = active_filters(&options, &config, &plain).unwrap();
+        let without = active_filters(&options, &config, &bare).unwrap();
+
+        assert_eq!(with, without);
+        assert_eq!(candidates(&plain, &with), candidates(&bare, &without));
+    }
+
+    #[test]
+    fn bands_are_made_in_order_and_once() {
+        let catalog = hours_catalog();
+        let options = banded(&[
+            PlaytimeBand::Over50,
+            PlaytimeBand::Under5,
+            PlaytimeBand::Over50,
+        ]);
+
+        let filters = chosen_filters(&options, &catalog).unwrap();
+
+        let Filter::Playtime { bands, .. } = &filters[0] else {
+            panic!("no playtime filter");
+        };
+        assert_eq!(bands, &[PlaytimeBand::Under5, PlaytimeBand::Over50]);
+    }
+
+    #[test]
+    fn the_window_filters_in_the_chosen_filters_too() {
+        let options = FilterOptions {
+            released_within_days: Some(30),
+            ..FilterOptions::default()
+        };
+
+        assert_eq!(
+            chosen_filters(&options, &catalog_with_tags()).unwrap(),
+            vec![Filter::ReleasedWithin(30)]
+        );
+    }
+
+    #[test]
+    fn any_playtime_is_offered_only_with_the_filter_on_and_counts_what_it_brings_back() {
+        let catalog = hours_catalog();
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let config = Config::default();
+        let plain = FilterOptions {
+            min_reviews: Some(0),
+            min_positive_percent: Some(0),
+            released_within_days: Some(7),
+            ..FilterOptions::default()
+        };
+        let options = FilterOptions {
+            released_within_days: None,
+            playtime: vec![PlaytimeBand::Under5],
+            ..plain.clone()
+        };
+
+        let found = loosenings(&options, &config, &catalog, &context, 1, NOW).unwrap();
+        assert!(found.contains(&Loosening {
+            kind: LooseningKind::AnyPlaytime,
+            games: 4
+        }));
+
+        let found = loosenings(&plain, &config, &catalog, &context, 5, NOW).unwrap();
+        assert!(
+            !found
+                .iter()
+                .any(|step| step.kind == LooseningKind::AnyPlaytime)
+        );
+        let bare = dated_catalog(&[(1, 100, 90, None)]);
+        let found = loosenings(&options, &config, &bare, &context, 1, NOW).unwrap();
+        assert!(
+            !found
+                .iter()
+                .any(|step| step.kind == LooseningKind::AnyPlaytime)
+        );
+    }
+
+    #[test]
+    fn new_releases_drops_the_bands_before_it_counts() {
+        // 1 and 2 are recent and have no hours; 3 is recent with 60 h
+        let catalog = with_hours(
+            dated_catalog(&[
+                (1, 300, 270, days_ago(10)),
+                (2, 300, 270, days_ago(20)),
+                (3, 300, 270, days_ago(30)),
+            ]),
+            &[(3, 3600)],
+        );
+        let (signals, votes, corrections) = nothing_known();
+        let context = FilterContext::new(&signals, &Families::default(), &votes, &corrections);
+        let options = FilterOptions {
+            min_reviews: Some(0),
+            min_positive_percent: Some(0),
+            playtime: vec![PlaytimeBand::Under5],
+            ..FilterOptions::default()
+        };
+
+        let found = loosenings(&options, &Config::default(), &catalog, &context, 0, NOW).unwrap();
+
+        assert_eq!(
+            found[0],
+            Loosening {
+                kind: LooseningKind::NewReleases,
+                games: 3
+            }
         );
     }
 }

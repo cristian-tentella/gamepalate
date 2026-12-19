@@ -149,7 +149,6 @@ mod tests {
             )]),
             known_converted: None,
             audience_problem: None,
-            playtimes: Default::default(),
             playtime_problem: None,
         };
         (dir, read.known, files)

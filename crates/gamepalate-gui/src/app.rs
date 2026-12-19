@@ -983,14 +983,26 @@ impl App {
         Task::batch([closed, reopened.map(Message::Search)])
     }
 
+    /// Whether the facade coming in has another table of playtimes than the one of now.
+    fn new_playtimes(&self, gamepalate: &Gamepalate) -> bool {
+        self.gamepalate
+            .as_ref()
+            .is_some_and(|now| !now.same_playtimes(gamepalate))
+    }
+
     /// The page of a game saves on the new facade, and finds its place in Discover again. The
     /// list of Browse is made again the next time it opens.
     fn new_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) -> Task<Message> {
-        self.search.use_gamepalate();
-        match &mut self.game_page {
+        let new_playtimes = self.new_playtimes(gamepalate);
+        let listed = self
+            .search
+            .use_gamepalate(gamepalate, new_playtimes)
+            .map(Message::Search);
+        let placed = match &mut self.game_page {
             Some(page) => page.use_gamepalate(gamepalate).map(Message::GamePage),
             None => Task::none(),
-        }
+        };
+        Task::batch([listed, placed])
     }
 
     /// The lists of Refine, Votes, Library and Profile are made when they open: after a change

@@ -5,6 +5,7 @@ use crate::{
     currency::Currency,
     game::{Game, UpcomingGame},
     ids::{AppId, TagId},
+    playtime::Playtimes,
     region::Region,
     timestamp::Timestamp,
 };
@@ -16,6 +17,8 @@ pub struct Catalog {
     upcoming: Vec<UpcomingGame>,
     #[cfg_attr(feature = "serde", serde(skip))]
     audience: Arc<Audience>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    playtimes: Arc<Playtimes>,
     pub tags: BTreeMap<TagId, TagName>,
     pub idf: BTreeMap<TagId, f64>,
     pub freshness: Freshness,
@@ -35,6 +38,7 @@ impl Catalog {
             games,
             upcoming: Vec::new(),
             audience: Arc::default(),
+            playtimes: Arc::default(),
             tags,
             idf,
             freshness,
@@ -74,6 +78,20 @@ impl Catalog {
 
     pub fn shared_audience(&self) -> Arc<Audience> {
         Arc::clone(&self.audience)
+    }
+
+    /// The same catalog with the typical playtime of its games, which is never saved with it.
+    pub fn with_playtimes(mut self, playtimes: Arc<Playtimes>) -> Catalog {
+        self.playtimes = playtimes;
+        self
+    }
+
+    pub fn playtimes(&self) -> &Playtimes {
+        &self.playtimes
+    }
+
+    pub fn shared_playtimes(&self) -> Arc<Playtimes> {
+        Arc::clone(&self.playtimes)
     }
 
     pub fn upcoming(&self) -> &[UpcomingGame] {

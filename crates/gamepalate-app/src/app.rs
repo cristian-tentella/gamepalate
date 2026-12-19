@@ -29,6 +29,7 @@ use gamepalate_core::{
     game_vector::{GameVector, game_vectors},
     ids::AppId,
     lists::Lists,
+    playtime::{PlaytimeBand, playtime_band},
     search::{
         Continuation, Recommendation, SearchError, SearchInputs, SearchOptions, recommend,
         recommend_from,
@@ -55,7 +56,6 @@ use crate::{
     families::{CreatedFamilies, families_on_open, renamed_choice},
     images::{ImageCache, cache_dir},
     log::{audience_problem, failed, known_converted, playtime_problem},
-    playtime::{PlaytimeBand, playtime_band},
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
@@ -225,9 +225,21 @@ impl Gamepalate {
     /// without the game in it.
     pub fn playtime_band(&self, id: AppId) -> Option<PlaytimeBand> {
         self.files
-            .playtimes
+            .catalog
+            .playtimes()
             .get(id)
             .map(|minutes| playtime_band(minutes.median))
+    }
+
+    /// Whether `playtime.bin` is there: without it the lists can't be filtered by playtime.
+    pub fn has_playtimes(&self) -> bool {
+        !self.files.catalog.playtimes().is_empty()
+    }
+
+    /// Whether `other` has the same table of playtimes: with another one a list filtered by
+    /// playtime is out of date.
+    pub fn same_playtimes(&self, other: &Gamepalate) -> bool {
+        self.files.catalog.playtimes() == other.files.catalog.playtimes()
     }
 
     /// Goes up at every change of the votes, lists, corrections or families: what a page made of them

@@ -837,6 +837,8 @@ pub enum Input {
         old: Option<u64>,
         revision: u64,
         has_upcoming_games: bool,
+        /// The table of playtimes is another one, so bands that are on let other games through.
+        new_playtimes: bool,
     },
 }
 
@@ -904,6 +906,8 @@ pub struct DiscoverModel {
     has_upcoming_games: bool,
     // The revision of the facade when Discover left, None when it must renew anyway
     revision: Option<u64>,
+    // Another page is in the place of Discover
+    away: bool,
     votes_this_session: usize,
     // The game marked played elsewhere that Undo gives back
     played: Option<AppId>,
@@ -929,6 +933,7 @@ impl DiscoverModel {
             bet_every: start.bet_every,
             has_upcoming_games: start.has_upcoming_games,
             revision: None,
+            away: false,
             votes_this_session: 0,
             played: None,
             saved: HashMap::new(),
@@ -1039,6 +1044,7 @@ impl DiscoverModel {
             Input::Answer(Answer::OptionsSaved(result)) => options_saved(result),
             Input::Left { revision } => {
                 self.revision = Some(revision);
+                self.away = true;
                 Effects::none()
             }
             Input::Returned(now) => self.returned(*now),
@@ -1046,12 +1052,20 @@ impl DiscoverModel {
                 old,
                 revision,
                 has_upcoming_games,
+                new_playtimes,
             } => {
+                let outdated =
+                    new_playtimes && !self.released.options().filters.playtime.is_empty();
                 // The revisions of two facades do not compare with each other.
-                let unchanged = self.revision.is_some() && self.revision == old;
+                let unchanged = !outdated && self.revision.is_some() && self.revision == old;
                 self.revision = unchanged.then_some(revision);
                 self.has_upcoming_games = has_upcoming_games;
-                Effects::none()
+                // Away, the games start again on the way back
+                if outdated && !self.away {
+                    self.released.find()
+                } else {
+                    Effects::none()
+                }
             }
         }
     }
@@ -1207,7 +1221,9 @@ impl DiscoverModel {
                 options.filters.release_to_year = None;
                 options.filters.released_within_days = None;
             }
+            LooseningKind::AnyPlaytime => options.filters.playtime.clear(),
             LooseningKind::NewReleases => {
+                options.filters.playtime.clear();
                 options.filters.release_from_year = None;
                 options.filters.release_to_year = None;
                 options.filters.released_within_days = Some(NEW_DAYS);
@@ -1397,6 +1413,7 @@ impl DiscoverModel {
 
     // The games start again from the first, and the game shown stays until they are ready.
     fn returned(&mut self, now: DiscoverStart) -> Effects {
+        self.away = false;
         self.has_upcoming_games = now.has_upcoming_games;
         if self.revision == Some(now.revision) {
             return Effects::none();
@@ -1875,6 +1892,7 @@ mod tests {
             old: None,
             revision: 0,
             has_upcoming_games: false,
+            new_playtimes: false,
         });
 
         assert!(matches!(model.empty(), Empty::NoUpcomingGames));
@@ -1947,6 +1965,7 @@ mod tests {
                 old,
                 revision: 0,
                 has_upcoming_games: true,
+                new_playtimes: false,
             });
             let effects = model.update(returned(0, &[]));
 
@@ -1959,9 +1978,49 @@ mod tests {
                 old,
                 revision: 7,
                 has_upcoming_games: true,
+                new_playtimes: false,
             });
         }
         assert!(!model.update(returned(7, &[])).requests.is_empty());
+    }
+
+    #[test]
+    fn a_new_table_of_playtimes_searches_again_only_with_the_bands_on() {
+        use gamepalate_core::playtime::PlaytimeBand;
+
+        let replaced = |new_playtimes| Input::Replaced {
+            old: Some(3),
+            revision: 0,
+            has_upcoming_games: true,
+            new_playtimes,
+        };
+        for (bands, new_playtimes, again) in [
+            (vec![PlaytimeBand::Over50], true, true),
+            (vec![PlaytimeBand::Over50], false, false),
+            (Vec::new(), true, false),
+        ] {
+            let mut options = discover_options(SearchOptions::default());
+            options.filters.playtime = bands;
+            let opened = || {
+                DiscoverModel::open(DiscoverStart {
+                    options: options.clone(),
+                    saved_options: options.clone(),
+                    ..start()
+                })
+                .0
+            };
+
+            let mut shown = opened();
+            let effects = shown.update(replaced(new_playtimes));
+            assert_eq!(!effects.requests.is_empty(), again, "on Discover");
+
+            let mut away = opened();
+            away.update(Input::Left { revision: 3 });
+            let effects = away.update(replaced(new_playtimes));
+            assert!(effects.requests.is_empty(), "nothing is asked while away");
+            let effects = away.update(returned(0, &[]));
+            assert_eq!(!effects.requests.is_empty(), again, "on the way back");
+        }
     }
 
     #[test]
@@ -2581,6 +2640,32 @@ a sale "
         expected.filters.release_to_year = None;
         expected.filters.released_within_days = None;
         assert_eq!(model.released().options(), &expected);
+    }
+
+    #[test]
+    fn any_playtime_and_new_releases_both_drop_the_bands() {
+        use gamepalate_core::playtime::PlaytimeBand;
+
+        for kind in [LooseningKind::AnyPlaytime, LooseningKind::NewReleases] {
+            let mut before = discover_options(SearchOptions::default());
+            before.filters.playtime = vec![PlaytimeBand::From5To10, PlaytimeBand::Over50];
+            let (mut model, effects) = DiscoverModel::open(DiscoverStart {
+                options: before.clone(),
+                saved_options: before.clone(),
+                ..start()
+            });
+            model.update(Input::Answer(Answer::Released(first(
+                searched(&effects),
+                Recommendation {
+                    loosenings: vec![loosening(kind, 5)],
+                    ..low_page(1..=3, 109)
+                },
+            ))));
+
+            model.update(Input::Loosen(kind));
+
+            assert!(model.released().options().filters.playtime.is_empty());
+        }
     }
 
     #[test]
