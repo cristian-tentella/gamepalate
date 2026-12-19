@@ -20,6 +20,8 @@ const WINDOW_WIDTH: f32 = 148.0;
 const TAG_WIDTH: f32 = 196.0;
 const SPACING: f32 = 12.0;
 const PANEL_WIDTH: f32 = 520.0;
+const UNKNOWN_PLAYTIMES: &str =
+    "Games without a known playtime, like most new releases, are left out";
 const INFO: char = '\u{E88E}';
 // The years the fields of Released take.
 const FIRST_YEAR: i32 = 1970;
@@ -313,6 +315,11 @@ impl Panel {
         self.playtimes && !self.for_upcoming
     }
 
+    /// A band is on, so the games without a known playtime don't pass: the panel says it.
+    fn leaves_out_unknown_playtimes(&self) -> bool {
+        self.offers_playtime() && !self.filters.playtime.is_empty()
+    }
+
     /// The table of playtimes came or went, as after an update: the row follows it.
     pub fn use_playtimes(&mut self, playtimes: bool) {
         self.playtimes = playtimes;
@@ -453,7 +460,17 @@ impl Panel {
                     .on_press(Message::Playtime(band))
                     .into()
             });
-            self.line("Playtime", row(chips).spacing(6).align_y(Center), &[])
+            let unknown = self.leaves_out_unknown_playtimes().then(|| {
+                container(
+                    text(UNKNOWN_PLAYTIMES)
+                        .size(font::NOTE_SIZE)
+                        .style(style::muted),
+                )
+                .padding(padding::left(LABEL_WIDTH + SPACING))
+            });
+            column![self.line("Playtime", row(chips).spacing(6).align_y(Center), &[])]
+                .push(unknown)
+                .spacing(4)
         });
 
         let released = (!self.for_upcoming).then(|| {
@@ -1239,6 +1256,22 @@ mod tests {
             changed.filters.playtime,
             vec![PlaytimeBand::From5To10, PlaytimeBand::Over50]
         );
+    }
+
+    #[test]
+    fn the_panel_says_what_the_bands_leave_out_only_while_one_is_on() {
+        let options = SearchOptions::default();
+        let mut released = panel(&options);
+        assert!(!released.leaves_out_unknown_playtimes());
+
+        released.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        assert!(released.leaves_out_unknown_playtimes());
+        released.use_playtimes(false);
+        assert!(!released.leaves_out_unknown_playtimes(), "no table, no row");
+        released.use_playtimes(true);
+
+        released.update(&options, Message::Playtime(PlaytimeBand::Over50));
+        assert!(!released.leaves_out_unknown_playtimes());
     }
 
     #[test]
