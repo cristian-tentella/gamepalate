@@ -132,6 +132,7 @@ impl Refine {
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 &SearchOptions::default(),
             )
             .without_bets()
@@ -515,6 +516,7 @@ impl Refine {
         let active = format::filters(
             &search_options(&self.side().filters),
             self.gamepalate.currency(),
+            self.gamepalate.has_playtimes(),
         )
         .map(|summary| {
             let line = |line: String| {
@@ -1276,6 +1278,7 @@ mod tests {
                 Vec::new(),
                 &FilterOptions::default(),
                 "€".to_string(),
+                true,
                 &SearchOptions::default(),
             ),
         );

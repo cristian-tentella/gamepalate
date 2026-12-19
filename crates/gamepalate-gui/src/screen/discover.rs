@@ -135,10 +135,11 @@ impl Discover {
                 gamepalate.tag_names(),
                 &gamepalate.config_filters(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 options,
             )
         };
-        let released_panel = panel(&start.options).with_release_date();
+        let released_panel = panel(&start.options);
         let upcoming_panel = panel(&filters::upcoming_search(&start.upcoming)).for_upcoming();
         let sources = filters::sources(start.families.clone());
         let (model, effects) = DiscoverModel::open(start);
@@ -163,6 +164,12 @@ impl Discover {
 
     /// A new facade takes the place of the one at the revision `old`.
     pub fn use_gamepalate(&mut self, old: Option<u64>, gamepalate: &Arc<Gamepalate>) {
+        // A table of playtimes that came or went changes what the filters let through, even
+        // with the votes as they were, so the queue is made again.
+        let old = old.filter(|_| self.gamepalate.has_playtimes() == gamepalate.has_playtimes());
+        self.panel.use_playtimes(gamepalate.has_playtimes());
+        self.upcoming_panel
+            .use_playtimes(gamepalate.has_playtimes());
         self.gamepalate = Arc::clone(gamepalate);
         self.showcase.use_gamepalate(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
@@ -505,7 +512,11 @@ impl Discover {
         let summary = if updating {
             Some("Updating…".to_string())
         } else {
-            format::filters(&search, self.gamepalate.currency())
+            format::filters(
+                &search,
+                self.gamepalate.currency(),
+                self.gamepalate.has_playtimes(),
+            )
         };
         let arrow = if self.panel_open { '▴' } else { '▾' };
         let sort: Element<'_, Message> = if upcoming {
@@ -1383,6 +1394,50 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_playtime_row_comes_with_the_table_after_the_update_at_startup() {
+        use crate::screen::showcase::testing::{data_folder, open, open_with_playtime};
+
+        let dir = data_folder();
+        let gamepalate = open(dir.path());
+        let (mut page, _task) = Discover::opened(&gamepalate, None);
+        assert!(!page.panel.offers_playtime());
+
+        page.use_gamepalate(Some(gamepalate.revision()), &open_with_playtime(dir.path()));
+
+        assert!(page.panel.offers_playtime());
+    }
+
+    #[tokio::test]
+    async fn a_new_table_makes_the_queue_again_but_the_same_files_keep_it() {
+        use crate::screen::showcase::testing::{data_folder, open, open_with_playtime};
+
+        let dir = data_folder();
+        let gamepalate = open(dir.path());
+        let back = |page: &mut Discover, now: &Arc<Gamepalate>| {
+            let effects = page
+                .model
+                .update(Input::Returned(Box::new(now.discover_start(None))));
+            !effects.requests.is_empty()
+        };
+
+        let (mut page, _task) = Discover::opened(&gamepalate, None);
+        page.model.update(Input::Left {
+            revision: gamepalate.revision(),
+        });
+        let same = open(dir.path());
+        page.use_gamepalate(Some(gamepalate.revision()), &same);
+        assert!(!back(&mut page, &same), "the same files keep the queue");
+
+        let (mut page, _task) = Discover::opened(&gamepalate, None);
+        page.model.update(Input::Left {
+            revision: gamepalate.revision(),
+        });
+        let with_table = open_with_playtime(dir.path());
+        page.use_gamepalate(Some(gamepalate.revision()), &with_table);
+        assert!(back(&mut page, &with_table), "a new table makes it again");
+    }
+
     #[test]
     fn p_plays_or_pauses_the_trailer_and_m_mutes_it() {
         assert!(matches!(
@@ -1730,11 +1785,12 @@ mod tests {
                 Vec::new(),
                 &FilterOptions::default(),
                 "€".to_string(),
+                true,
                 options,
             )
         };
         let plain = SearchOptions::default();
-        let mut released = panel(&plain).with_release_date();
+        let mut released = panel(&plain);
         let mut upcoming = panel(&plain).for_upcoming();
         let mut back = SearchOptions::default();
         back.filters.max_price_cents = Some(1500);

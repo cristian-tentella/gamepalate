@@ -231,6 +231,11 @@ impl Gamepalate {
             .map(|minutes| playtime_band(minutes.median))
     }
 
+    /// Whether `playtime.bin` is there: without it the lists can't be filtered by playtime.
+    pub fn has_playtimes(&self) -> bool {
+        !self.files.catalog.playtimes().is_empty()
+    }
+
     /// Goes up at every change of the votes, lists, corrections or families: what a page made of them
     /// before is out of date.
     pub fn revision(&self) -> u64 {

@@ -214,6 +214,7 @@ impl Votes {
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 &SearchOptions::default(),
             ),
             panel_open: false,
@@ -1036,7 +1037,12 @@ impl Votes {
     }
 
     fn filters_summary(&self) -> Option<String> {
-        filters_summary(&self.filters, self.only_bets, self.gamepalate.currency())
+        filters_summary(
+            &self.filters,
+            self.only_bets,
+            self.gamepalate.currency(),
+            self.gamepalate.has_playtimes(),
+        )
     }
 
     fn change_filters(&mut self, message: filters::Message) -> Task<Message> {
@@ -1190,8 +1196,9 @@ fn filters_summary(
     filters: &FilterOptions,
     only_bets: bool,
     currency: &Currency,
+    playtimes: bool,
 ) -> Option<String> {
-    format::filters(&search_options(filters, only_bets), currency)
+    format::filters(&search_options(filters, only_bets), currency, playtimes)
 }
 
 /// The corner of the grid a segment sits in, counting along the rows.
@@ -1387,6 +1394,7 @@ mod tests {
             vec!["Roguelike".to_string()],
             &FilterOptions::default(),
             "€".to_string(),
+            true,
             &search_options(filters, false),
         )
     }
@@ -1742,15 +1750,15 @@ mod tests {
         };
 
         assert_eq!(
-            filters_summary(&FilterOptions::default(), false, &currency),
+            filters_summary(&FilterOptions::default(), false, &currency, true),
             None
         );
         assert_eq!(
-            filters_summary(&filters, false, &currency).as_deref(),
+            filters_summary(&filters, false, &currency, true).as_deref(),
             Some("On sale · ≤ 20,00€ · ≥ 85% positive · Tags: Roguelike")
         );
         assert_eq!(
-            filters_summary(&FilterOptions::default(), true, &currency).as_deref(),
+            filters_summary(&FilterOptions::default(), true, &currency, true).as_deref(),
             Some("Bets only")
         );
     }

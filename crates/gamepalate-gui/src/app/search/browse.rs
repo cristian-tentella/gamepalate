@@ -274,6 +274,7 @@ impl Browse {
                 gamepalate.tag_names(),
                 &FilterOptions::default(),
                 format::currency_symbol(gamepalate.currency()),
+                gamepalate.has_playtimes(),
                 &search_options(&self.options.filters),
             )
             .without_bets(),
@@ -453,6 +454,7 @@ impl Browse {
                     vec!["Roguelike".to_string()],
                     &FilterOptions::default(),
                     "€".to_string(),
+                    true,
                     &SearchOptions::default(),
                 )
                 .without_bets(),
@@ -1084,6 +1086,9 @@ fn others_on(filters: &FilterOptions) -> usize {
         filters.min_discount_percent.is_some(),
         !filters.tags.is_empty(),
         !filters.without_tags.is_empty(),
+        !filters.playtime.is_empty(),
+        filters.release_from_year.is_some() || filters.release_to_year.is_some(),
+        filters.released_within_days.is_some(),
     ]
     .into_iter()
     .filter(|on| *on)
@@ -1618,6 +1623,25 @@ mod tests {
         filters.min_reviews = Some(1);
         filters.tags = vec!["Roguelike".to_string()];
         assert_eq!(others_on(&filters), 3, "a range counts once");
+    }
+
+    #[test]
+    fn the_button_counts_the_playtime_and_the_release_once_each() {
+        let mut filters = FilterOptions {
+            playtime: vec![
+                gamepalate_app::PlaytimeBand::Under5,
+                gamepalate_app::PlaytimeBand::Over50,
+            ],
+            ..FilterOptions::default()
+        };
+        assert_eq!(others_on(&filters), 1, "the bands count once");
+
+        filters.release_from_year = Some(2020);
+        filters.release_to_year = Some(2024);
+        assert_eq!(others_on(&filters), 2, "the two years count once");
+
+        filters.released_within_days = Some(30);
+        assert_eq!(others_on(&filters), 3);
     }
 
     #[test]
