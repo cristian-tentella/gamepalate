@@ -29,6 +29,7 @@ use gamepalate_core::{
     game_vector::{GameVector, game_vectors},
     ids::AppId,
     lists::Lists,
+    playtime::{PlaytimeBand, playtime_band},
     search::{
         Continuation, Recommendation, SearchError, SearchInputs, SearchOptions, recommend,
         recommend_from,
@@ -55,7 +56,6 @@ use crate::{
     families::{CreatedFamilies, families_on_open, renamed_choice},
     images::{ImageCache, cache_dir},
     log::{audience_problem, failed, known_converted, playtime_problem},
-    playtime::{PlaytimeBand, playtime_band},
 };
 pub use browse::BrowseRow;
 pub use lists::ListError;
@@ -225,7 +225,8 @@ impl Gamepalate {
     /// without the game in it.
     pub fn playtime_band(&self, id: AppId) -> Option<PlaytimeBand> {
         self.files
-            .playtimes
+            .catalog
+            .playtimes()
             .get(id)
             .map(|minutes| playtime_band(minutes.median))
     }

@@ -719,6 +719,66 @@ min_reviews = 400
     }
 
     #[test]
+    fn the_bands_of_playtime_are_saved_as_text_in_every_list_and_read_back() {
+        use gamepalate_core::playtime::PlaytimeBand;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        let bands = vec![PlaytimeBand::From5To10, PlaytimeBand::Over50];
+        let mut settings = GuiSettings::default();
+        settings.search.filters.playtime = bands.clone();
+        settings.votes.filters.playtime = bands.clone();
+        settings.refine.play.filters.playtime = vec![PlaytimeBand::Under5];
+        settings.browse.filters.playtime = bands.clone();
+
+        save_gui_settings(&path, &settings).unwrap();
+
+        assert_eq!(load_gui_settings(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("playtime = [\"5-10\", \"over-50\"]"),
+            "{text}"
+        );
+        assert!(text.contains("playtime = [\"under-5\"]"), "{text}");
+    }
+
+    #[test]
+    fn a_file_without_bands_reads_as_before_and_writes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(&path, "[search.filters]\nmin_reviews = 400\n").unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.search.filters.min_reviews, Some(400));
+        assert!(settings.search.filters.playtime.is_empty());
+        save_gui_settings(&path, &settings).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("playtime"));
+    }
+
+    #[test]
+    fn an_unknown_band_is_left_out_and_the_other_options_stay() {
+        use gamepalate_core::playtime::PlaytimeBand;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        std::fs::write(
+            &path,
+            "theme = \"dark\"\n[search.filters]\nmin_reviews = 400\nplaytime = [\"over-50\", \"500-900\", 7, \"10-20\", \"over-50\"]\n",
+        )
+        .unwrap();
+
+        let settings = load_gui_settings(&path);
+
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.search.filters.min_reviews, Some(400));
+        assert_eq!(
+            settings.search.filters.playtime,
+            [PlaytimeBand::From10To20, PlaytimeBand::Over50]
+        );
+    }
+
+    #[test]
     fn a_new_section_from_an_earlier_build_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");

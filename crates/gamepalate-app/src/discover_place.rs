@@ -5,6 +5,7 @@ use gamepalate_core::{
     filters::{Filter, FilterContext, active_filters, first_failed, hits_ban, play_games},
     game::Game,
     ids::{AppId, TagId},
+    playtime::{PlaytimeBand, playtime_band},
     search::{SearchInputs, SearchOptions, recommend},
     taste::game_name,
     timestamp::{Timestamp, utc_year},
@@ -52,6 +53,10 @@ pub enum LeftOut {
     NoReleaseDate,
     /// It didn't come out in the last days of the window.
     NotNew(u32),
+    /// Its typical playtime is in another band.
+    Playtime(PlaytimeBand),
+    /// It has no typical playtime, and the bands need one.
+    NoPlaytime,
     Price,
     Discount,
     MissingTag(String),
@@ -170,6 +175,11 @@ fn left_out(filter: &Filter, game: &Game, inputs: &SearchInputs) -> LeftOut {
             },
         },
         Filter::ReleasedWithin(days) => LeftOut::NotNew(*days),
+        Filter::Playtime { table, .. } => {
+            table.get(game.id).map_or(LeftOut::NoPlaytime, |minutes| {
+                LeftOut::Playtime(playtime_band(minutes.median))
+            })
+        }
         Filter::MinPrice(_) | Filter::MaxPrice(_) => LeftOut::Price,
         Filter::OnlyDiscounted | Filter::MinDiscount(_) => LeftOut::Discount,
         Filter::RequiredTags(tag_ids) => LeftOut::MissingTag(name(

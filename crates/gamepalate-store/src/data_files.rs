@@ -15,7 +15,7 @@ use crate::{
     known::{KnownConverted, convert_known},
     lists::{ListsError, load_lists},
     off_catalog::load_off_catalog_games,
-    playtime::{PLAYTIME_FILE, Playtimes, load_playtimes},
+    playtime::{PLAYTIME_FILE, load_playtimes},
     signals::{SignalsError, load_signals},
     votes::{ReadVotes, VotesError, load_votes},
 };
@@ -59,7 +59,6 @@ pub struct DataFiles {
     pub off_catalog: OffCatalogGames,
     pub known_converted: Option<KnownConverted>,
     pub audience_problem: Option<String>,
-    pub playtimes: Playtimes,
     pub playtime_problem: Option<String>,
 }
 
@@ -84,9 +83,13 @@ pub fn load_data_files_with(
         Ok(None) => None,
         Err(error) => Some(error.to_string()),
     };
-    let (playtimes, playtime_problem) = match load_playtimes(&dir.join(PLAYTIME_FILE)) {
-        Ok(playtimes) => (playtimes.unwrap_or_default(), None),
-        Err(error) => (Playtimes::default(), Some(error.to_string())),
+    let playtime_problem = match load_playtimes(&dir.join(PLAYTIME_FILE)) {
+        Ok(Some(playtimes)) => {
+            catalog = catalog.with_playtimes(Arc::new(playtimes));
+            None
+        }
+        Ok(None) => None,
+        Err(error) => Some(error.to_string()),
     };
     let corrections = load_corrections(&dir.join("corrections.toml"))?;
     let families = load_families(&dir.join("families.toml"))?;
@@ -106,7 +109,6 @@ pub fn load_data_files_with(
         off_catalog,
         known_converted: None,
         audience_problem,
-        playtimes,
         playtime_problem,
     };
     files.known_converted = convert_known(dir, &known, &mut files)?;
@@ -275,7 +277,7 @@ mod tests {
     fn playtimes_are_empty_without_a_file_and_with_a_broken_one_and_the_audience_goes_on() {
         let dir = folder_with_catalog();
         let files = load_with_signals(dir.path());
-        assert!(files.playtimes.is_empty());
+        assert!(files.catalog.playtimes().is_empty());
         assert_eq!(files.playtime_problem, None);
 
         let mut good = b"GPPLAYTM".to_vec();
@@ -284,13 +286,13 @@ mod tests {
         }
         std::fs::write(dir.path().join(PLAYTIME_FILE), &good).unwrap();
         let files = load_with_signals(dir.path());
-        assert_eq!(files.playtimes.len(), 1);
+        assert_eq!(files.catalog.playtimes().len(), 1);
         assert_eq!(files.playtime_problem, None);
 
         std::fs::write(dir.path().join(PLAYTIME_FILE), &good[..good.len() - 2]).unwrap();
         std::fs::write(dir.path().join(AUDIENCE_FILE), audience_file()).unwrap();
         let files = load_with_signals(dir.path());
-        assert!(files.playtimes.is_empty());
+        assert!(files.catalog.playtimes().is_empty());
         assert!(files.playtime_problem.is_some());
         assert_eq!(files.audience_problem, None);
         assert_eq!(files.catalog.audience().len(), 1);

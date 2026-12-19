@@ -206,6 +206,7 @@ pub fn loosening(kind: LooseningKind) -> String {
         LooseningKind::MinReviews(min) => format!("Lower the minimum reviews to {}", count(min)),
         LooseningKind::MinPositivePercent(percent) => format!("Accept {percent}% positive"),
         LooseningKind::AnyReleaseDate => "Show every release date".to_string(),
+        LooseningKind::AnyPlaytime => "Show every playtime".to_string(),
         LooseningKind::NewReleases => "New releases".to_string(),
     }
 }
@@ -629,6 +630,10 @@ pub fn discover_place(place: &DiscoverPlace, played_elsewhere: bool) -> String {
             LeftOut::ReleasedAfter(year) => format!("it came out after {year}"),
             LeftOut::NoReleaseDate => "it has no release date".to_string(),
             LeftOut::NotNew(days) => format!("it didn't come out in the {}", window(*days)),
+            LeftOut::Playtime(band) => {
+                format!("its typical playtime is {}", playtime_band(*band))
+            }
+            LeftOut::NoPlaytime => "its typical playtime isn't known".to_string(),
             LeftOut::Price => "outside your price range".to_string(),
             LeftOut::Discount => "not discounted enough".to_string(),
             LeftOut::MissingTag(tag) => format!("no tag {tag}"),

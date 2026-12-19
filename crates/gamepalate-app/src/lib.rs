@@ -22,7 +22,6 @@ mod lock;
 pub mod log;
 pub mod names;
 pub mod new_version;
-pub mod playtime;
 pub mod profile;
 pub mod ready;
 pub mod refresh;
@@ -53,6 +52,7 @@ pub use families::{
     FamilyChange, FamilyChangeError, FamilyGame, MAX_FAMILIES, Remade, RemadeFamilies,
     RemakeChanges, RemakePreview,
 };
+pub use gamepalate_core::playtime::{PlaytimeBand, playtime_band};
 pub use gamepalate_core::{
     browse::{BrowseOptions, BrowseOrder, Choice},
     config::{Config, SignalsConfig},
@@ -84,7 +84,6 @@ pub use gamepalate_steam::{
     transport::SteamError,
 };
 pub use links::{eneba_url, hltb_url, library_url, play_url, protondb_url, store_client_url};
-pub use playtime::{PlaytimeBand, playtime_band};
 pub mod trailer {
     pub use gamepalate_steam::trailer::{
         AudioRendition, Manifest, Segments, TrailerDownloader, TrailerError, VideoRendition,

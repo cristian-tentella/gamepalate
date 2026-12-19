@@ -1207,7 +1207,9 @@ impl DiscoverModel {
                 options.filters.release_to_year = None;
                 options.filters.released_within_days = None;
             }
+            LooseningKind::AnyPlaytime => options.filters.playtime.clear(),
             LooseningKind::NewReleases => {
+                options.filters.playtime.clear();
                 options.filters.release_from_year = None;
                 options.filters.release_to_year = None;
                 options.filters.released_within_days = Some(NEW_DAYS);
@@ -2581,6 +2583,32 @@ a sale "
         expected.filters.release_to_year = None;
         expected.filters.released_within_days = None;
         assert_eq!(model.released().options(), &expected);
+    }
+
+    #[test]
+    fn any_playtime_and_new_releases_both_drop_the_bands() {
+        use gamepalate_core::playtime::PlaytimeBand;
+
+        for kind in [LooseningKind::AnyPlaytime, LooseningKind::NewReleases] {
+            let mut before = discover_options(SearchOptions::default());
+            before.filters.playtime = vec![PlaytimeBand::From5To10, PlaytimeBand::Over50];
+            let (mut model, effects) = DiscoverModel::open(DiscoverStart {
+                options: before.clone(),
+                saved_options: before.clone(),
+                ..start()
+            });
+            model.update(Input::Answer(Answer::Released(first(
+                searched(&effects),
+                Recommendation {
+                    loosenings: vec![loosening(kind, 5)],
+                    ..low_page(1..=3, 109)
+                },
+            ))));
+
+            model.update(Input::Loosen(kind));
+
+            assert!(model.released().options().filters.playtime.is_empty());
+        }
     }
 
     #[test]
