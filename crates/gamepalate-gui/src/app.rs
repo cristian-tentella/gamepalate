@@ -567,11 +567,11 @@ impl App {
         let Some(gamepalate) = &self.gamepalate else {
             return Task::none();
         };
-        let dir = gamepalate.data_dir().to_path_buf();
+        let gamepalate = Arc::clone(gamepalate);
 
         Task::perform(
             async move {
-                let opened = tokio::task::spawn_blocking(move || Gamepalate::open(Some(dir))).await;
+                let opened = tokio::task::spawn_blocking(move || gamepalate.reopen()).await;
                 match opened {
                     Ok(opened) => opened.map(Arc::new).map_err(|error| {
                         format!(
