@@ -224,6 +224,20 @@ pub enum Action {
     Search(SearchOptions),
 }
 
+/// Whether a filter is on. Without the table of playtimes its bands do nothing, so they don't
+/// count.
+pub fn any_on(filters: &FilterOptions, playtimes: bool) -> bool {
+    let idle = FilterOptions {
+        playtime: if playtimes {
+            Vec::new()
+        } else {
+            filters.playtime.clone()
+        },
+        ..FilterOptions::default()
+    };
+    *filters != idle
+}
+
 pub struct Panel {
     without_early_access: bool,
     placeholders: [String; 8],
@@ -1250,6 +1264,19 @@ mod tests {
         let reset = done(&mut panel, &options);
 
         assert!(reset.filters.playtime.is_empty());
+    }
+
+    #[test]
+    fn the_bands_count_as_a_filter_only_with_the_table() {
+        let mut filters = FilterOptions::default();
+        assert!(!any_on(&filters, true));
+
+        filters.playtime = vec![PlaytimeBand::Under5];
+        assert!(any_on(&filters, true));
+        assert!(!any_on(&filters, false));
+
+        filters.min_reviews = Some(100);
+        assert!(any_on(&filters, false));
     }
 
     #[test]

@@ -779,6 +779,27 @@ min_reviews = 400
     }
 
     #[test]
+    fn bands_that_are_not_a_list_are_none_and_the_file_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.toml");
+        for wrong in ["\"5-10\"", "7", "true", "{ from = 5 }"] {
+            std::fs::write(
+                &path,
+                format!(
+                    "theme = \"dark\"\n[search.filters]\nmin_reviews = 400\nplaytime = {wrong}\n"
+                ),
+            )
+            .unwrap();
+
+            let settings = load_gui_settings(&path);
+
+            assert_eq!(settings.theme, ThemeChoice::Dark, "{wrong}");
+            assert_eq!(settings.search.filters.min_reviews, Some(400), "{wrong}");
+            assert!(settings.search.filters.playtime.is_empty(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_new_section_from_an_earlier_build_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gui.toml");

@@ -236,6 +236,12 @@ impl Gamepalate {
         !self.files.catalog.playtimes().is_empty()
     }
 
+    /// Whether `other` has the same table of playtimes: with another one a list filtered by
+    /// playtime is out of date.
+    pub fn same_playtimes(&self, other: &Gamepalate) -> bool {
+        self.files.catalog.playtimes() == other.files.catalog.playtimes()
+    }
+
     /// Goes up at every change of the votes, lists, corrections or families: what a page made of them
     /// before is out of date.
     pub fn revision(&self) -> u64 {

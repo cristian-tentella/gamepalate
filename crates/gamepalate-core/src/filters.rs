@@ -51,7 +51,7 @@ pub struct FilterOptions {
 
 #[cfg(feature = "serde")]
 mod bands {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny};
 
     use super::{PlaytimeBand, normalized};
 
@@ -60,9 +60,20 @@ mod bands {
         keys.serialize(serializer)
     }
 
-    // A band this build doesn't know is left out, and the others stay.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Bands(Vec<lenient::Key>),
+        Other(IgnoredAny),
+    }
+
+    // A band this build doesn't know is left out, and the others stay. What is not a list is no
+    // band, and not an error: one would lose the whole file.
     pub fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PlaytimeBand>, D::Error> {
-        let keys = Vec::<lenient::Key>::deserialize(deserializer)?;
+        let keys = match Saved::deserialize(deserializer)? {
+            Saved::Bands(keys) => keys,
+            Saved::Other(_) => Vec::new(),
+        };
         let bands = keys
             .iter()
             .filter_map(|key| key.0.as_deref().and_then(PlaytimeBand::from_key));
@@ -614,7 +625,8 @@ pub enum LooseningKind {
     MinPositivePercent(u8),
     /// No release years and no window.
     AnyReleaseDate,
-    /// The last `NEW_DAYS` days with at least `NEW_MIN_REVIEWS` reviews, and no years.
+    /// The last `NEW_DAYS` days with at least `NEW_MIN_REVIEWS` reviews, no years and no
+    /// bands of playtime.
     NewReleases,
     /// No bands of playtime.
     AnyPlaytime,

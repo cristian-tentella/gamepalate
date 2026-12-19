@@ -163,21 +163,25 @@ impl Discover {
     }
 
     /// A new facade takes the place of the one at the revision `old`.
-    pub fn use_gamepalate(&mut self, old: Option<u64>, gamepalate: &Arc<Gamepalate>) {
-        // A table of playtimes that came or went changes what the filters let through, even
-        // with the votes as they were, so the queue is made again.
-        let old = old.filter(|_| self.gamepalate.has_playtimes() == gamepalate.has_playtimes());
+    pub fn use_gamepalate(
+        &mut self,
+        old: Option<u64>,
+        gamepalate: &Arc<Gamepalate>,
+    ) -> Task<Message> {
+        let new_playtimes = !self.gamepalate.same_playtimes(gamepalate);
         self.panel.use_playtimes(gamepalate.has_playtimes());
         self.upcoming_panel
             .use_playtimes(gamepalate.has_playtimes());
         self.gamepalate = Arc::clone(gamepalate);
         self.showcase.use_gamepalate(gamepalate);
         self.save_menu = SaveMenu::new(gamepalate);
-        self.model.update(Input::Replaced {
+        let effects = self.model.update(Input::Replaced {
             old,
             revision: gamepalate.revision(),
             has_upcoming_games: gamepalate.has_upcoming_games(),
+            new_playtimes,
         });
+        self.run(effects)
     }
 
     /// Another page takes the place of Discover.
@@ -1386,7 +1390,7 @@ mod tests {
         let (mut page, _task) = Discover::opened(&gamepalate, None);
         assert_eq!(page.showcase.band(GAME), None);
 
-        page.use_gamepalate(None, &open_with_playtime(dir.path()));
+        let _task = page.use_gamepalate(None, &open_with_playtime(dir.path()));
 
         assert_eq!(
             page.showcase.band(GAME),
@@ -1403,39 +1407,41 @@ mod tests {
         let (mut page, _task) = Discover::opened(&gamepalate, None);
         assert!(!page.panel.offers_playtime());
 
-        page.use_gamepalate(Some(gamepalate.revision()), &open_with_playtime(dir.path()));
+        let _task =
+            page.use_gamepalate(Some(gamepalate.revision()), &open_with_playtime(dir.path()));
 
         assert!(page.panel.offers_playtime());
     }
 
     #[tokio::test]
-    async fn a_new_table_makes_the_queue_again_but_the_same_files_keep_it() {
-        use crate::screen::showcase::testing::{data_folder, open, open_with_playtime};
+    async fn another_table_makes_the_filtered_queue_again_but_the_same_files_keep_it() {
+        use crate::screen::showcase::testing::{data_folder, open, open_with_median};
 
         let dir = data_folder();
-        let gamepalate = open(dir.path());
-        let back = |page: &mut Discover, now: &Arc<Gamepalate>| {
+        let first = open_with_median(dir.path(), 1785);
+        let mut settings = first.gui_settings();
+        settings.search.filters.playtime = vec![gamepalate_app::PlaytimeBand::From20To50];
+        first
+            .change_gui_settings(|saved| *saved = settings)
+            .unwrap();
+        let made_again = |page: &mut Discover, now: &Arc<Gamepalate>| {
+            page.model.update(Input::Left {
+                revision: first.revision(),
+            });
+            let _task = page.use_gamepalate(Some(first.revision()), now);
             let effects = page
                 .model
                 .update(Input::Returned(Box::new(now.discover_start(None))));
             !effects.requests.is_empty()
         };
 
-        let (mut page, _task) = Discover::opened(&gamepalate, None);
-        page.model.update(Input::Left {
-            revision: gamepalate.revision(),
-        });
+        let (mut page, _task) = Discover::opened(&first, None);
         let same = open(dir.path());
-        page.use_gamepalate(Some(gamepalate.revision()), &same);
-        assert!(!back(&mut page, &same), "the same files keep the queue");
+        assert!(!made_again(&mut page, &same), "the same files keep it");
 
-        let (mut page, _task) = Discover::opened(&gamepalate, None);
-        page.model.update(Input::Left {
-            revision: gamepalate.revision(),
-        });
-        let with_table = open_with_playtime(dir.path());
-        page.use_gamepalate(Some(gamepalate.revision()), &with_table);
-        assert!(back(&mut page, &with_table), "a new table makes it again");
+        let (mut page, _task) = Discover::opened(&first, None);
+        let other = open_with_median(dir.path(), 2000);
+        assert!(made_again(&mut page, &other), "another table, same size");
     }
 
     #[test]

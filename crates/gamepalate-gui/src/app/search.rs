@@ -297,9 +297,14 @@ impl Search {
         self.browse.game_changed(gamepalate, id);
     }
 
-    /// The facade is another one: the list of Browse is made again the next time it opens.
-    pub fn use_gamepalate(&mut self) {
-        self.browse.mark_stale();
+    /// The facade is another one: the list of Browse is made again the next time it opens, or at
+    /// once if it is filtered by playtime and the table is new.
+    pub fn use_gamepalate(
+        &mut self,
+        gamepalate: &Arc<Gamepalate>,
+        new_playtimes: bool,
+    ) -> Task<Message> {
+        self.browse.use_gamepalate(gamepalate, new_playtimes)
     }
 
     pub fn set_provisional(&mut self, provisional: bool) {

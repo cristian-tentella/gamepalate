@@ -261,6 +261,19 @@ impl Votes {
         (votes, Task::batch([task, toast, load, scroll]))
     }
 
+    /// A new facade with another table of playtimes: the list is made again, with the same game
+    /// selected if it is still there.
+    pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) -> Task<Message> {
+        self.gamepalate = Arc::clone(gamepalate);
+        self.panel.use_playtimes(gamepalate.has_playtimes());
+        self.showcase.use_gamepalate(gamepalate);
+        self.save_menu = SaveMenu::new(gamepalate);
+        let refreshed = self.refresh();
+        self.note_menu.keep_for(self.current().map(|game| game.id));
+
+        Task::batch([refreshed, self.load(), self.load_capsules()])
+    }
+
     pub fn resized(&mut self) {
         self.showcase.resized();
     }
@@ -1033,7 +1046,7 @@ impl Votes {
 
     /// True when Bets only or a filter of the panel is on.
     fn is_filtered(&self) -> bool {
-        self.only_bets || self.filters != FilterOptions::default()
+        self.only_bets || filters::any_on(&self.filters, self.gamepalate.has_playtimes())
     }
 
     fn filters_summary(&self) -> Option<String> {
@@ -1415,6 +1428,33 @@ mod tests {
             release_precision: ReleasePrecision::Day,
             upcoming: false,
         }
+    }
+
+    #[tokio::test]
+    async fn the_list_and_the_panel_follow_a_new_table_of_playtimes() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open, open_with_median};
+
+        let dir = data_folder();
+        let bare = open(dir.path());
+        bare.vote(GAME, gamepalate_app::VoteKind::WouldTry, false, false, None)
+            .unwrap();
+        bare.change_gui_settings(|settings| {
+            settings.votes.filters.playtime = vec![gamepalate_app::PlaytimeBand::From20To50];
+        })
+        .unwrap();
+        let (mut page, _task) = Votes::new(&bare, Places::default());
+        assert!(page.list.has_games(), "without the table nothing is cut");
+        assert!(!page.panel.offers_playtime());
+        assert!(!page.is_filtered(), "there is nothing to reset");
+
+        let _task = page.use_gamepalate(&open_with_median(dir.path(), 1785));
+        assert!(page.list.has_games(), "the game is in the band");
+        assert!(page.panel.offers_playtime());
+        assert!(page.is_filtered());
+
+        let _task = page.use_gamepalate(&open_with_median(dir.path(), 60));
+        assert!(!page.list.has_games(), "the game is in another band");
+        assert!(page.panel.offers_playtime());
     }
 
     #[test]
