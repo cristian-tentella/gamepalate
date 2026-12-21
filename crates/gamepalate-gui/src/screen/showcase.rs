@@ -70,8 +70,6 @@ pub const LINE_SPACING: f32 = 4.0;
 const CLOSE_SIZE: f32 = 32.0;
 const TITLE_SIZE: f32 = 16.0;
 const CLOSE: char = '\u{E5CD}';
-const CLOSED: char = '\u{E5CC}';
-const OPENED: char = '\u{E5CF}';
 /// The pause in typing the hours before the reviews are asked again.
 const HOURS_PAUSE: Duration = Duration::from_millis(500);
 
@@ -95,7 +93,6 @@ pub struct Showcase {
     zoomed: bool,
     popups: Popups,
     tags: Option<GameTagsView>,
-    features_open: bool,
     hovered: bool,
     originals: HashMap<String, Picture>,
     thumbnails: HashMap<String, Picture>,
@@ -233,7 +230,6 @@ pub enum Message {
     ScrollUp,
     ScrollDown,
     Close,
-    ToggleFeatures,
     /// The sheet of the features, on the page of one game.
     ToggleFeatureSheet,
     Hover(bool),
@@ -271,7 +267,6 @@ impl Showcase {
             zoomed: false,
             popups: Popups::default(),
             tags: None,
-            features_open: false,
             hovered: false,
             originals: HashMap::new(),
             thumbnails: HashMap::new(),
@@ -394,7 +389,6 @@ impl Showcase {
                 self.zoomed = false;
                 self.popups.close();
             }
-            Message::ToggleFeatures => self.features_open = !self.features_open,
             Message::Hover(hovered) => self.hovered = hovered,
             Message::RowScrolled(row, viewport) => self.row_scroll[row as usize] = Some(viewport),
             Message::PlayTrailer => self.play_trailer(),
@@ -643,23 +637,13 @@ impl Showcase {
             .map(|details| facts(details, band, tags))
     }
 
-    /// The keys of the sheets as one button.
-    pub fn sheets(&self, id: AppId) -> Option<Element<'_, Message>> {
+    /// The keys of the sheets in one frame, on two columns with `split`.
+    pub fn sheets(&self, id: AppId, split: bool) -> Option<Element<'_, Message>> {
         let reviews = self.has_reviews && self.shown == Some(id);
 
-        self.pages.details(id).map(|_| sheets(reviews))
-    }
-
-    /// The features, under a heading that opens them.
-    pub fn features(&self, id: AppId) -> Option<Element<'_, Message>> {
-        let open = self.features_open;
-
-        self.pages.details(id).map(|details| {
-            column![features_header(open)]
-                .push(open.then(|| feature_chips(id, details)))
-                .spacing(8)
-                .into()
-        })
+        self.pages
+            .details(id)
+            .map(|_| game::key_list(sheet_keys(reviews), split))
     }
 
     /// The year and the developers in one small line, with Early Access when it is.
@@ -845,32 +829,6 @@ fn facts<'a>(
         .into()
 }
 
-fn sheets<'a>(reviews: bool) -> Element<'a, Message> {
-    game::key_group(
-        sheet_keys(reviews)
-            .into_iter()
-            .map(|(key, label, message)| (key, label, Some(message)))
-            .collect(),
-    )
-}
-
-fn features_header<'a>(open: bool) -> Element<'a, Message> {
-    button(
-        row![
-            text("Features").size(font::BAR_SIZE),
-            text(if open { OPENED } else { CLOSED })
-                .font(font::ICONS)
-                .size(font::icon(10.0)),
-        ]
-        .spacing(8)
-        .align_y(Center),
-    )
-    .padding(0)
-    .style(style::list_row(false))
-    .on_press(Message::ToggleFeatures)
-    .into()
-}
-
 /// The Steam Deck first, then the modes and the controller.
 fn feature_chips(id: AppId, details: &GameDetails) -> Element<'_, Message> {
     let features = format::features(&details.modes, details.store.controller)
@@ -895,11 +853,10 @@ fn chip<'a>(
         .into()
 }
 
-// The keys of the sheets and the one of the features, for the row under the thumbnails.
+// The keys of the sheets for the row under the thumbnails.
 fn strip_keys<'a>(reviews: bool) -> Element<'a, Message> {
     row(sheet_keys(reviews)
         .into_iter()
-        .chain([("F", "Features", Message::ToggleFeatureSheet)])
         .map(|(key, label, message)| game::key_button(key, label, font::NOTE_SIZE, Some(message))))
     .spacing(game::ACTION_SPACING)
     .align_y(Center)
@@ -913,6 +870,7 @@ fn sheet_keys(reviews: bool) -> Vec<(&'static str, &'static str, Message)> {
         Some(("D", "Description", Message::ToggleAbout)),
         reviews.then_some(("R", "Reviews", Message::ToggleReviews)),
         Some(("T", "Tags", Message::ToggleTags)),
+        Some(("F", "Features", Message::ToggleFeatureSheet)),
     ]
     .into_iter()
     .flatten()
@@ -1323,8 +1281,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(labels(true), ["D Description", "R Reviews", "T Tags"]);
-        assert_eq!(labels(false), ["D Description", "T Tags"]);
+        assert_eq!(
+            labels(true),
+            ["D Description", "R Reviews", "T Tags", "F Features"]
+        );
+        assert_eq!(labels(false), ["D Description", "T Tags", "F Features"]);
     }
 
     #[tokio::test]
@@ -1358,25 +1319,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_keys_of_discover_wrap_in_its_columns_and_cut_none() {
+    async fn the_keys_of_discover_are_all_as_wide_and_cut_none() {
         let renderer = renderer().await;
-        let row = |width: f32| {
-            let row = crate::screen::discover::sheet_row(sheets(true), Some(Message::Close));
-            buttons(&laid_out(row, &renderer, width))
+        let keys = |width: f32, reviews: bool, more: bool, stacked: bool| {
+            let list = game::key_list(sheet_keys(reviews), stacked);
+            let more = more.then_some(Message::Close);
+            let keys = crate::screen::discover::sheet_list(list, more, stacked);
+            laid_out(keys, &renderer, width)
         };
-        let whole = row(2000.0);
-        assert_eq!(whole.len(), 4);
+        // What a button needs around its key and its label
+        let needed = |button: &iced::advanced::layout::Node| {
+            let content = &button.children()[0].children()[0];
+            content.size().width + 24.0
+        };
 
-        for width in [360.0, 300.0, 400.0, 430.0, 1000.0] {
-            let here = row(width);
-            assert_eq!(here.len(), 4);
-            for (key, alone) in here.iter().zip(&whole) {
-                assert_eq!(key.size(), alone.size(), "a key is cut at {width}");
-                assert!(key.x + key.width <= width, "a key goes out at {width}");
+        for (reviews, more) in [(true, true), (true, false), (false, true), (false, false)] {
+            let sheets = if reviews { 4 } else { 3 };
+            for width in 246..=1000 {
+                let width = width as f32;
+                for stacked in [false, true] {
+                    let node = keys(width, reviews, more, stacked);
+                    let cells = cells(&node);
+                    assert_eq!(cells.len(), sheets + usize::from(more));
+                    for (at, (cell, bounds)) in cells.iter().enumerate() {
+                        assert!(needed(cell) <= bounds.width, "{at} is cut at {width}");
+                        assert!(bounds.x + bounds.width <= width, "{at} goes out at {width}");
+                        let clear = cells[at + 1..]
+                            .iter()
+                            .all(|(_, other)| !bounds.intersects(other));
+                        assert!(clear, "{at} at {width}");
+                    }
+                    if !stacked {
+                        assert!(cells[..sheets].iter().all(|(_, cell)| cell.width == 128.0));
+                        // The frame of the list is outside its cells
+                        assert!(!more || cells[sheets].1.width == 130.0);
+                    }
+                }
             }
         }
-        // The column beside the screenshot is short for the four of them
-        assert!(row(360.0)[3].y > row(360.0)[0].y);
+        // Beside the screenshot they are one under the other, under it they take two lines
+        assert_eq!(keys(360.0, true, true, false).size().height, 155.0);
+        assert_eq!(keys(440.0, true, true, true).size().height, 59.0);
+        assert_eq!(keys(246.0, true, true, true).size().height, 97.0);
+    }
+
+    /// The buttons of `key_list` and the one under it, with where they are.
+    fn cells(
+        node: &iced::advanced::layout::Node,
+    ) -> Vec<(&iced::advanced::layout::Node, iced::Rectangle)> {
+        fn collect<'a>(
+            node: &'a iced::advanced::layout::Node,
+            offset: iced::Vector,
+            found: &mut Vec<(&'a iced::advanced::layout::Node, iced::Rectangle)>,
+        ) {
+            let bounds = node.bounds() + offset;
+            // A button holds a container with the row of its key and its label
+            if let [center] = node.children()
+                && let [content] = center.children()
+                && content.children().len() == 2
+                && content.children()[1].children().is_empty()
+            {
+                found.push((node, bounds));
+                return;
+            }
+            let offset = iced::Vector::new(bounds.x, bounds.y);
+            for child in node.children() {
+                collect(child, offset, found);
+            }
+        }
+        let mut found = Vec::new();
+        collect(node, iced::Vector::ZERO, &mut found);
+        found
     }
 
     /// The buttons of a laid out row, where they are: the nodes as high as a key.

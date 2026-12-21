@@ -278,6 +278,9 @@ pub enum Segment {
     First,
     Middle,
     Last,
+    // The ends of a column of segments, as wide as the group.
+    Top,
+    Bottom,
     // The four corners of a grid of segments.
     TopLeft,
     TopRight,
@@ -294,6 +297,8 @@ impl Segment {
             Segment::First => border::Radius::default().left(inner),
             Segment::Middle => border::Radius::default(),
             Segment::Last => border::Radius::default().right(inner),
+            Segment::Top => border::Radius::default().top(inner),
+            Segment::Bottom => border::Radius::default().bottom(inner),
             Segment::TopLeft => border::Radius::default().top_left(inner),
             Segment::TopRight => border::Radius::default().top_right(inner),
             Segment::BottomLeft => border::Radius::default().bottom_left(inner),

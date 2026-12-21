@@ -60,11 +60,11 @@ const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
-// Between the keys of the sheets, when they wrap, and the features.
-const MORE_SPACING: f32 = 12.0;
+// Between the keys of the sheets and the one of the games like this.
+const MORE_SPACING: f32 = 8.0;
 const HINT_WIDTH: f32 = 200.0;
 const MEDIA_BELOW: f32 = 80.0;
-const SIDE_HEIGHT: f32 = 560.0;
+const SIDE_HEIGHT: f32 = 624.0;
 const STACKED_BELOW: f32 = 440.0;
 const STACKED_TOP: f32 = 24.0;
 const SKELETON_LINE: f32 = 12.0;
@@ -929,12 +929,7 @@ impl Discover {
         .spacing(HEADER_SPACING)
     }
 
-    fn reasons<'a>(
-        &'a self,
-        waiting: bool,
-        game: Shown<'a>,
-        with_description: bool,
-    ) -> Column<'a, Message> {
+    fn reasons<'a>(&'a self, waiting: bool, game: Shown<'a>, stacked: bool) -> Column<'a, Message> {
         let waiting = waiting.then(|| {
             text("Loading the next games…")
                 .size(font::NOTE_SIZE)
@@ -945,33 +940,27 @@ impl Discover {
             .push(self.similar(game))
             .push(self.why(game))
             .push(
-                with_description
+                stacked
                     .then(|| self.showcase.description(game.id()))
                     .flatten()
                     .map(|description| description.map(Message::Showcase)),
             )
-            .push(self.more(game.id()))
+            .push(self.more(game.id(), stacked))
             .push(waiting)
             .spacing(GROUP_SPACING)
     }
 
     /// The keys of the sheets with the one of the games like this, which an upcoming game does not
-    /// have, then the features.
-    fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
-        let sheets = self.showcase.sheets(id)?;
+    /// have.
+    fn more(&self, id: AppId, stacked: bool) -> Option<Element<'_, Message>> {
+        let sheets = self.showcase.sheets(id, stacked)?;
         let released = self.model.side() == Side::Released;
-        let keys = sheet_row(
+
+        Some(sheet_list(
             sheets.map(Message::Showcase),
             released.then_some(Message::MoreLike),
-        );
-        let features = self.showcase.features(id);
-
-        Some(
-            column![keys]
-                .push(features.map(|features| features.map(Message::Showcase)))
-                .spacing(MORE_SPACING)
-                .into(),
-        )
+            stacked,
+        ))
     }
 
     /// The game to show the likes of, unless something open has the keys. An upcoming game has
@@ -1117,18 +1106,24 @@ impl Discover {
     }
 }
 
-/// The keys of the sheets and the one of the games like this, on two lines where one is short.
-pub(super) fn sheet_row<'a, M: Clone + 'a>(
+/// The keys of the sheets and the one of the games like this under them, or beside them when the
+/// column is above the screenshot and has the room.
+pub(super) fn sheet_list<'a, M: Clone + 'a>(
     sheets: Element<'a, M>,
     more_like: Option<M>,
+    stacked: bool,
 ) -> Element<'a, M> {
-    row![sheets]
-        .push(more_like.map(game::more_like_button))
-        .spacing(game::ACTION_SPACING)
-        .align_y(Center)
-        .wrap()
-        .vertical_spacing(MORE_SPACING)
-        .into()
+    let more_like = more_like.map(game::more_like_row);
+    if stacked {
+        row![sheets]
+            .push(more_like)
+            .spacing(MORE_SPACING)
+            .wrap()
+            .vertical_spacing(MORE_SPACING)
+            .into()
+    } else {
+        column![sheets].push(more_like).spacing(MORE_SPACING).into()
+    }
 }
 
 fn small_button(label: &str, message: Message) -> Element<'_, Message> {
@@ -1326,6 +1321,7 @@ fn acts_on_the_game(message: &Message) -> bool {
                     | showcase::Message::ToggleAbout
                     | showcase::Message::ToggleTags
                     | showcase::Message::ToggleReviews
+                    | showcase::Message::ToggleFeatureSheet
                     | showcase::Message::PlayOrPause
                     | showcase::Message::SwitchMute
             )
@@ -1379,6 +1375,9 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         }
         Key::Character(key) if key.eq_ignore_ascii_case("r") => {
             Some(Message::Showcase(showcase::Message::ToggleReviews))
+        }
+        Key::Character(key) if key.eq_ignore_ascii_case("f") => {
+            Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
         }
         Key::Character(key) if key.eq_ignore_ascii_case("k") => {
             Some(Message::Showcase(showcase::Message::ScrollUp))
@@ -1684,7 +1683,7 @@ mod tests {
 
     #[test]
     fn centers_the_game_beside_only_when_it_fits_and_starts_it_on_top_when_stacked() {
-        assert_eq!(Layout::Beside(844.0).top_space(632.0), 36.0);
+        assert_eq!(Layout::Beside(844.0).top_space(632.0), 4.0);
         assert_eq!(Layout::Beside(480.0).top_space(500.0), 0.0);
         assert_eq!(Layout::Stacked(1236.0).top_space(1272.0), 24.0);
         assert_eq!(Layout::Stacked(800.0).top_space(800.0), 24.0);
@@ -1758,6 +1757,24 @@ mod tests {
         assert!(!stopped_by_popup(&Message::Showcase(
             showcase::Message::ToggleReviews
         )));
+    }
+
+    #[test]
+    fn opens_the_features_with_f_like_the_other_sheets_and_the_filters_with_ctrl_f() {
+        for key in ["f", "F"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+            ));
+            assert!(matches!(
+                key_message(with_ctrl(Key::Character(key.into()))),
+                Some(Message::ToggleFilters)
+            ));
+        }
+        // The open filters stop it, an open sheet gives it its place
+        let features = Message::Showcase(showcase::Message::ToggleFeatureSheet);
+        assert!(acts_on_the_game(&features));
+        assert!(!stopped_by_popup(&features));
     }
 
     #[test]
