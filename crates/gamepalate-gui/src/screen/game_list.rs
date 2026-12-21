@@ -433,7 +433,7 @@ pub fn page<'a, M: Clone + 'a>(
             strip: Box::new(move |width| {
                 let links = game::link_buttons(links, font::NOTE_SIZE, |link| Some(on_link(link)));
                 let sheets = showcase.strip(id).map(|sheets| sheets.map(on_showcase));
-                game::strip(width, sheets, more_like.clone(), Some(links.into()))
+                game::strip(width, sheets, more_like.clone(), Some(links))
             }),
         },
         size,

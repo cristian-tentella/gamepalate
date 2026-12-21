@@ -752,12 +752,12 @@ pub fn more_like_button<'a, Message: Clone + 'a>(on_press: Message) -> Element<'
 
 /// The row under the thumbnails: the keys of the sheets and the one of the games like this from
 /// the left edge, the links up to the right one. When they don't fit on one line, the links go
-/// under the keys.
+/// under the keys, on two lines where one is short.
 pub fn strip<'a, Message: Clone + 'a>(
     width: f32,
     sheets: Option<Element<'a, Message>>,
     more_like: Option<Message>,
-    links: Option<Element<'a, Message>>,
+    links: Option<Row<'a, Message>>,
 ) -> Element<'a, Message> {
     let one_line = if more_like.is_some() {
         ONE_LINE_STRIP + MORE_LIKE_SPACE
@@ -768,7 +768,7 @@ pub fn strip<'a, Message: Clone + 'a>(
         && more_like.is_none()
         && let Some(links) = links
     {
-        return links;
+        return links.into();
     }
     let keys = row![]
         .push(sheets)
@@ -781,7 +781,7 @@ pub fn strip<'a, Message: Clone + 'a>(
             .align_y(Center)
             .into(),
         links => column![keys.wrap().vertical_spacing(STRIP_LINE_SPACING)]
-            .push(links)
+            .push(links.map(|links| links.wrap().vertical_spacing(STRIP_LINE_SPACING)))
             .spacing(STRIP_LINE_SPACING)
             .into(),
     }

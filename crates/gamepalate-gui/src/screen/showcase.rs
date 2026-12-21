@@ -1314,13 +1314,13 @@ mod tests {
             let links =
                 game::link_buttons(&game::Link::ALL, font::NOTE_SIZE, |_| Some(Message::Close));
             let more = more.then_some(Message::Close);
-            let row = game::strip(width, Some(sheets), more, Some(links.into()));
+            let row = game::strip(width, Some(sheets), more, Some(links));
             laid_out(row, &renderer, width)
         };
         for more in [false, true] {
             let whole = buttons(&strip(2000.0, more));
-            // The three links alone take 246 px
-            for width in 246..1000 {
+            // The arrow of the links is from a font of the system, so their width changes with it
+            for width in 150..1000 {
                 let width = width as f32;
                 let here = buttons(&strip(width, more));
                 assert_eq!(here.len(), whole.len());
