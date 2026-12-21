@@ -1,5 +1,4 @@
 use std::{
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -229,7 +228,7 @@ pub(super) enum Refreshing {
 }
 
 async fn refresh_in_two(
-    dir: &Path,
+    mut current: Arc<Gamepalate>,
     plan: Plan,
     output: &mut mpsc::Sender<Message>,
 ) -> Result<Option<Arc<Gamepalate>>, String> {
@@ -242,7 +241,7 @@ async fn refresh_in_two(
 
     let prices = plan.prices_only();
     if !prices.is_nothing() {
-        let refreshed = refresh(dir, prices, &mut progress)
+        let refreshed = refresh(&current, prices, &mut progress)
             .await
             .map_err(|error| progress::refresh_error_text(&error))?;
         renewal = plan.renewal_after(refreshed.prices.as_ref());
@@ -252,11 +251,12 @@ async fn refresh_in_two(
         latest = refreshed.gamepalate.map(Arc::new);
         if let Some(gamepalate) = latest.as_ref().filter(|_| !renewal.is_nothing()) {
             let _ = output.send(Message::Entered(Arc::clone(gamepalate))).await;
+            current = Arc::clone(gamepalate);
         }
     }
 
     if !renewal.is_nothing() {
-        let refreshed = refresh(dir, renewal, &mut progress)
+        let refreshed = refresh(&current, renewal, &mut progress)
             .await
             .map_err(|error| progress::refresh_error_text(&error))?;
         if let Some(gamepalate) = refreshed.gamepalate {
@@ -793,7 +793,7 @@ impl App {
         {
             return Task::none();
         }
-        let dir = gamepalate.data_dir().to_path_buf();
+        let current = Arc::clone(gamepalate);
         let (abort, registration) = AbortHandle::new_pair();
         let abort_on_drop = abort.clone();
 
@@ -804,7 +804,7 @@ impl App {
                 let runtime = tokio::runtime::Handle::current();
                 let blocking = tokio::task::spawn_blocking(move || {
                     runtime.block_on(Abortable::new(
-                        refresh_in_two(&dir, plan, &mut events),
+                        refresh_in_two(current, plan, &mut events),
                         registration,
                     ))
                 });

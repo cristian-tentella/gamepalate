@@ -114,11 +114,13 @@ struct Outcome {
     renewal_error: Option<UpdateError>,
 }
 
+/// Updates the folder of `current` and opens it again, as `current` does with `reopen`.
 pub async fn refresh(
-    data_dir: &Path,
+    current: &Gamepalate,
     plan: Plan,
     mut progress: impl FnMut(Step),
 ) -> Result<Refreshed, RefreshError> {
+    let data_dir = current.data_dir();
     let config = update_config(data_dir)?;
     let transport = Transport::new(steam_api_key()).map_err(UpdateError::from)?;
     let audience = async {
@@ -140,7 +142,7 @@ pub async fn refresh(
     let outcome = outcome?;
     let gamepalate = if outcome.prices.is_some() || outcome.renewal.is_some() {
         progress(Step::Opening);
-        Some(Gamepalate::open(Some(data_dir.to_path_buf()))?)
+        Some(current.reopen()?)
     } else {
         None
     };

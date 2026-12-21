@@ -1056,7 +1056,6 @@ impl DiscoverModel {
             } => {
                 let outdated =
                     new_playtimes && !self.released.options().filters.playtime.is_empty();
-                // The revisions of two facades do not compare with each other.
                 let unchanged = !outdated && self.revision.is_some() && self.revision == old;
                 self.revision = unchanged.then_some(revision);
                 self.has_upcoming_games = has_upcoming_games;

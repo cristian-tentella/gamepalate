@@ -22,10 +22,7 @@ impl Gamepalate {
         &self,
         change: impl FnOnce(&mut GuiSettings),
     ) -> std::io::Result<()> {
-        let _saving = self
-            .gui_saving
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _saving = self.edits.lock_gui_settings();
         change_settings(&self.data_dir.join(GUI_FILE), change)
             .inspect_err(failed("could not save gui.toml"))
     }

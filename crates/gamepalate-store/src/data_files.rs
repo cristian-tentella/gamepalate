@@ -63,13 +63,31 @@ pub struct DataFiles {
 }
 
 pub fn load_data_files(dir: &Path) -> Result<DataFiles, DataFilesError> {
+    let mut files = load_without_edits(dir)?;
+    files.load_edits(dir)?;
+    Ok(files)
+}
+
+/// The data files without the votes, lists, corrections and families, which are empty until
+/// [`DataFiles::load_edits`]: the catalog takes a while, and the user may change those meanwhile.
+pub fn load_without_edits(dir: &Path) -> Result<DataFiles, DataFilesError> {
     let config = load_config(&dir.join("config.toml"))?;
     let signals = load_signals(&dir.join("signals.json"))?;
 
-    load_data_files_with(dir, config, signals)
+    without_edits(dir, config, signals)
 }
 
 pub fn load_data_files_with(
+    dir: &Path,
+    config: Config,
+    signals: Signals,
+) -> Result<DataFiles, DataFilesError> {
+    let mut files = without_edits(dir, config, signals)?;
+    files.load_edits(dir)?;
+    Ok(files)
+}
+
+fn without_edits(
     dir: &Path,
     config: Config,
     signals: Signals,
@@ -91,28 +109,21 @@ pub fn load_data_files_with(
         Ok(None) => None,
         Err(error) => Some(error.to_string()),
     };
-    let corrections = load_corrections(&dir.join("corrections.toml"))?;
-    let families = load_families(&dir.join("families.toml"))?;
-    let ReadVotes { votes, known } = load_votes(&dir.join("votes.toml"))?;
-    let lists = load_lists(&dir.join("lists.toml"))?;
-    check_lists(&votes, &lists)?;
     let off_catalog = load_off_catalog_games(&dir.join("off-catalog-tags.json"));
 
-    let mut files = DataFiles {
+    Ok(DataFiles {
         config,
         catalog,
-        corrections,
-        families,
+        corrections: Corrections::default(),
+        families: Families::default(),
         signals,
-        votes,
-        lists,
+        votes: Votes::default(),
+        lists: Lists::default(),
         off_catalog,
         known_converted: None,
         audience_problem,
         playtime_problem,
-    };
-    files.known_converted = convert_known(dir, &known, &mut files)?;
-    Ok(files)
+    })
 }
 
 // An id that lists.toml lacks would leave the game in a list without a name.
@@ -129,6 +140,18 @@ fn check_lists(votes: &Votes, lists: &Lists) -> Result<(), DataFilesError> {
 }
 
 impl DataFiles {
+    /// Reads what the user changes: the votes, lists, corrections and families.
+    pub fn load_edits(&mut self, dir: &Path) -> Result<(), DataFilesError> {
+        self.corrections = load_corrections(&dir.join("corrections.toml"))?;
+        self.families = load_families(&dir.join("families.toml"))?;
+        let ReadVotes { votes, known } = load_votes(&dir.join("votes.toml"))?;
+        self.votes = votes;
+        self.lists = load_lists(&dir.join("lists.toml"))?;
+        check_lists(&self.votes, &self.lists)?;
+        self.known_converted = convert_known(dir, &known, self)?;
+        Ok(())
+    }
+
     pub fn search_inputs<'a>(&'a self, game_vectors: &'a [GameVector]) -> SearchInputs<'a> {
         SearchInputs {
             catalog: &self.catalog,
