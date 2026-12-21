@@ -27,6 +27,7 @@ use crate::{
     style,
 };
 use browse::Browse;
+pub(super) use browse::games_count;
 
 const FIELD: Id = Id::new("game-search");
 const LIST: Id = Id::new("game-search-list");

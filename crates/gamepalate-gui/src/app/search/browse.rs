@@ -1159,7 +1159,7 @@ fn column_name(order: BrowseOrder) -> &'static str {
     }
 }
 
-fn games_count(count: usize) -> String {
+pub(in crate::app) fn games_count(count: usize) -> String {
     match count {
         1 => "1 game".to_string(),
         count => format!(

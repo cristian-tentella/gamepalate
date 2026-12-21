@@ -3,6 +3,7 @@ pub(crate) mod backdrop;
 mod frame;
 mod game_page;
 mod install;
+mod more_like;
 mod refresh;
 mod search;
 pub(crate) mod theme;
@@ -45,6 +46,7 @@ use frame::{
     window_button,
 };
 use game_page::GamePage;
+use more_like::MoreLikePanel;
 use refresh::{
     Refresh, SPIN_TICK, Spinner, data_times, refresh_button, refresh_dot, refresh_tooltip,
     second_line,
@@ -96,6 +98,8 @@ pub struct App {
     game_page: Option<Box<GamePage>>,
     /// The game on the sheet was picked in Browse: the sheet goes back to it.
     game_from_browse: bool,
+    /// The games like the one of `game_page`, on a sheet in place of its own.
+    more_like: Option<Box<MoreLikePanel>>,
     /// Discover set aside while another page is open, to come back to it as it was.
     parked: Option<Box<Discover>>,
     /// Where the selection was in each segment of Votes, for the session.
@@ -121,6 +125,7 @@ pub enum Message {
     Search(search::Message),
     Account(account::Message),
     GamePage(game_page::Message),
+    MoreLike(more_like::Message),
     SimilarShot(AppId, window::Screenshot),
     SimilarBlurred(AppId, Option<image::Handle>),
     WindowFound(Option<window::Id>),
@@ -191,6 +196,7 @@ impl App {
             account: Account::default(),
             game_page: None,
             game_from_browse: false,
+            more_like: None,
             parked: None,
             votes_places: votes::Places::default(),
         };
@@ -266,10 +272,11 @@ impl App {
             _ => {}
         }
         if let Some(page) = &mut self.game_page {
-            if search_open {
+            let covered = search_open || self.more_like.is_some();
+            if covered {
                 page.stop_trailer();
             }
-            page.cover(search_open);
+            page.cover(covered);
         }
     }
 
@@ -475,7 +482,22 @@ impl App {
                 let (id, backdrop) = (page.id(), page.backdrop());
                 match page.update(message) {
                     game_page::Action::Run(task) => task.map(Message::GamePage),
+                    game_page::Action::MoreLike => self.open_more_like(id, backdrop),
                     game_page::Action::Close { changed } => self.leave_game(id, changed, backdrop),
+                }
+            }
+            Message::MoreLike(message) => {
+                let Some(panel) = &mut self.more_like else {
+                    return Task::none();
+                };
+                let backdrop = panel.backdrop();
+                match panel.update(message) {
+                    more_like::Action::Run(task) => task.map(Message::MoreLike),
+                    more_like::Action::Open(id) => self.open_game(id, backdrop, false),
+                    more_like::Action::Close => {
+                        self.more_like = None;
+                        Task::none()
+                    }
                 }
             }
             Message::Setup(message) => {
@@ -589,7 +611,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let search_open = self.search.is_open();
         let account_open = self.account.is_open();
-        let keys = !search_open && !account_open && self.game_page.is_none();
+        let keys =
+            !search_open && !account_open && self.game_page.is_none() && self.more_like.is_none();
         let screen = match &self.screen {
             Screen::Discover(screen) => screen.subscription(keys).map(Message::Discover),
             Screen::Refine(screen) => screen.subscription(keys).map(Message::Refine),
@@ -604,8 +627,14 @@ impl App {
         let account = self.account.subscription().map(Message::Account);
         let game_page = match &self.game_page {
             Some(page) => page
-                .subscription(!search_open && !account_open)
+                .subscription(!search_open && !account_open && self.more_like.is_none())
                 .map(Message::GamePage),
+            None => Subscription::none(),
+        };
+        let more_like = match &self.more_like {
+            Some(panel) => panel
+                .subscription(!search_open && !account_open)
+                .map(Message::MoreLike),
             None => Subscription::none(),
         };
 
@@ -624,6 +653,7 @@ impl App {
             search,
             account,
             game_page,
+            more_like,
             spin,
         ])
     }
@@ -753,15 +783,21 @@ impl App {
             Screen::Starting => column![].into(),
         };
         let area = Size::new(self.resized.width, self.resized.height - PAGE_TOP);
-        let content = stack![content]
-            .push(self.game_page.as_ref().map(|page| {
+        // The list takes the place of the sheet of its game, which waits for the way back
+        let game_page = self.game_page.as_ref();
+        let sheet = match &self.more_like {
+            Some(panel) => Some(panel.view(area).map(Message::MoreLike)),
+            None => game_page.map(|page| {
                 page.view(
                     self.scale,
                     area,
                     under_name(self.page(), self.game_from_browse),
                 )
                 .map(Message::GamePage)
-            }))
+            }),
+        };
+        let content = stack![content]
+            .push(sheet)
             .push(
                 self.search
                     .view(area)
@@ -846,6 +882,7 @@ impl App {
         self.search.close();
         self.account.close();
         self.game_page = None;
+        self.more_like = None;
         self.game_from_browse = false;
         let saving = self.save_settings();
 
@@ -939,6 +976,7 @@ impl App {
         backdrop: Option<image::Handle>,
         from_browse: bool,
     ) -> Task<Message> {
+        self.more_like = None;
         let Some(gamepalate) = &self.gamepalate else {
             return Task::none();
         };
@@ -959,6 +997,19 @@ impl App {
         self.game_from_browse = from_browse;
 
         Task::batch([refreshed, task.map(Message::GamePage)])
+    }
+
+    /// The games like the one of the page, which stays under them.
+    fn open_more_like(&mut self, id: AppId, backdrop: Option<image::Handle>) -> Task<Message> {
+        let Some(gamepalate) = &self.gamepalate else {
+            return Task::none();
+        };
+        let Some((panel, task)) = MoreLikePanel::new(gamepalate, id, backdrop) else {
+            return Task::none();
+        };
+        self.more_like = Some(Box::new(panel));
+
+        task.map(Message::MoreLike)
     }
 
     /// The page of a game closes. If the game was picked in Browse, its row takes the new
@@ -1002,13 +1053,26 @@ impl App {
             Some(page) => page.use_gamepalate(gamepalate).map(Message::GamePage),
             None => Task::none(),
         };
-        Task::batch([listed, placed])
+        let similar = match self
+            .more_like
+            .as_mut()
+            .map(|panel| panel.use_gamepalate(gamepalate))
+        {
+            Some(Some(task)) => task.map(Message::MoreLike),
+            Some(None) => {
+                self.more_like = None;
+                Task::none()
+            }
+            None => Task::none(),
+        };
+        Task::batch([listed, placed, similar])
     }
 
     /// The lists of Refine, Votes, Library and Profile are made when they open: after a change
     /// they open again. Discover keeps its queue.
     fn close_game_page(&mut self, changed: bool) -> Task<Message> {
         self.game_page = None;
+        self.more_like = None;
         match self.page() {
             Some(page @ (Page::Refine | Page::Votes | Page::Library | Page::Profile))
                 if changed =>

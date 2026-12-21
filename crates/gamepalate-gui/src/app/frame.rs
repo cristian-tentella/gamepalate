@@ -173,6 +173,9 @@ impl App {
                 if let Some(page) = &mut self.game_page {
                     page.resized();
                 }
+                if let Some(panel) = &mut self.more_like {
+                    panel.resized();
+                }
                 self.screen.resized();
                 if let Some(parked) = &mut self.parked {
                     parked.resized();

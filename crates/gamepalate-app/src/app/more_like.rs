@@ -31,6 +31,8 @@ pub struct MoreLikeRow {
     /// The tags of the list's game that this one has too, at most five. With none, the two are
     /// played by the same people.
     pub shared: Vec<NamedTag>,
+    /// In the wishlist or followed: a standing does not say it.
+    pub wished: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -113,6 +115,7 @@ fn list(
                     reviews: game.reviews,
                 },
                 shared: shared_tags(&tags, game),
+                wished: mark.is_some_and(|mark| mark.wished),
             }
         })
         .collect();
@@ -297,8 +300,14 @@ mod tests {
             },
         );
 
+        fixture.signals.wishlist.push(AppId(4));
+
         let list = fixture.list(1, &MoreLikeOptions::default()).unwrap();
 
+        assert_eq!(
+            list.rows.iter().map(|row| row.wished).collect::<Vec<_>>(),
+            [false, false, true]
+        );
         let rows: Vec<_> = list
             .rows
             .iter()
@@ -356,6 +365,7 @@ mod tests {
                         reviews: Reviews { total, positive },
                     },
                     shared: Vec::new(),
+                    wished: false,
                 })
                 .collect(),
         }

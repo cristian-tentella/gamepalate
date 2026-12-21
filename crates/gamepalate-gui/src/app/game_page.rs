@@ -68,6 +68,7 @@ pub enum Message {
     Placed(u64, Option<DiscoverPlace>),
     Undo,
     Open(Link),
+    MoreLike,
     Back,
     HideToast(u64),
     Showcase(showcase::Message),
@@ -75,6 +76,8 @@ pub enum Message {
 
 pub enum Action {
     Run(Task<Message>),
+    /// The games like this one were asked for: their sheet goes over this page.
+    MoreLike,
     /// `changed` says whether the votes, the Library or the families are no longer what the page
     /// under it shows.
     Close {
@@ -154,7 +157,7 @@ impl GamePage {
         self.save_menu.follow(&self.gamepalate);
         let task = match self.handle(message) {
             Action::Run(task) => task,
-            close @ Action::Close { .. } => return close,
+            left @ (Action::MoreLike | Action::Close { .. }) => return left,
         };
 
         Action::Run(Task::batch([task, self.load()]))
@@ -311,6 +314,10 @@ impl GamePage {
                 .showcase
                 .update(showcase::Message::Close)
                 .map(Message::Showcase),
+            Message::MoreLike if self.save_menu.is_open() || self.note_menu.is_open() => {
+                Task::none()
+            }
+            Message::MoreLike => return Action::MoreLike,
             Message::Back => {
                 return Action::Close {
                     changed: self.changed,
@@ -523,9 +530,22 @@ impl GamePage {
                         .gallery(game.id, width, height, scale)
                         .map(Message::Showcase)
                 }),
-                strip: Box::new(move |width| match showcase.strip(game.id) {
-                    Some(sheets) => game::strip(width, sheets.map(Message::Showcase), None),
-                    None => space().into(),
+                strip: Box::new(move |width| {
+                    let more = game::key_button(
+                        "L",
+                        "More like this",
+                        font::NOTE_SIZE,
+                        Some(Message::MoreLike),
+                    );
+                    let keys = match showcase.strip(game.id) {
+                        Some(sheets) => row![sheets.map(Message::Showcase), more]
+                            .spacing(game::ACTION_SPACING)
+                            .align_y(Center)
+                            .wrap()
+                            .into(),
+                        None => more,
+                    };
+                    game::strip(width, keys, None)
                 }),
             },
             size,
@@ -743,6 +763,7 @@ fn stopped_by_popup(message: &Message) -> bool {
             | Message::RemoveVote
             | Message::AddToFamily(_)
             | Message::Open(_)
+            | Message::MoreLike
     )
 }
 
@@ -791,6 +812,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         Key::Character(key) if key.eq_ignore_ascii_case("j") => {
             Some(Message::Showcase(showcase::Message::ScrollDown))
         }
+        Key::Character(key) if key.eq_ignore_ascii_case("l") => Some(Message::MoreLike),
         Key::Character(key) if game::save_key(key.as_str()) => Some(Message::Save),
         Key::Character(key) if game::note_key(key.as_str()) => Some(Message::Note),
         Key::Character(key) => game::pick_key(key.as_str())
@@ -850,6 +872,22 @@ mod tests {
             page.showcase.band(GAME),
             Some(gamepalate_app::PlaytimeBand::From20To50)
         );
+    }
+
+    #[tokio::test]
+    async fn l_asks_for_the_games_like_this_one_but_not_over_a_menu() {
+        use crate::screen::showcase::testing::{GAME, data_folder, open};
+
+        assert!(matches!(
+            key_message(pressed(Key::Character("l".into()))),
+            Some(Message::MoreLike)
+        ));
+        let dir = data_folder();
+        let (mut page, _task) = GamePage::new(&open(dir.path()), GAME, None).unwrap();
+
+        assert!(matches!(page.update(Message::MoreLike), Action::MoreLike));
+        let _task = page.update(Message::Save);
+        assert!(matches!(page.update(Message::MoreLike), Action::Run(_)));
     }
 
     #[test]
