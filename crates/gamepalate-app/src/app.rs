@@ -8,6 +8,7 @@ mod game_order;
 mod library;
 mod lists;
 mod media;
+mod more_like;
 mod refine;
 mod votes;
 mod votes_list;
@@ -58,6 +59,7 @@ use crate::{
 pub use browse::BrowseRow;
 use edits::Edits;
 pub use lists::ListError;
+pub use more_like::{MoreLike, MoreLikeOrder, MoreLikeRow};
 pub use refine::{RefineGame, RefineList, RefineLists};
 pub use votes::{
     MAX_NOTE_CHARS, NoteError, SaveChange, SaveError, VoteError, VotedGame, note_text,
