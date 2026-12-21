@@ -60,6 +60,7 @@ const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
+// Between the keys of the sheets, when they wrap, and the features.
 const MORE_SPACING: f32 = 12.0;
 const HINT_WIDTH: f32 = 200.0;
 const MEDIA_BELOW: f32 = 80.0;
@@ -959,12 +960,10 @@ impl Discover {
     fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
         let sheets = self.showcase.sheets(id)?;
         let released = self.model.side() == Side::Released;
-        let keys = row![sheets.map(Message::Showcase)]
-            .push(released.then(|| game::more_like_button(Message::MoreLike)))
-            .spacing(game::ACTION_SPACING)
-            .align_y(Center)
-            .wrap()
-            .vertical_spacing(MORE_SPACING);
+        let keys = sheet_row(
+            sheets.map(Message::Showcase),
+            released.then_some(Message::MoreLike),
+        );
         let features = self.showcase.features(id);
 
         Some(
@@ -1116,6 +1115,20 @@ impl Discover {
             .into(),
         )
     }
+}
+
+/// The keys of the sheets and the one of the games like this, on two lines where one is short.
+pub(super) fn sheet_row<'a, M: Clone + 'a>(
+    sheets: Element<'a, M>,
+    more_like: Option<M>,
+) -> Element<'a, M> {
+    row![sheets]
+        .push(more_like.map(game::more_like_button))
+        .spacing(game::ACTION_SPACING)
+        .align_y(Center)
+        .wrap()
+        .vertical_spacing(MORE_SPACING)
+        .into()
 }
 
 fn small_button(label: &str, message: Message) -> Element<'_, Message> {

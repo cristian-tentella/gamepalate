@@ -267,6 +267,22 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_zeros_counts_as_no_audience_on_either_side() {
+        let games = vec![game(1, &[1, 2]), game(2, &[1, 2]), game(3, &[1, 3])];
+        let candidate = with_audience(
+            catalog(games.clone()),
+            &[(1, [1.0, 0.0]), (2, [0.0, 0.0]), (3, [1.0, 0.0])],
+        );
+        let seed = with_audience(
+            catalog(games),
+            &[(1, [0.0, 0.0]), (2, [0.0, 1.0]), (3, [1.0, 0.0])],
+        );
+
+        assert_eq!(listed(&candidate, 1), [2, 3]);
+        assert_eq!(listed(&seed, 1), [2, 3]);
+    }
+
+    #[test]
     fn a_seed_without_audience_goes_by_the_tags_alone() {
         let games = vec![game(1, &[1, 2]), game(2, &[1, 2]), game(3, &[1, 3])];
         let catalog = with_audience(catalog(games), &[(2, [0.0, 1.0]), (3, [1.0, 0.0])]);

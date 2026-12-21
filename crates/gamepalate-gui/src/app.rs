@@ -1035,6 +1035,7 @@ impl App {
     /// A change saved by a page that is no longer there still counts: for the lists of the
     /// chain, and for the page under when the chain is over.
     fn update_game(&mut self, step: StepId, message: game_page::Message) -> Task<Message> {
+        let message = self.seen_now(message);
         let mut refreshed = Task::none();
         if let game_page::Message::Saved(_, _, Err(error)) = &message
             && !self.shows(step)
@@ -1061,6 +1062,18 @@ impl App {
             Some(game_page::Action::MoreLike) => chain.open_list(gamepalate),
             Some(game_page::Action::Close) => self.go_back(),
             None => Task::none(),
+        }
+    }
+
+    /// A change that was being saved while the facade changed comes with the prices and the
+    /// Library of the old one: the game is read again from the one of now.
+    fn seen_now(&self, message: game_page::Message) -> game_page::Message {
+        match (message, &self.gamepalate) {
+            (game_page::Message::Saved(text, undo, Ok(Some(game))), Some(gamepalate)) => {
+                let now = gamepalate.game_view(game.id).unwrap_or(game);
+                game_page::Message::Saved(text, undo, Ok(Some(now)))
+            }
+            (message, _) => message,
         }
     }
 

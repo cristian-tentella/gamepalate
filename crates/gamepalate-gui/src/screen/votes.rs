@@ -1314,12 +1314,12 @@ fn empty_text(empty: VotesEmpty, search: &str) -> String {
     }
 }
 
-/// When a game still to come out comes out, shown in place of its price.
 /// Only the games of the catalog have a price; one still to come out has no games like it.
 fn in_catalog(game: &VotedGame) -> bool {
     game.price.is_some() && !game.upcoming
 }
 
+/// When a game still to come out comes out, shown in place of its price.
 fn coming(game: &VotedGame) -> Option<String> {
     game.upcoming
         .then(|| format::coming(game.release_date, game.release_precision))

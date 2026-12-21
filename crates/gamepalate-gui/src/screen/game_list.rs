@@ -456,7 +456,8 @@ pub enum PageKey {
     MoreLike,
 }
 
-/// ↑ ↓ in the list; L for the games like this one; Esc, ← →, P, M, D, T, R, F, K and J on the showcase.
+/// ↑ ↓ in the list; L for the games like this one; Esc, ← →, P, M, D, T, R, F, K and J on the
+/// showcase.
 pub fn page_key(key: &Key) -> Option<PageKey> {
     let showcase = |message| Some(PageKey::Showcase(message));
     match key {

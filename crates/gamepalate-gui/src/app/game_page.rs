@@ -279,6 +279,9 @@ impl GamePage {
                 if let Some(game) = game {
                     self.game = game;
                 }
+                if !offers_families(&self.game) {
+                    self.family_menu.set(false);
+                }
                 self.played = undo;
                 Task::batch([
                     self.toasts.show(text, undo, Message::HideToast),
@@ -308,7 +311,11 @@ impl GamePage {
                 .showcase
                 .update(showcase::Message::Close)
                 .map(Message::Showcase),
-            Message::MoreLike if self.save_menu.is_open() || self.note_menu.is_open() => {
+            Message::MoreLike
+                if self.save_menu.is_open()
+                    || self.note_menu.is_open()
+                    || self.family_menu.is_open() =>
+            {
                 Task::none()
             }
             Message::MoreLike => return Action::MoreLike,
@@ -594,7 +601,7 @@ impl GamePage {
                 .style(style::key_action)
                 .on_press(Message::RemoveVote)
         });
-        let families = (joins_families(game) && !game.other_families.is_empty()).then(|| {
+        let families = offers_families(game).then(|| {
             let families = pick_list(
                 game.other_families.as_slice(),
                 None::<String>,
@@ -698,6 +705,10 @@ impl OpenMenu {
         self.open = open;
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Closes the menu, and says whether it was open.
     pub fn close(&mut self) -> bool {
         self.wrapped ^= self.open;
@@ -763,6 +774,10 @@ fn offers_save(game: &GameView) -> bool {
 /// The families are made of games you played, as in the Library.
 fn joins_families(game: &GameView) -> bool {
     game.in_library || game.played_elsewhere
+}
+
+fn offers_families(game: &GameView) -> bool {
+    joins_families(game) && !game.other_families.is_empty()
 }
 
 fn status(game: &GameView, lists: &Lists, today: Date) -> Option<Status> {
@@ -860,6 +875,10 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 impl GamePage {
+    pub fn game(&self) -> &GameView {
+        &self.game
+    }
+
     pub fn is_covered(&self) -> bool {
         self.showcase.is_covered()
     }
@@ -925,6 +944,10 @@ mod tests {
         let dir = data_folder();
         let (mut page, _task) = GamePage::new(&open(dir.path()), GAME).unwrap();
 
+        assert!(matches!(page.update(Message::MoreLike), Action::MoreLike));
+        let _task = page.update(Message::FamilyMenu(true));
+        assert!(matches!(page.update(Message::MoreLike), Action::Run(_)));
+        let _task = page.update(Message::Back);
         assert!(matches!(page.update(Message::MoreLike), Action::MoreLike));
         let _task = page.update(Message::Save);
         assert!(matches!(page.update(Message::MoreLike), Action::Run(_)));

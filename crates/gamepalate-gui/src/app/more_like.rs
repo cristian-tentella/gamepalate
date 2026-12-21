@@ -152,8 +152,10 @@ impl MoreLikePanel {
         self.gamepalate = Arc::clone(gamepalate);
     }
 
-    /// Back on the screen, where it was: the list is not made again.
+    /// Back on the screen, where it was: the list is not made again. The menu of the orders is
+    /// drawn anew, closed.
     pub fn come_back(&mut self) -> Task<Message> {
+        self.order_menu.set(false);
         Task::batch([self.follow(), self.load_covers()])
     }
 
@@ -244,7 +246,10 @@ impl MoreLikePanel {
             Message::Submit => {
                 let place = self.selected.unwrap_or(0);
                 match self.places.get(place) {
-                    Some(&at) => return Action::Open(self.list.rows[at].game.id),
+                    Some(&at) => {
+                        self.selected = Some(place);
+                        return Action::Open(self.list.rows[at].game.id);
+                    }
                     None => Task::none(),
                 }
             }
@@ -900,7 +905,7 @@ pub(super) mod tests {
         let ids = drawn(&panel);
 
         assert_eq!(send(&mut panel, Message::Submit), Some(AppId(ids[0])));
-        send(&mut panel, Message::Down);
+        assert_eq!(panel.selected, Some(0), "it is there on the way back");
         send(&mut panel, Message::Down);
         assert_eq!(send(&mut panel, Message::Submit), Some(AppId(ids[1])));
         assert_eq!(

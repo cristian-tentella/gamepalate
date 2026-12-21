@@ -67,7 +67,6 @@ const TAG_SPACING: f32 = 4.0;
 const BAND_ICON_GAP: f32 = 3.0;
 // Between two lines of small text that go together, and the lines of the tags when they wrap.
 pub const LINE_SPACING: f32 = 4.0;
-// Between the keys of the sheets and the features.
 const CLOSE_SIZE: f32 = 32.0;
 const TITLE_SIZE: f32 = 16.0;
 const CLOSE: char = '\u{E5CD}';
@@ -896,7 +895,7 @@ fn chip<'a>(
         .into()
 }
 
-// The keys of the sheets with their labels, short in a narrow column.
+// The keys of the sheets and the one of the features, for the row under the thumbnails.
 fn strip_keys<'a>(reviews: bool) -> Element<'a, Message> {
     row(sheet_keys(reviews)
         .into_iter()
@@ -1356,6 +1355,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_keys_of_discover_wrap_in_its_columns_and_cut_none() {
+        let renderer = renderer().await;
+        let row = |width: f32| {
+            let row = crate::screen::discover::sheet_row(sheets(true), Some(Message::Close));
+            buttons(&laid_out(row, &renderer, width))
+        };
+        let whole = row(2000.0);
+        assert_eq!(whole.len(), 4);
+
+        for width in [360.0, 300.0, 400.0, 430.0, 1000.0] {
+            let here = row(width);
+            assert_eq!(here.len(), 4);
+            for (key, alone) in here.iter().zip(&whole) {
+                assert_eq!(key.size(), alone.size(), "a key is cut at {width}");
+                assert!(key.x + key.width <= width, "a key goes out at {width}");
+            }
+        }
+        // The column beside the screenshot is short for the four of them
+        assert!(row(360.0)[3].y > row(360.0)[0].y);
     }
 
     /// The buttons of a laid out row, where they are: the nodes as high as a key.

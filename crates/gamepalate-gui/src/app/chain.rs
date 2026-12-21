@@ -204,7 +204,7 @@ impl Chain {
     }
 
     /// A game was changed in its page: every list shows where it stands now, and so does its page
-    /// if it was opened again before the change was saved. `None` for one that left the catalog.
+    /// if it was opened again before the change was saved. `None` for one out of the catalog.
     pub fn game_changed(&mut self, game: Option<&GameView>) {
         self.changed = true;
         let Some(game) = game else {
@@ -675,6 +675,50 @@ mod tests {
         vote(&mut app, step, FOUR, VoteKind::WouldTry);
         assert!(app.chain.is_none());
         assert_eq!(votes(&app).vote_of(FOUR), Some(VoteKind::WouldTry));
+    }
+
+    #[tokio::test]
+    async fn a_vote_saved_across_an_update_shows_the_prices_and_the_library_of_now() {
+        let (_dir, mut app) = app();
+        open_likes(&mut app);
+        to_list(&mut app, more_like::Message::Pick(FOUR));
+        let (step, _) = chain(&app).page().unwrap();
+        let before = app.gamepalate.clone().unwrap();
+        before
+            .vote(FOUR, VoteKind::WouldTry, false, false, None)
+            .unwrap();
+        let old = before.game_view(FOUR).unwrap();
+
+        let mut games = fixture::games();
+        games[3].price.original_cents = 9900;
+        let (_other, now) = fixture::open(games);
+        now.vote(FOUR, VoteKind::WouldTry, false, false, None)
+            .unwrap();
+        app.gamepalate = Some(Arc::clone(&now));
+        let _task = app.new_gamepalate(&now);
+        send(
+            &mut app,
+            Message::GamePage(
+                step,
+                game_page::Message::Saved(String::new(), false, Ok(Some(old))),
+            ),
+        );
+
+        let (_, page) = chain(&app).page().unwrap();
+        assert_eq!(page.game().price.original_cents, 9900);
+        assert!(page.game().vote.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_list_left_with_its_menu_open_comes_back_with_it_closed() {
+        let (_dir, mut app) = app();
+        open_likes(&mut app);
+        to_list(&mut app, more_like::Message::OrderMenu(true));
+        to_list(&mut app, more_like::Message::Submit);
+        esc(&mut app);
+        assert!(chain(&app).list().is_some());
+        esc(&mut app);
+        assert!(app.chain.is_none(), "one Esc is enough");
     }
 
     fn shot() -> window::Screenshot {
