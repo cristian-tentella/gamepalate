@@ -957,7 +957,7 @@ impl Discover {
     /// The keys of the sheets with the one of the games like this, which an upcoming game does not
     /// have, then the features.
     fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
-        let sheets = self.showcase.sheets(id, false)?;
+        let sheets = self.showcase.sheets(id)?;
         let released = self.model.side() == Side::Released;
         let keys = row![sheets.map(Message::Showcase)]
             .push(released.then(|| game::more_like_button(Message::MoreLike)))

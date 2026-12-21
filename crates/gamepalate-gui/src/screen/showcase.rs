@@ -128,7 +128,7 @@ enum Popup {
 impl Popup {
     fn label(self) -> &'static str {
         match self {
-            Popup::About => "About this game",
+            Popup::About => "Description",
             Popup::Tags => "Tags",
             Popup::Reviews => "Reviews",
             Popup::Features => "Features",
@@ -644,11 +644,11 @@ impl Showcase {
             .map(|details| facts(details, band, tags))
     }
 
-    /// The keys of the sheets as one button; `compact` for a narrow column.
-    pub fn sheets(&self, id: AppId, compact: bool) -> Option<Element<'_, Message>> {
+    /// The keys of the sheets as one button.
+    pub fn sheets(&self, id: AppId) -> Option<Element<'_, Message>> {
         let reviews = self.has_reviews && self.shown == Some(id);
 
-        self.pages.details(id).map(|_| sheets(reviews, compact))
+        self.pages.details(id).map(|_| sheets(reviews))
     }
 
     /// The features, under a heading that opens them.
@@ -673,19 +673,7 @@ impl Showcase {
     pub fn strip(&self, id: AppId) -> Option<Element<'_, Message>> {
         let reviews = self.has_reviews && self.shown == Some(id);
 
-        self.pages.details(id).map(|_| {
-            row(sheet_keys(reviews, true)
-                .into_iter()
-                .chain([("F", "Features", Message::ToggleFeatureSheet)])
-                .map(|(key, label, message)| {
-                    game::key_button(key, label, font::NOTE_SIZE, Some(message))
-                }))
-            .spacing(game::ACTION_SPACING)
-            .align_y(Center)
-            .wrap()
-            .vertical_spacing(LINE_SPACING)
-            .into()
-        })
+        self.pages.details(id).map(|_| strip_keys(reviews))
     }
 
     /// How high the thumbnails under the gallery are.
@@ -858,13 +846,12 @@ fn facts<'a>(
         .into()
 }
 
-fn sheets<'a>(reviews: bool, compact: bool) -> Element<'a, Message> {
+fn sheets<'a>(reviews: bool) -> Element<'a, Message> {
     game::key_group(
-        sheet_keys(reviews, compact)
+        sheet_keys(reviews)
             .into_iter()
             .map(|(key, label, message)| (key, label, Some(message)))
             .collect(),
-        compact,
     )
 }
 
@@ -910,17 +897,23 @@ fn chip<'a>(
 }
 
 // The keys of the sheets with their labels, short in a narrow column.
-fn sheet_keys(reviews: bool, compact: bool) -> Vec<(&'static str, &'static str, Message)> {
-    let (about, tags) = if compact {
-        ("About", "Tags")
-    } else {
-        ("About this game", "All tags")
-    };
+fn strip_keys<'a>(reviews: bool) -> Element<'a, Message> {
+    row(sheet_keys(reviews)
+        .into_iter()
+        .chain([("F", "Features", Message::ToggleFeatureSheet)])
+        .map(|(key, label, message)| game::key_button(key, label, font::NOTE_SIZE, Some(message))))
+    .spacing(game::ACTION_SPACING)
+    .align_y(Center)
+    .wrap()
+    .vertical_spacing(LINE_SPACING)
+    .into()
+}
 
+fn sheet_keys(reviews: bool) -> Vec<(&'static str, &'static str, Message)> {
     [
-        Some(("D", about, Message::ToggleAbout)),
+        Some(("D", "Description", Message::ToggleAbout)),
         reviews.then_some(("R", "Reviews", Message::ToggleReviews)),
-        Some(("T", tags, Message::ToggleTags)),
+        Some(("T", "Tags", Message::ToggleTags)),
     ]
     .into_iter()
     .flatten()
@@ -1323,25 +1316,77 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_keys_are_short_in_a_narrow_column_and_skip_reviews_without_any() {
-        let labels = |reviews, compact| {
-            sheet_keys(reviews, compact)
+    fn the_sheet_keys_skip_reviews_without_any() {
+        let labels = |reviews| {
+            sheet_keys(reviews)
                 .into_iter()
                 .map(|(key, label, _)| format!("{key} {label}"))
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(
-            labels(true, false),
-            ["D About this game", "R Reviews", "T All tags"]
-        );
-        assert_eq!(labels(true, true), ["D About", "R Reviews", "T Tags"]);
-        assert_eq!(labels(false, true), ["D About", "T Tags"]);
+        assert_eq!(labels(true), ["D Description", "R Reviews", "T Tags"]);
+        assert_eq!(labels(false), ["D Description", "T Tags"]);
+    }
+
+    #[tokio::test]
+    async fn the_row_under_the_thumbnails_wraps_between_its_keys_and_cuts_none() {
+        let renderer = renderer().await;
+        let strip = |width: f32, more: bool| {
+            let sheets = strip_keys(true);
+            let links =
+                game::link_buttons(&game::Link::ALL, font::NOTE_SIZE, |_| Some(Message::Close));
+            let more = more.then_some(Message::Close);
+            let row = game::strip(width, Some(sheets), more, Some(links.into()));
+            laid_out(row, &renderer, width)
+        };
+        for more in [false, true] {
+            let whole = buttons(&strip(2000.0, more));
+            // The three links alone take 246 px
+            for width in 246..1000 {
+                let width = width as f32;
+                let here = buttons(&strip(width, more));
+                assert_eq!(here.len(), whole.len());
+                for (here, whole) in here.iter().zip(&whole) {
+                    assert_eq!(here.size(), whole.size(), "{width}");
+                    assert!(here.x + here.width <= width + 0.5, "{width}");
+                }
+                for (at, one) in here.iter().enumerate() {
+                    let clear = here[at + 1..].iter().all(|other| !one.intersects(other));
+                    assert!(clear, "{width}");
+                }
+            }
+        }
+    }
+
+    /// The buttons of a laid out row, where they are: the nodes as high as a key.
+    fn buttons(node: &iced::advanced::layout::Node) -> Vec<iced::Rectangle> {
+        fn collect(
+            node: &iced::advanced::layout::Node,
+            offset: iced::Vector,
+            found: &mut Vec<iced::Rectangle>,
+        ) {
+            let bounds = node.bounds() + offset;
+            // A button holds the row of its key and its label
+            if let [content] = node.children()
+                && content.children().len() == 2
+                && content.children()[1].children().is_empty()
+            {
+                found.push(bounds);
+                return;
+            }
+            let offset = iced::Vector::new(bounds.x, bounds.y);
+            for child in node.children() {
+                collect(child, offset, found);
+            }
+        }
+        let mut found = Vec::new();
+        collect(node, iced::Vector::ZERO, &mut found);
+        found
     }
 
     #[test]
     fn about_keeps_its_header_in_the_shared_sheet() {
-        assert_eq!(Popup::About.label(), "About this game");
+        assert_eq!(Popup::About.label(), "Description");
         assert_eq!(Popup::Tags.label(), "Tags");
         assert_eq!(Popup::Reviews.label(), "Reviews");
     }
