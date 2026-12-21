@@ -2,8 +2,8 @@ use gamepalate_app::{Currency, LATER_DAYS, Price, Reviews, Vote, VoteKind};
 use iced::{
     Center, Element, Fill, Length, Size, mouse, never, padding,
     widget::{
-        Button, Container, Row, button, column, container, mouse_area, rich_text, row, rule,
-        scrollable, space, span, stack, text, tooltip,
+        Container, Row, button, column, container, mouse_area, rich_text, row, rule, scrollable,
+        space, span, stack, text, tooltip,
     },
 };
 
@@ -48,15 +48,10 @@ pub const LINKS_WIDTH: f32 = 340.0;
 pub const ACTION_SPACING: f32 = 16.0;
 const KEYCAP_SIZE: f32 = 18.0;
 const KEYCAP_PADDING: f32 = 5.0;
-const KEY_SPACING: f32 = 6.0;
-const KEY_ROW_HEIGHT: f32 = 28.0;
-// The longest label, More like this, with its key and the space at its sides
-const KEY_LIST_WIDTH: f32 = 130.0;
-// Two columns as wide as Description, the longest label of the sheets
-const KEY_GRID_WIDTH: f32 = 235.0;
+pub const KEY_SPACING: f32 = 6.0;
+const REVIEWS_KEY_SPACING: f32 = 8.0;
 const KEY_GROUP_INSET: f32 = 12.0;
 const SEGMENTED_HEIGHT: f32 = 26.0;
-const KEY_GROUP_SPACING: f32 = 8.0;
 const TITLE_LINE_HEIGHT: f32 = 1.1;
 const BET_INSET: f32 = 8.0;
 const BADGE_PADDING: f32 = 2.0;
@@ -294,9 +289,36 @@ pub fn bet_label<'a, Message: 'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// The reviews opposite the price: with some, a click on them is `open`.
-pub fn reviews<'a, Message: Clone + 'a>(reviews: &Reviews, open: Message) -> Element<'a, Message> {
-    reviews_of(reviews, open, font::STAT_SIZE)
+/// The reviews opposite the price in Discover. With `open` they are a button, with its key beside
+/// the percentage.
+pub fn reviews<'a, Message: Clone + 'a>(
+    reviews: &Reviews,
+    open: Option<Message>,
+) -> Element<'a, Message> {
+    let (percent, label) = format::reviews(reviews);
+    if percent.is_empty() {
+        return text(label).size(font::INFO_SIZE).style(style::muted).into();
+    }
+    let percent = text(percent)
+        .size(font::STAT_SIZE)
+        .font(font::BOLD)
+        .line_height(font::STAT_LINE_HEIGHT)
+        .style(style::accent);
+    let label = text(label).size(font::NOTE_SIZE);
+
+    match open {
+        Some(open) => button(column![
+            row![percent, tipped_key("R", "Reviews")]
+                .spacing(REVIEWS_KEY_SPACING)
+                .align_y(Center),
+            label,
+        ])
+        .padding(0)
+        .style(style::key_action)
+        .on_press(open)
+        .into(),
+        None => column![percent, label.style(style::muted)].into(),
+    }
 }
 
 fn reviews_of<'a, Message: Clone + 'a>(
@@ -400,6 +422,18 @@ pub fn keycap<'a, Message: 'a>(key: &'a str) -> Container<'a, Message> {
     }
 }
 
+/// A key without its label, which the tooltip says.
+pub fn tipped_key<'a, Message: 'a>(key: &'a str, label: &'a str) -> Element<'a, Message> {
+    tooltip(
+        keycap(key),
+        container(text(label).size(font::NOTE_SIZE))
+            .padding([6, 10])
+            .style(style::popup),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
 pub fn key_button<'a, Message: Clone + 'a>(
     key: &'a str,
     label: &'a str,
@@ -415,68 +449,6 @@ pub fn key_button<'a, Message: Clone + 'a>(
     .style(style::key_action)
     .on_press_maybe(on_press)
     .into()
-}
-
-/// Keyed buttons in one frame, all as wide: one under the other, or on two columns with
-/// `split`, where an odd last one takes the whole row.
-pub fn key_list<'a, Message: Clone + 'a>(
-    keys: Vec<(&'a str, &'a str, Message)>,
-    split: bool,
-) -> Element<'a, Message> {
-    let (columns, width) = if split {
-        (2, KEY_GRID_WIDTH)
-    } else {
-        (1, KEY_LIST_WIDTH)
-    };
-    let rows = keys.len().div_ceil(columns);
-    let mut keys = keys.into_iter();
-    let mut list = column![];
-    for index in 0..rows {
-        if index > 0 {
-            list = list.push(rule::horizontal(1).style(style::vote_seam));
-        }
-        let cells: Vec<_> = keys.by_ref().take(columns).collect();
-        let count = cells.len();
-        let mut line = row![].height(KEY_ROW_HEIGHT);
-        for (cell, (key, label, on_press)) in cells.into_iter().enumerate() {
-            if cell > 0 {
-                line = line.push(rule::vertical(1).style(style::vote_seam));
-            }
-            let segment = grid_segment((index, rows), (cell, count));
-            line = line.push(
-                key_cell(key, label, KEY_GROUP_INSET, on_press).style(style::vote(false, segment)),
-            );
-        }
-        list = list.push(line);
-    }
-
-    container(list)
-        .width(width)
-        .padding(1)
-        .style(style::vote_group)
-        .into()
-}
-
-fn key_cell<'a, Message: Clone + 'a>(
-    key: &'a str,
-    label: &'a str,
-    inset: f32,
-    on_press: Message,
-) -> Button<'a, Message> {
-    let content = row![
-        keycap(key),
-        text(label)
-            .size(font::NOTE_SIZE)
-            .wrapping(text::Wrapping::None)
-    ]
-    .spacing(KEY_GROUP_SPACING)
-    .align_y(Center);
-
-    button(container(content).center_y(Fill))
-        .width(Fill)
-        .height(Fill)
-        .padding(padding::left(inset).right(inset))
-        .on_press(on_press)
 }
 
 /// Two or more choices as one small segmented group, the chosen one filled like a vote.
@@ -523,19 +495,6 @@ fn segment_at(index: usize, count: usize) -> style::Segment {
         0 => style::Segment::First,
         _ if index + 1 == count => style::Segment::Last,
         _ => style::Segment::Middle,
-    }
-}
-
-/// Where a cell sits in a group of rows, each as the index and the count.
-fn grid_segment((row, rows): (usize, usize), (cell, cells): (usize, usize)) -> style::Segment {
-    match (row, cell) {
-        (0, _) if cells == 1 => style::Segment::Top,
-        (0, 0) => style::Segment::TopLeft,
-        (0, _) => style::Segment::TopRight,
-        _ if row + 1 < rows => style::Segment::Middle,
-        _ if cells == 1 => style::Segment::Bottom,
-        (_, 0) => style::Segment::BottomLeft,
-        _ => style::Segment::BottomRight,
     }
 }
 
@@ -791,16 +750,6 @@ pub fn more_like_button<'a, Message: Clone + 'a>(on_press: Message) -> Element<'
     key_button("L", "More like this", font::NOTE_SIZE, Some(on_press))
 }
 
-/// The same key alone, as a row of `key_list`.
-pub fn more_like_row<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
-    // The frame of the list is around its cells, here the button draws it
-    key_cell("L", "More like this", KEY_GROUP_INSET + 1.0, on_press)
-        .width(KEY_LIST_WIDTH)
-        .height(KEY_ROW_HEIGHT + 2.0)
-        .style(style::vote(false, style::Segment::Alone))
-        .into()
-}
-
 /// The row under the thumbnails: the keys of the sheets and the one of the games like this from
 /// the left edge, the links up to the right one. When they don't fit on one line, the links go
 /// under the keys.
@@ -876,24 +825,6 @@ fn body_layout(size: Size, max_shot_width: f32, thumbnails: showcase::Thumbnails
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_list_of_keys_rounds_only_the_corners_of_its_frame() {
-        use style::Segment::{Bottom, BottomLeft, BottomRight, Middle, Top, TopLeft, TopRight};
-
-        let list = |rows| {
-            (0..rows)
-                .map(|row| grid_segment((row, rows), (0, 1)))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(list(4), [Top, Middle, Middle, Bottom]);
-        assert_eq!(list(3), [Top, Middle, Bottom]);
-
-        let pair = |row| [0, 1].map(|cell| grid_segment((row, 2), (cell, 2)));
-        assert_eq!(pair(0), [TopLeft, TopRight]);
-        assert_eq!(pair(1), [BottomLeft, BottomRight]);
-        assert_eq!(grid_segment((1, 2), (0, 1)), Bottom);
-    }
 
     #[test]
     fn a_segmented_group_rounds_only_its_outer_ends() {

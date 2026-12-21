@@ -22,7 +22,7 @@ use gamepalate_app::{
     reviews::{ReviewPage, ReviewQuery},
 };
 use iced::{
-    Center, ContentFit, Element, Fill, Shrink, Subscription, Task, mouse, padding,
+    Center, ContentFit, Element, Fill, Shrink, Subscription, Task, padding,
     widget::{
         Id, button, column, container, image, mouse_area, opaque, operation, row, scrollable,
         scrollable::{AbsoluteOffset, RelativeOffset},
@@ -629,21 +629,25 @@ impl Showcase {
         ))
     }
 
-    /// The year, the developers and the tags, small, as a few lines under the name.
+    /// The year, the developers and the tags, small, as a few lines under the name. The tags are
+    /// a button, with its key after the last one.
     pub fn facts<'a>(&'a self, id: AppId, tags: &[String]) -> Option<Element<'a, Message>> {
         let band = self.gamepalate.playtime_band(id);
+        let in_sheet =
+            self.shown == Some(id) && self.tags.as_ref().is_some_and(|view| !view.tags.is_empty());
         self.pages
             .details(id)
-            .map(|details| facts(details, band, tags))
+            .map(|details| facts(details, band, tags, in_sheet))
     }
 
-    /// The keys of the sheets in one frame, on two columns with `split`.
-    pub fn sheets(&self, id: AppId, split: bool) -> Option<Element<'_, Message>> {
-        let reviews = self.has_reviews && self.shown == Some(id);
+    /// The page of this game is here, so its sheets have something to show.
+    pub fn has_details(&self, id: AppId) -> bool {
+        self.pages.details(id).is_some()
+    }
 
-        self.pages
-            .details(id)
-            .map(|_| game::key_list(sheet_keys(reviews), split))
+    /// The reviews of this game can open.
+    pub fn has_reviews(&self, id: AppId) -> bool {
+        self.has_reviews && self.shown == Some(id)
     }
 
     /// The year and the developers in one small line, with Early Access when it is.
@@ -654,9 +658,9 @@ impl Showcase {
 
     /// The keys of the sheets under the thumbnails, as text after their keys, Features last.
     pub fn strip(&self, id: AppId) -> Option<Element<'_, Message>> {
-        let reviews = self.has_reviews && self.shown == Some(id);
-
-        self.pages.details(id).map(|_| strip_keys(reviews))
+        self.pages
+            .details(id)
+            .map(|_| strip_keys(self.has_reviews(id)))
     }
 
     /// How high the thumbnails under the gallery are.
@@ -783,6 +787,7 @@ fn facts<'a>(
     details: &'a GameDetails,
     band: Option<PlaytimeBand>,
     tags: &[String],
+    in_sheet: bool,
 ) -> Element<'a, Message> {
     let store = &details.store;
     let line = format::byline(
@@ -802,24 +807,37 @@ fn facts<'a>(
             .style(style::accent)
     });
     // One piece per tag, so a long line breaks between two tags and never inside one.
-    let tags = (!tags.is_empty()).then(|| {
-        let last = tags.len() - 1;
-        mouse_area(
-            row(tags.iter().enumerate().map(|(index, tag)| {
-                let piece = if index == last {
-                    tag.clone()
-                } else {
-                    format!("{tag} ·")
-                };
-                text(piece).size(font::NOTE_SIZE).style(style::muted).into()
-            }))
-            .spacing(TAG_SPACING)
-            .wrap()
-            .vertical_spacing(LINE_SPACING),
-        )
-        .on_press(Message::ToggleTags)
-        .interaction(mouse::Interaction::Pointer)
-    });
+    let tags = match tags.split_last() {
+        Some((last, others)) => {
+            let others = others
+                .iter()
+                .map(|tag| text!("{tag} ·").size(font::NOTE_SIZE).into());
+            // The key stays with the last tag on any line
+            let last = row![
+                text(last.clone()).size(font::NOTE_SIZE),
+                game::tipped_key("T", "Tags")
+            ]
+            .spacing(game::KEY_SPACING)
+            .align_y(Center);
+            let line = row(others)
+                .push(last)
+                .spacing(TAG_SPACING)
+                .align_y(Center)
+                .wrap()
+                .vertical_spacing(LINE_SPACING);
+
+            Some(
+                button(line)
+                    .padding(0)
+                    .style(style::key_action)
+                    .on_press(Message::ToggleTags)
+                    .into(),
+            )
+        }
+        // None is specific enough for the line, but the sheet has some
+        None => in_sheet
+            .then(|| game::key_button("T", "Tags", font::NOTE_SIZE, Some(Message::ToggleTags))),
+    };
 
     column![]
         .push(byline)
@@ -1184,7 +1202,7 @@ mod tests {
 
         for width in 80..420 {
             let width = width as f32;
-            let facts = laid_out(facts(&details, band(), &[]), &renderer, width);
+            let facts = laid_out(facts(&details, band(), &[], false), &renderer, width);
             for line in [
                 laid_out(byline(&details, band()), &renderer, width),
                 facts.children()[0].clone(),
@@ -1262,7 +1280,7 @@ mod tests {
             let line = laid_out(byline(&details, None), &renderer, width);
             assert_eq!(format!("{line:?}"), format!("{:?}", old(width)), "{width}");
 
-            let facts = laid_out(facts(&details, None, &[]), &renderer, width);
+            let facts = laid_out(facts(&details, None, &[], false), &renderer, width);
             assert_eq!(facts.children()[0].size(), names(width).size(), "{width}");
             assert_eq!(
                 facts.children()[1].bounds().y,
@@ -1319,68 +1337,111 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_keys_of_discover_are_all_as_wide_and_cut_none() {
-        let renderer = renderer().await;
-        let keys = |width: f32, reviews: bool, more: bool, stacked: bool| {
-            let list = game::key_list(sheet_keys(reviews), stacked);
-            let more = more.then_some(Message::Close);
-            let keys = crate::screen::discover::sheet_list(list, more, stacked);
-            laid_out(keys, &renderer, width)
-        };
-        // What a button needs around its key and its label
-        let needed = |button: &iced::advanced::layout::Node| {
-            let content = &button.children()[0].children()[0];
-            content.size().width + 24.0
-        };
+    async fn the_keys_of_discover_sit_beside_what_they_open_and_none_is_cut() {
+        type Page = crate::screen::discover::Message;
 
-        for (reviews, more) in [(true, true), (true, false), (false, true), (false, false)] {
-            let sheets = if reviews { 4 } else { 3 };
-            for width in 246..=1000 {
-                let width = width as f32;
-                for stacked in [false, true] {
-                    let node = keys(width, reviews, more, stacked);
-                    let cells = cells(&node);
-                    assert_eq!(cells.len(), sheets + usize::from(more));
-                    for (at, (cell, bounds)) in cells.iter().enumerate() {
-                        assert!(needed(cell) <= bounds.width, "{at} is cut at {width}");
-                        assert!(bounds.x + bounds.width <= width, "{at} goes out at {width}");
-                        let clear = cells[at + 1..]
-                            .iter()
-                            .all(|(_, other)| !bounds.intersects(other));
-                        assert!(clear, "{at} at {width}");
-                    }
-                    if !stacked {
-                        assert!(cells[..sheets].iter().all(|(_, cell)| cell.width == 128.0));
-                        // The frame of the list is outside its cells
-                        assert!(!more || cells[sheets].1.width == 130.0);
-                    }
+        let renderer = renderer().await;
+        let details = long_details(true);
+        let reviews = gamepalate_app::Reviews {
+            total: 1_234_567,
+            positive: 1_234_567,
+        };
+        let short = ["Action", "Indie"];
+        let long = [
+            "Massively Multiplayer",
+            "Choose Your Own Adventure",
+            "Traditional Roguelike",
+            "Asynchronous Multiplayer",
+        ];
+        let one = ["Choose Your Own Adventure"];
+
+        for width in 246..=1000 {
+            let width = width as f32;
+
+            for open in [false, true] {
+                let figure = game::reviews(&reviews, open.then_some(Message::ToggleReviews));
+                let figure = laid_out(figure, &renderer, width);
+                let keys = keycaps(&figure);
+                assert_eq!(keys.len(), usize::from(open));
+                assert!(keys.iter().all(|key| key.x + key.width <= width), "{width}");
+                if open {
+                    // On the middle of the percentage, 8 px after it
+                    let percent = figure.children()[0].children()[0].children()[0].bounds();
+                    assert_eq!(keys[0].center_y(), percent.center_y());
+                    assert_eq!(keys[0].x, percent.x + percent.width + 8.0);
                 }
             }
+
+            for tags in [&short[..], &long[..], &one[..]] {
+                let tags: Vec<_> = tags.iter().map(|tag| tag.to_string()).collect();
+                let facts = laid_out(facts(&details, None, &tags, true), &renderer, width);
+                let line = facts.children().last().unwrap();
+                let keys = keycaps(line);
+                assert_eq!(keys.len(), 1);
+                assert!(keys.iter().all(|key| key.x + key.width <= width), "{width}");
+
+                let pieces = line.children()[0].children();
+                assert_eq!(pieces.len(), tags.len());
+                let bounds: Vec<_> = pieces.iter().map(|piece| piece.bounds()).collect();
+                assert_apart(&bounds, width);
+                let [last, key] = pieces.last().unwrap().children() else {
+                    panic!("{width}");
+                };
+                assert_eq!(key.bounds().x, last.bounds().width + 6.0, "{width}");
+                // On one line: a cut tag would take two
+                let one_line = laid_out(text("A").size(font::NOTE_SIZE).into(), &renderer, 99.0);
+                assert_eq!(last.size().height, one_line.size().height, "{width}");
+            }
+
+            for more in [false, true] {
+                let line = |width| {
+                    let line: Element<'_, Page> = crate::screen::discover::key_line(more);
+                    buttons(&laid_out(line.map(|_| Message::Close), &renderer, width))
+                };
+                let (here, whole) = (line(width), line(2000.0));
+                assert_eq!(here.len(), 2 + usize::from(more));
+                for (key, alone) in here.iter().zip(&whole) {
+                    assert_eq!(key.size(), alone.size(), "{width}");
+                    assert!(key.x + key.width <= width, "{width}");
+                }
+                assert_apart(&here, width);
+            }
         }
-        // Beside the screenshot they are one under the other, under it they take two lines
-        assert_eq!(keys(360.0, true, true, false).size().height, 155.0);
-        assert_eq!(keys(440.0, true, true, true).size().height, 59.0);
-        assert_eq!(keys(246.0, true, true, true).size().height, 97.0);
     }
 
-    /// The buttons of `key_list` and the one under it, with where they are.
-    fn cells(
-        node: &iced::advanced::layout::Node,
-    ) -> Vec<(&iced::advanced::layout::Node, iced::Rectangle)> {
-        fn collect<'a>(
-            node: &'a iced::advanced::layout::Node,
+    #[tokio::test]
+    async fn without_specific_tags_the_key_shows_only_when_the_sheet_has_some() {
+        let renderer = renderer().await;
+        let details = long_details(false);
+        let keys = |in_sheet| {
+            let facts = laid_out(facts(&details, None, &[], in_sheet), &renderer, 360.0);
+            keycaps(&facts).len()
+        };
+
+        assert_eq!(keys(true), 1);
+        assert_eq!(keys(false), 0);
+    }
+
+    fn assert_apart(pieces: &[iced::Rectangle], width: f32) {
+        for (at, one) in pieces.iter().enumerate() {
+            let clear = pieces[at + 1..].iter().all(|other| !one.intersects(other));
+            assert!(clear, "{at} at {width}");
+        }
+    }
+
+    /// The whole keycaps of a laid out piece, where they are. A cut one is not among them.
+    fn keycaps(node: &iced::advanced::layout::Node) -> Vec<iced::Rectangle> {
+        fn collect(
+            node: &iced::advanced::layout::Node,
             offset: iced::Vector,
-            found: &mut Vec<(&'a iced::advanced::layout::Node, iced::Rectangle)>,
+            found: &mut Vec<iced::Rectangle>,
         ) {
             let bounds = node.bounds() + offset;
-            // A button holds a container with the row of its key and its label
-            if let [center] = node.children()
-                && let [content] = center.children()
-                && content.children().len() == 2
-                && content.children()[1].children().is_empty()
+            if let [letter] = node.children()
+                && letter.children().is_empty()
+                && bounds.size() == iced::Size::new(18.0, 18.0)
             {
-                found.push((node, bounds));
-                return;
+                found.push(bounds);
             }
             let offset = iced::Vector::new(bounds.x, bounds.y);
             for child in node.children() {

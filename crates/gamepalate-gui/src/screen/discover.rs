@@ -60,11 +60,12 @@ const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
-// Between the keys of the sheets and the one of the games like this.
-const MORE_SPACING: f32 = 8.0;
+// Between the keys under the reasons, and between their lines when they wrap.
+const MORE_SPACING: f32 = 18.0;
+const MORE_LINE_SPACING: f32 = 8.0;
 const HINT_WIDTH: f32 = 200.0;
 const MEDIA_BELOW: f32 = 80.0;
-const SIDE_HEIGHT: f32 = 624.0;
+const SIDE_HEIGHT: f32 = 488.0;
 const STACKED_BELOW: f32 = 440.0;
 const STACKED_TOP: f32 = 24.0;
 const SKELETON_LINE: f32 = 12.0;
@@ -892,7 +893,9 @@ impl Discover {
             Shown::Released(game) => {
                 let reviews = game::reviews(
                     &game.reviews,
-                    Message::Showcase(showcase::Message::ToggleReviews),
+                    self.showcase
+                        .has_reviews(game.id)
+                        .then_some(Message::Showcase(showcase::Message::ToggleReviews)),
                 );
                 if beside {
                     let (shift, gap) = game::beside_reviews();
@@ -945,22 +948,17 @@ impl Discover {
                     .flatten()
                     .map(|description| description.map(Message::Showcase)),
             )
-            .push(self.more(game.id(), stacked))
+            .push(self.more(game.id()))
             .push(waiting)
             .spacing(GROUP_SPACING)
     }
 
-    /// The keys of the sheets with the one of the games like this, which an upcoming game does not
-    /// have.
-    fn more(&self, id: AppId, stacked: bool) -> Option<Element<'_, Message>> {
-        let sheets = self.showcase.sheets(id, stacked)?;
+    /// The keys that have nothing of their own to sit beside. An upcoming game has no games like
+    /// it.
+    fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
         let released = self.model.side() == Side::Released;
 
-        Some(sheet_list(
-            sheets.map(Message::Showcase),
-            released.then_some(Message::MoreLike),
-            stacked,
-        ))
+        self.showcase.has_details(id).then(|| key_line(released))
     }
 
     /// The game to show the likes of, unless something open has the keys. An upcoming game has
@@ -1106,24 +1104,27 @@ impl Discover {
     }
 }
 
-/// The keys of the sheets and the one of the games like this under them, or beside them when the
-/// column is above the screenshot and has the room.
-pub(super) fn sheet_list<'a, M: Clone + 'a>(
-    sheets: Element<'a, M>,
-    more_like: Option<M>,
-    stacked: bool,
-) -> Element<'a, M> {
-    let more_like = more_like.map(game::more_like_row);
-    if stacked {
-        row![sheets]
-            .push(more_like)
-            .spacing(MORE_SPACING)
-            .wrap()
-            .vertical_spacing(MORE_SPACING)
-            .into()
-    } else {
-        column![sheets].push(more_like).spacing(MORE_SPACING).into()
-    }
+/// Description, Features and, with `more_like`, More like this, on two lines where one is short.
+pub(super) fn key_line<'a>(more_like: bool) -> Element<'a, Message> {
+    let sheets = [
+        ("D", "Description", showcase::Message::ToggleAbout),
+        ("F", "Features", showcase::Message::ToggleFeatureSheet),
+    ];
+
+    row(sheets.map(|(key, label, message)| {
+        game::key_button(
+            key,
+            label,
+            font::NOTE_SIZE,
+            Some(Message::Showcase(message)),
+        )
+    }))
+    .push(more_like.then(|| game::more_like_button(Message::MoreLike)))
+    .spacing(MORE_SPACING)
+    .align_y(Center)
+    .wrap()
+    .vertical_spacing(MORE_LINE_SPACING)
+    .into()
 }
 
 fn small_button(label: &str, message: Message) -> Element<'_, Message> {
@@ -1683,8 +1684,9 @@ mod tests {
 
     #[test]
     fn centers_the_game_beside_only_when_it_fits_and_starts_it_on_top_when_stacked() {
-        assert_eq!(Layout::Beside(844.0).top_space(632.0), 4.0);
-        assert_eq!(Layout::Beside(480.0).top_space(500.0), 0.0);
+        assert_eq!(Layout::Beside(844.0).top_space(632.0), 38.625);
+        assert_eq!(Layout::Beside(480.0).top_space(500.0), 6.0);
+        assert_eq!(Layout::Beside(480.0).top_space(480.0), 0.0);
         assert_eq!(Layout::Stacked(1236.0).top_space(1272.0), 24.0);
         assert_eq!(Layout::Stacked(800.0).top_space(800.0), 24.0);
     }
