@@ -60,6 +60,7 @@ const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
+const MORE_SPACING: f32 = 12.0;
 const HINT_WIDTH: f32 = 200.0;
 const MEDIA_BELOW: f32 = 80.0;
 const SIDE_HEIGHT: f32 = 560.0;
@@ -117,6 +118,8 @@ pub enum Message {
     EndFlash(u64),
     Showcase(showcase::Message),
     OpenSimilar(AppId),
+    /// The games like this one: the app opens them over the page.
+    MoreLike,
 }
 
 impl Discover {
@@ -271,7 +274,7 @@ impl Discover {
                     game::open(link, game.name(), game.store_url());
                 }
             }
-            Message::OpenSimilar(_) => {}
+            Message::OpenSimilar(_) | Message::MoreLike => {}
             Message::Source(source) => {
                 let options = match self.model.side() {
                     Side::Released => ListOptions::Released(filters::with_source(
@@ -946,13 +949,43 @@ impl Discover {
                     .flatten()
                     .map(|description| description.map(Message::Showcase)),
             )
-            .push(
-                self.showcase
-                    .more(game.id(), false)
-                    .map(|more| more.map(Message::Showcase)),
-            )
+            .push(self.more(game.id()))
             .push(waiting)
             .spacing(GROUP_SPACING)
+    }
+
+    /// The keys of the sheets with the one of the games like this, which an upcoming game does not
+    /// have, then the features.
+    fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
+        let sheets = self.showcase.sheets(id, false)?;
+        let released = self.model.side() == Side::Released;
+        let keys = row![sheets.map(Message::Showcase)]
+            .push(released.then(|| game::more_like_button(Message::MoreLike)))
+            .spacing(game::ACTION_SPACING)
+            .align_y(Center)
+            .wrap()
+            .vertical_spacing(MORE_SPACING);
+        let features = self.showcase.features(id);
+
+        Some(
+            column![keys]
+                .push(features.map(|features| features.map(Message::Showcase)))
+                .spacing(MORE_SPACING)
+                .into(),
+        )
+    }
+
+    /// The game to show the likes of, unless something open has the keys. An upcoming game has
+    /// none.
+    pub fn more_like(&self) -> Option<AppId> {
+        let busy = self.showcase.is_open()
+            || self.panel_open
+            || self.save_menu.is_open()
+            || self.note_menu.is_open();
+        if busy || self.model.side() == Side::Upcoming {
+            return None;
+        }
+        self.current().map(Shown::id)
     }
 
     fn current(&self) -> Option<Shown<'_>> {
@@ -1340,6 +1373,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         Key::Character(key) if key.eq_ignore_ascii_case("j") => {
             Some(Message::Showcase(showcase::Message::ScrollDown))
         }
+        Key::Character(key) if key.eq_ignore_ascii_case("l") => Some(Message::MoreLike),
         Key::Character(key) if game::save_key(key.as_str()) => Some(Message::Save),
         Key::Character(key) if game::note_key(key.as_str()) => Some(Message::Note),
         Key::Character(key) => game::pick_key(key.as_str())
@@ -1370,6 +1404,23 @@ fn empty_line(empty: Empty) -> String {
         // they come.
         Empty::NoUpcomingGames => "Upcoming games appear after the next catalog update".to_string(),
         Empty::NoUpcomingMatch { .. } => "No upcoming games match your filters".to_string(),
+    }
+}
+
+#[cfg(test)]
+impl Discover {
+    /// Searches again and waits for the answers.
+    pub fn fill(&mut self) {
+        let options = self.model.released().options().clone();
+        let search = Input::Search(ListOptions::Released(options));
+        for request in self.model.update(search).requests {
+            let answer = self.gamepalate.discover_answer(request);
+            let _task = self.update(Message::Answered(answer));
+        }
+    }
+
+    pub fn shown(&self) -> Option<AppId> {
+        self.current().map(Shown::id)
     }
 }
 
@@ -1442,6 +1493,16 @@ mod tests {
         let (mut page, _task) = Discover::opened(&first, None);
         let other = open_with_median(dir.path(), 2000);
         assert!(made_again(&mut page, &other), "another table, same size");
+    }
+
+    #[test]
+    fn l_asks_for_the_games_like_this() {
+        for key in ["l", "L"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::MoreLike)
+            ));
+        }
     }
 
     #[test]

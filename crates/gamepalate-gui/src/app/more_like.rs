@@ -1,8 +1,8 @@
 use std::{fmt, ops::Range, sync::Arc};
 
 use gamepalate_app::{
-    AppId, Gamepalate, MoreLike, MoreLikeMode, MoreLikeOptions, MoreLikeOrder, MoreLikeRow,
-    NamedTag, TagId,
+    AppId, Currency, GameView, Gamepalate, MoreLike, MoreLikeMode, MoreLikeOptions, MoreLikeOrder,
+    MoreLikeRow, NamedTag, TagId,
 };
 use iced::{
     Center, ContentFit, Element, Fill, Right, Size, Subscription, Task,
@@ -18,7 +18,7 @@ use iced::{
 };
 
 use super::{
-    game_page::sheet_size,
+    game_page::{OpenMenu, back_button, sheet_size},
     search::{games_count, standing_text},
 };
 use crate::{
@@ -70,13 +70,15 @@ impl fmt::Display for Order {
     }
 }
 
-/// The games most like one game, on a sheet over the page of that game. Nothing of it is saved.
+/// The games most like one game, on a sheet over the page under. Nothing of it is saved.
 pub struct MoreLikePanel {
     gamepalate: Arc<Gamepalate>,
     id: AppId,
     options: MoreLikeOptions,
     order: MoreLikeOrder,
     list: MoreLike,
+    /// The one of the prices in `list`: a new facade may have another.
+    currency: Currency,
     /// The places in `list.rows` in the order of `order`: what is drawn, top to bottom.
     places: Vec<usize>,
     /// A place in `places`.
@@ -84,8 +86,7 @@ pub struct MoreLikePanel {
     offset: f32,
     height: Option<f32>,
     covers: Images<image::Allocation, AppId>,
-    /// The page under the sheet, blurred.
-    backdrop: Option<image::Handle>,
+    order_menu: OpenMenu,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +95,7 @@ pub enum Message {
     OnSale(bool),
     Tag(TagId),
     Sort(Order),
+    OrderMenu(bool),
     Down,
     Up,
     PageDown,
@@ -117,11 +119,7 @@ pub enum Action {
 
 impl MoreLikePanel {
     /// `None` for a game out of the catalog, which has no list.
-    pub fn new(
-        gamepalate: &Arc<Gamepalate>,
-        id: AppId,
-        backdrop: Option<image::Handle>,
-    ) -> Option<(MoreLikePanel, Task<Message>)> {
+    pub fn new(gamepalate: &Arc<Gamepalate>, id: AppId) -> Option<(MoreLikePanel, Task<Message>)> {
         let options = MoreLikeOptions::default();
         let list = gamepalate.more_like(id, &options)?;
         let order = MoreLikeOrder::default();
@@ -132,40 +130,62 @@ impl MoreLikePanel {
             options,
             order,
             list,
+            currency: gamepalate.currency().clone(),
             selected: None,
             offset: 0.0,
             height: None,
             covers: Images::with_capacity(COVERS_KEPT),
-            backdrop,
+            order_menu: OpenMenu::default(),
         };
         let task = panel.load_covers();
 
         Some((panel, task))
     }
 
-    /// The blurred picture of the page under the sheet, if the window is still the same size.
-    pub fn backdrop(&self) -> Option<image::Handle> {
-        self.backdrop.clone()
+    /// The game the list is about.
+    pub fn name(&self) -> &str {
+        &self.list.name
     }
 
-    pub fn resized(&mut self) {
-        self.backdrop = None;
-    }
-
-    /// Another facade: the list is made again, with the same game selected if it is still there.
-    /// `None` when the game of the list is out of the catalog.
-    pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) -> Option<Task<Message>> {
+    /// Another facade: the list stays as it is until the next filter.
+    pub fn use_gamepalate(&mut self, gamepalate: &Arc<Gamepalate>) {
         self.gamepalate = Arc::clone(gamepalate);
-        let selected = self.selected.map(|place| self.row_at(place).game.id);
-        self.list = gamepalate.more_like(self.id, &self.options)?;
-        self.places = self.list.order(self.order);
-        self.selected = selected.and_then(|id| {
-            self.places
-                .iter()
-                .position(|&at| self.list.rows[at].game.id == id)
-        });
+    }
 
-        Some(Task::batch([self.follow(), self.load_covers()]))
+    /// Back on the screen, where it was: the list is not made again.
+    pub fn come_back(&mut self) -> Task<Message> {
+        Task::batch([self.follow(), self.load_covers()])
+    }
+
+    /// The covers are loaded again when the list comes back.
+    pub fn drop_covers(&mut self) {
+        self.covers = Images::with_capacity(COVERS_KEPT);
+    }
+
+    /// A cover asked before another step covered the list; no more are asked until it is back.
+    pub fn cover_came(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::CoverLoaded(id, Some(handle)) => image::allocate(handle)
+                .map(move |allocation| Message::CoverAllocated(id, allocation.ok())),
+            Message::CoverLoaded(id, None) => {
+                self.covers.loaded(id, None);
+                Task::none()
+            }
+            Message::CoverAllocated(id, allocation) => {
+                self.covers.loaded(id, allocation);
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// A game was changed in its page: its row says where it stands now, and keeps its place even
+    /// if the filters would leave it out. The next list will not.
+    pub fn game_changed(&mut self, game: &GameView) {
+        if let Some(row) = self.list.rows.iter_mut().find(|row| row.game.id == game.id) {
+            row.game.standing = game.standing;
+            row.game.saved = game.vote.as_ref().is_some_and(|vote| vote.saved);
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Action {
@@ -189,11 +209,19 @@ impl MoreLikePanel {
                 self.filter()
             }
             Message::Sort(Order(order)) if order != self.order => {
+                self.order_menu.set(false);
                 self.order = order;
                 self.places = self.list.order(order);
                 self.top_again()
             }
-            Message::Sort(_) => Task::none(),
+            Message::Sort(_) => {
+                self.order_menu.set(false);
+                Task::none()
+            }
+            Message::OrderMenu(open) => {
+                self.order_menu.set(open);
+                Task::none()
+            }
             Message::Down => {
                 let last = self.places.len().saturating_sub(1);
                 self.select(self.selected.map_or(0, |place| (place + 1).min(last)))
@@ -227,21 +255,16 @@ impl MoreLikePanel {
                     .position(|&at| self.list.rows[at].game.id == id);
                 return Action::Open(id);
             }
+            Message::Back if self.order_menu.close() => Task::none(),
             Message::Back => return Action::Close,
             Message::Scrolled(viewport) => {
                 self.offset = viewport.absolute_offset().y;
                 self.height = Some(viewport.bounds().height);
                 self.load_covers()
             }
-            Message::CoverLoaded(id, None) => {
-                self.covers.loaded(id, None);
-                self.load_covers()
-            }
-            Message::CoverLoaded(id, Some(handle)) => image::allocate(handle)
-                .map(move |allocation| Message::CoverAllocated(id, allocation.ok())),
-            Message::CoverAllocated(id, allocation) => {
-                self.covers.loaded(id, allocation);
-                self.load_covers()
+            Message::CoverLoaded(..) | Message::CoverAllocated(..) => {
+                let allocated = self.cover_came(message);
+                Task::batch([allocated, self.load_covers()])
             }
         };
 
@@ -252,6 +275,7 @@ impl MoreLikePanel {
     fn filter(&mut self) -> Task<Message> {
         if let Some(list) = self.gamepalate.more_like(self.id, &self.options) {
             self.list = list;
+            self.currency = self.gamepalate.currency().clone();
         }
         self.places = self.list.order(self.order);
         self.top_again()
@@ -331,8 +355,14 @@ impl MoreLikePanel {
         }
     }
 
-    /// The sheet over the blurred page. `area` is the size below the top bar.
-    pub fn view(&self, area: Size) -> Element<'_, Message> {
+    /// The sheet over `backdrop`, the blurred page. `area` is the size below the top bar, `under`
+    /// names what the sheet goes back to.
+    pub fn view<'a>(
+        &'a self,
+        area: Size,
+        backdrop: Option<&image::Handle>,
+        under: &str,
+    ) -> Element<'a, Message> {
         let size = sheet_size(area);
         let list: Element<'_, Message> = if self.places.is_empty() {
             container(text(NO_GAMES).size(font::NOTE_SIZE).style(style::muted))
@@ -349,7 +379,7 @@ impl MoreLikePanel {
                 .into()
         };
         let sheet = container(column![
-            self.head(),
+            self.head(under),
             style::separator(),
             self.source(),
             style::separator(),
@@ -362,7 +392,7 @@ impl MoreLikePanel {
         .padding(1)
         .style(style::popup);
 
-        let backdrop = self.backdrop.as_ref().map(|handle| {
+        let backdrop = backdrop.map(|handle| {
             image(handle.clone())
                 .width(Fill)
                 .height(Fill)
@@ -385,8 +415,8 @@ impl MoreLikePanel {
             .into()
     }
 
-    /// What the list is about, and the way back to the page of its game.
-    fn head(&self) -> Element<'_, Message> {
+    /// What the list is about, and the way back.
+    fn head<'a>(&'a self, under: &str) -> Element<'a, Message> {
         let title = container(
             row![
                 text("More like")
@@ -402,25 +432,7 @@ impl MoreLikePanel {
         )
         .width(Fill)
         .clip(true);
-        let back = button(
-            row![
-                container(text("Esc").size(font::NOTE_SIZE - 1.0))
-                    .padding([1, 6])
-                    .style(style::muted_keycap),
-                container(
-                    text(format!("Back to {}", self.list.name))
-                        .size(font::NOTE_SIZE)
-                        .wrapping(Wrapping::None)
-                )
-                .max_width(280.0)
-                .clip(true),
-            ]
-            .spacing(8)
-            .align_y(Center),
-        )
-        .padding([4, 8])
-        .style(style::text_button)
-        .on_press(Message::Back);
+        let back = back_button(under, None, Message::Back);
 
         row![title, back]
             .spacing(12)
@@ -508,7 +520,9 @@ impl MoreLikePanel {
             .text_size(font::NOTE_SIZE)
             .padding([4, 8])
             .style(style::dropdown)
-            .menu_style(style::menu);
+            .menu_style(style::menu)
+            .on_open(Message::OrderMenu(true))
+            .on_close(Message::OrderMenu(false));
 
         row![
             text(games_count(self.places.len()))
@@ -519,7 +533,7 @@ impl MoreLikePanel {
             space().width(Fill),
             row![
                 text("Order").size(font::NOTE_SIZE).style(style::muted),
-                order,
+                self.order_menu.view(order.into()),
             ]
             .spacing(6)
             .align_y(Center),
@@ -584,10 +598,7 @@ impl MoreLikePanel {
             .reviews
             .positive_percent()
             .map(|_| format!("{} positive", format::reviews(&game.reviews).0));
-        let price = format::price(
-            gamepalate_app::cost(&game.price),
-            self.gamepalate.currency(),
-        );
+        let price = format::price(gamepalate_app::cost(&game.price), &self.currency);
         let figures = column![text(price).size(FIGURE_SIZE)]
             .push(discount)
             .push(share.map(|share| line(share).style(style::muted)))
@@ -676,13 +687,39 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 }
 
 #[cfg(test)]
-mod tests {
+impl MoreLikePanel {
+    pub fn covers_kept(&self) -> usize {
+        self.covers.count()
+    }
+
+    pub fn tag_lit(&self, tag: TagId) -> bool {
+        self.options.tags.contains(&tag)
+    }
+
+    pub fn row_of(&self, id: AppId) -> Option<&MoreLikeRow> {
+        self.list.rows.iter().find(|row| row.game.id == id)
+    }
+
+    /// Where the list stands: the address of its rows, its order, the selected row and the offset.
+    pub fn state(&self) -> (usize, Vec<AppId>, Option<usize>, f32) {
+        let drawn = self.places.iter().map(|&at| self.list.rows[at].game.id);
+        (
+            self.list.rows.as_ptr() as usize,
+            drawn.collect(),
+            self.selected,
+            self.offset,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
         fs,
     };
 
-    use gamepalate_app::{Currency, Discount, GameStanding, Price, Region, Reviews, Timestamp};
+    use gamepalate_app::{Discount, GameStanding, Price, Region, Reviews, Timestamp};
     use gamepalate_core::{
         catalog::{Catalog, Freshness, TagName},
         game::{Game, GameTag},
@@ -725,7 +762,7 @@ mod tests {
     }
 
     /// Game 2 is in the Library and game 4 in the wishlist; game 3 is on sale.
-    fn open(games: Vec<Game>) -> (tempfile::TempDir, Arc<Gamepalate>) {
+    pub(in crate::app) fn open(games: Vec<Game>) -> (tempfile::TempDir, Arc<Gamepalate>) {
         let dir = tempfile::tempdir().unwrap();
         let tag = |name: &str| TagName {
             english: name.to_string(),
@@ -763,7 +800,7 @@ mod tests {
         (dir, gamepalate)
     }
 
-    fn games() -> Vec<Game> {
+    pub(in crate::app) fn games() -> Vec<Game> {
         vec![
             game(1, &[1, 2], 2000, 0, 900),
             game(2, &[1, 2], 3000, 0, 800),
@@ -774,7 +811,7 @@ mod tests {
 
     fn panel(games: Vec<Game>) -> (tempfile::TempDir, MoreLikePanel) {
         let (dir, gamepalate) = open(games);
-        let (panel, _task) = MoreLikePanel::new(&gamepalate, SEED, None).unwrap();
+        let (panel, _task) = MoreLikePanel::new(&gamepalate, SEED).unwrap();
         (dir, panel)
     }
 
@@ -934,19 +971,34 @@ mod tests {
     }
 
     #[test]
-    fn a_new_facade_keeps_the_filters_the_order_and_the_selected_game() {
-        let (dir, mut panel) = panel(games());
+    fn a_new_facade_is_used_from_the_next_filter() {
+        let (_dir, mut panel) = panel(games());
         send(&mut panel, Message::Sort(Order(MoreLikeOrder::LowestPrice)));
         send(&mut panel, Message::Down);
         send(&mut panel, Message::Down);
+        let before = panel.state();
 
-        let reopened = Arc::new(Gamepalate::open(Some(dir.path().to_path_buf())).unwrap());
-        assert!(panel.use_gamepalate(&reopened).is_some());
+        let (_other, fewer) = open(games().into_iter().take(2).collect());
+        panel.use_gamepalate(&fewer);
+        assert_eq!(panel.state(), before);
 
-        assert_eq!(drawn(&panel), [4, 3, 2]);
-        assert_eq!(panel.selected, Some(1));
-        let (_other, without) = open(vec![game(7, &[1], 1000, 0, 900)]);
-        assert!(panel.use_gamepalate(&without).is_none());
+        send(&mut panel, Message::Mode(MoreLikeMode::NewToYou));
+        assert!(drawn(&panel).is_empty());
+        send(&mut panel, Message::Mode(MoreLikeMode::EveryGame));
+        assert_eq!(drawn(&panel), [2]);
+    }
+
+    #[test]
+    fn the_first_esc_closes_the_menu_of_the_orders() {
+        let (_dir, mut panel) = panel(games());
+
+        send(&mut panel, Message::OrderMenu(true));
+        assert!(matches!(panel.update(Message::Back), Action::Run(_)));
+        assert!(matches!(panel.update(Message::Back), Action::Close));
+
+        send(&mut panel, Message::OrderMenu(true));
+        send(&mut panel, Message::Sort(Order(MoreLikeOrder::LowestPrice)));
+        assert!(matches!(panel.update(Message::Back), Action::Close));
     }
 
     #[test]
@@ -983,13 +1035,13 @@ mod tests {
         send(&mut empty, Message::Down);
         assert_eq!(empty.selected, None);
         assert_eq!(send(&mut empty, Message::Submit), None);
-        let _view = empty.view(Size::new(960.0, 555.0));
+        let _view = empty.view(Size::new(960.0, 555.0), None, "Discover");
     }
 
     #[test]
     fn a_game_out_of_the_catalog_has_no_panel() {
         let (_dir, gamepalate) = open(games());
 
-        assert!(MoreLikePanel::new(&gamepalate, AppId(99), None).is_none());
+        assert!(MoreLikePanel::new(&gamepalate, AppId(99)).is_none());
     }
 }

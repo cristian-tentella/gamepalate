@@ -72,6 +72,8 @@ const STRIP_HEIGHT: f32 = 30.0;
 const STRIP_SPACING: f32 = 12.0;
 /// Narrower rows under the thumbnails put the links on a line of their own.
 const ONE_LINE_STRIP: f32 = 640.0;
+/// What `L More like this` takes in the row of the keys.
+const MORE_LIKE_SPACE: f32 = 130.0;
 const STRIP_LINE_SPACING: f32 = 8.0;
 /// Between the name and the label of a bet, which sits on the name's first line.
 const BET_GAP: f32 = 10.0;
@@ -749,19 +751,42 @@ pub fn body<'a, Message: 'a>(
     .into()
 }
 
-/// The row under the thumbnails: the keys of the sheets from the left edge, the links up to the
-/// right one. When they don't fit on one line, the links go under the keys.
-pub fn strip<'a, Message: 'a>(
+/// The key that opens the games like the one of the page.
+pub fn more_like_button<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
+    key_button("L", "More like this", font::NOTE_SIZE, Some(on_press))
+}
+
+/// The row under the thumbnails: the keys of the sheets and the one of the games like this from
+/// the left edge, the links up to the right one. When they don't fit on one line, the links go
+/// under the keys.
+pub fn strip<'a, Message: Clone + 'a>(
     width: f32,
-    sheets: Element<'a, Message>,
+    sheets: Option<Element<'a, Message>>,
+    more_like: Option<Message>,
     links: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    let one_line = if more_like.is_some() {
+        ONE_LINE_STRIP + MORE_LIKE_SPACE
+    } else {
+        ONE_LINE_STRIP
+    };
+    if sheets.is_none()
+        && more_like.is_none()
+        && let Some(links) = links
+    {
+        return links;
+    }
+    let keys = row![]
+        .push(sheets)
+        .push(more_like.map(more_like_button))
+        .spacing(ACTION_SPACING)
+        .align_y(Center);
     match links {
-        Some(links) if width >= ONE_LINE_STRIP => row![sheets, space().width(Fill), links]
+        Some(links) if width >= one_line => row![keys, space().width(Fill), links]
             .height(STRIP_HEIGHT)
             .align_y(Center)
             .into(),
-        links => column![sheets]
+        links => column![keys.wrap().vertical_spacing(STRIP_LINE_SPACING)]
             .push(links)
             .spacing(STRIP_LINE_SPACING)
             .into(),

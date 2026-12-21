@@ -10,7 +10,7 @@ use iced::{
     never, padding,
     widget::{
         button, column, container, image, mouse_area, opaque, pick_list, responsive, rich_text,
-        row, space, span, stack, text,
+        row, space, span, stack, text, text::Wrapping,
     },
 };
 use jiff::civil::Date;
@@ -35,21 +35,20 @@ const SHEET_SHARE: f32 = 0.9;
 const SHEET_MAX_WIDTH: f32 = 1200.0;
 const CLOSE: char = '\u{E5CD}';
 const HEAD_HEIGHT: f32 = 44.0;
+const BACK_MAX_WIDTH: f32 = 280.0;
 const BESIDE_VOTES: f32 = 520.0;
 
-/// A game found by name, on a sheet over the page you were on until you go back.
+/// The page of a game, on a sheet over the one you were on until you go back.
 pub struct GamePage {
     gamepalate: Arc<Gamepalate>,
     game: GameView,
     place: Place,
     showcase: Showcase,
     toasts: Toasts,
-    /// The page under the sheet, blurred by the search that opened the game.
-    backdrop: Option<image::Handle>,
     played: bool,
-    changed: bool,
     save_menu: SaveMenu,
     note_menu: NoteMenu,
+    family_menu: OpenMenu,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +63,7 @@ pub enum Message {
     ListCreated(Result<ListId, String>),
     RemoveVote,
     AddToFamily(String),
+    FamilyMenu(bool),
     Saved(String, bool, Result<Option<GameView>, String>),
     Placed(u64, Option<DiscoverPlace>),
     Undo,
@@ -78,11 +78,7 @@ pub enum Action {
     Run(Task<Message>),
     /// The games like this one were asked for: their sheet goes over this page.
     MoreLike,
-    /// `changed` says whether the votes, the Library or the families are no longer what the page
-    /// under it shows.
-    Close {
-        changed: bool,
-    },
+    Close,
 }
 
 #[derive(Debug, PartialEq)]
@@ -98,11 +94,7 @@ enum Status {
 }
 
 impl GamePage {
-    pub fn new(
-        gamepalate: &Arc<Gamepalate>,
-        id: AppId,
-        backdrop: Option<image::Handle>,
-    ) -> Option<(GamePage, Task<Message>)> {
+    pub fn new(gamepalate: &Arc<Gamepalate>, id: AppId) -> Option<(GamePage, Task<Message>)> {
         let game = gamepalate.game_view(id)?;
         let mut page = GamePage {
             gamepalate: Arc::clone(gamepalate),
@@ -110,33 +102,31 @@ impl GamePage {
             place: Place::default(),
             showcase: Showcase::new(gamepalate, showcase::Thumbnails::SMALL),
             toasts: Toasts::default(),
-            backdrop,
             played: false,
-            changed: false,
             save_menu: SaveMenu::new(gamepalate),
             note_menu: NoteMenu::default(),
+            family_menu: OpenMenu::default(),
         };
         let task = Task::batch([page.load(), page.find_place()]);
 
         Some((page, task))
     }
 
-    pub fn changed(&self) -> bool {
-        self.changed
-    }
-
     pub fn id(&self) -> AppId {
         self.game.id
     }
 
-    /// The blurred picture of the page under the sheet, if the window is still the same size.
-    pub fn backdrop(&self) -> Option<image::Handle> {
-        self.backdrop.clone()
+    pub fn name(&self) -> &str {
+        &self.game.name
     }
 
-    /// The blurred page no longer fits the window: the veil stays alone.
+    pub fn game_changed(&mut self, game: &GameView) {
+        if game.id == self.game.id {
+            self.game = game.clone();
+        }
+    }
+
     pub fn resized(&mut self) {
-        self.backdrop = None;
         self.showcase.resized();
     }
 
@@ -157,7 +147,7 @@ impl GamePage {
         self.save_menu.follow(&self.gamepalate);
         let task = match self.handle(message) {
             Action::Run(task) => task,
-            left @ (Action::MoreLike | Action::Close { .. }) => return left,
+            left @ (Action::MoreLike | Action::Close) => return left,
         };
 
         Action::Run(Task::batch([task, self.load()]))
@@ -270,6 +260,7 @@ impl GamePage {
             ),
             Message::RemoveVote => Task::none(),
             Message::AddToFamily(family) if joins_families(&self.game) => {
+                self.family_menu.set(false);
                 let text = format::added_to_family(&family);
                 let change = FamilyChange::AddGame { family, game: id };
                 self.save(text, false, move |gamepalate| {
@@ -280,11 +271,14 @@ impl GamePage {
                 })
             }
             Message::AddToFamily(_) => Task::none(),
+            Message::FamilyMenu(open) => {
+                self.family_menu.set(open);
+                Task::none()
+            }
             Message::Saved(text, undo, Ok(game)) => {
                 if let Some(game) = game {
                     self.game = game;
                 }
-                self.changed = true;
                 self.played = undo;
                 Task::batch([
                     self.toasts.show(text, undo, Message::HideToast),
@@ -318,11 +312,8 @@ impl GamePage {
                 Task::none()
             }
             Message::MoreLike => return Action::MoreLike,
-            Message::Back => {
-                return Action::Close {
-                    changed: self.changed,
-                };
-            }
+            Message::Back if self.family_menu.close() => Task::none(),
+            Message::Back => return Action::Close,
             Message::HideToast(toast) => {
                 self.toasts.hide(toast);
                 Task::none()
@@ -377,9 +368,15 @@ impl GamePage {
         self.showcase.cover(covered);
     }
 
-    /// The sheet over the blurred page. `area` is the size below the top bar, `under` names the
-    /// page the sheet goes back to.
-    pub fn view(&self, scale: f32, area: Size, under: &'static str) -> Element<'_, Message> {
+    /// The sheet over `backdrop`, the blurred page. `area` is the size below the top bar, `under`
+    /// names what the sheet goes back to.
+    pub fn view<'a>(
+        &'a self,
+        scale: f32,
+        area: Size,
+        backdrop: Option<&image::Handle>,
+        under: &str,
+    ) -> Element<'a, Message> {
         let toast = self.toasts.view(Message::Undo);
         let body = container(responsive(move |size| self.details(size, scale)))
             .padding(padding::top(16).bottom(16).left(20).right(8))
@@ -402,7 +399,7 @@ impl GamePage {
         .height(sheet_size(area).height)
         .style(style::popup);
 
-        let backdrop = self.backdrop.as_ref().map(|handle| {
+        let backdrop = backdrop.map(|handle| {
             image(handle.clone())
                 .width(Fill)
                 .height(Fill)
@@ -431,22 +428,9 @@ impl GamePage {
             .into()
     }
 
-    /// The way back to the page under the sheet, and the links of the game.
-    fn head(&self, under: &'static str) -> Element<'_, Message> {
-        let back = button(
-            row![
-                container(text("Esc").size(font::NOTE_SIZE - 1.0))
-                    .padding([1, 6])
-                    .style(style::muted_keycap),
-                text(format!("Back to {under}")).size(font::NOTE_SIZE),
-                text(CLOSE).font(font::ICONS).size(font::icon(11.0)),
-            ]
-            .spacing(8)
-            .align_y(Center),
-        )
-        .padding([4, 8])
-        .style(style::text_button)
-        .on_press(Message::Back);
+    /// The way back, and the links of the game.
+    fn head<'a>(&self, under: &str) -> Element<'a, Message> {
+        let back = back_button(under, Some(CLOSE), Message::Back);
         row![
             space().width(Fill),
             game::link_buttons(&game::Link::ALL, font::NOTE_SIZE, |link| {
@@ -531,21 +515,10 @@ impl GamePage {
                         .map(Message::Showcase)
                 }),
                 strip: Box::new(move |width| {
-                    let more = game::key_button(
-                        "L",
-                        "More like this",
-                        font::NOTE_SIZE,
-                        Some(Message::MoreLike),
-                    );
-                    let keys = match showcase.strip(game.id) {
-                        Some(sheets) => row![sheets.map(Message::Showcase), more]
-                            .spacing(game::ACTION_SPACING)
-                            .align_y(Center)
-                            .wrap()
-                            .into(),
-                        None => more,
-                    };
-                    game::strip(width, keys, None)
+                    let sheets = showcase
+                        .strip(game.id)
+                        .map(|keys| keys.map(Message::Showcase));
+                    game::strip(width, sheets, Some(Message::MoreLike), None)
                 }),
             },
             size,
@@ -622,7 +595,7 @@ impl GamePage {
                 .on_press(Message::RemoveVote)
         });
         let families = (joins_families(game) && !game.other_families.is_empty()).then(|| {
-            pick_list(
+            let families = pick_list(
                 game.other_families.as_slice(),
                 None::<String>,
                 Message::AddToFamily,
@@ -632,6 +605,9 @@ impl GamePage {
             .padding([4, 8])
             .style(style::dropdown)
             .menu_style(style::menu)
+            .on_open(Message::FamilyMenu(true))
+            .on_close(Message::FamilyMenu(false));
+            self.family_menu.view(families.into())
         });
 
         row![votes, space().width(Fill)]
@@ -707,6 +683,63 @@ impl Place {
             self.found = Some(place);
         }
     }
+}
+
+/// Whether the menu of a pick list is open. The list keeps that to itself and has no way to close
+/// it, so the menu closes by drawing the list anew, with a column around it or without.
+#[derive(Debug, Default)]
+pub(super) struct OpenMenu {
+    open: bool,
+    wrapped: bool,
+}
+
+impl OpenMenu {
+    pub fn set(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// Closes the menu, and says whether it was open.
+    pub fn close(&mut self) -> bool {
+        self.wrapped ^= self.open;
+        std::mem::take(&mut self.open)
+    }
+
+    pub fn view<'a, M: 'a>(&self, list: Element<'a, M>) -> Element<'a, M> {
+        if self.wrapped {
+            column![list].into()
+        } else {
+            list
+        }
+    }
+}
+
+/// Esc and what it goes back to, on the right of the head of a sheet. A long name is cut.
+pub(super) fn back_button<'a, M: Clone + 'a>(
+    under: &str,
+    icon: Option<char>,
+    on_press: M,
+) -> Element<'a, M> {
+    button(
+        row![
+            container(text("Esc").size(font::NOTE_SIZE - 1.0))
+                .padding([1, 6])
+                .style(style::muted_keycap),
+            container(
+                text(format!("Back to {under}"))
+                    .size(font::NOTE_SIZE)
+                    .wrapping(Wrapping::None)
+            )
+            .max_width(BACK_MAX_WIDTH)
+            .clip(true),
+        ]
+        .push(icon.map(|icon| text(icon).font(font::ICONS).size(font::icon(11.0))))
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([4, 8])
+    .style(style::text_button)
+    .on_press(on_press)
+    .into()
 }
 
 /// The sheet in `area`, the size below the top bar. Browse takes the same size.
@@ -826,6 +859,13 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 }
 
 #[cfg(test)]
+impl GamePage {
+    pub fn is_covered(&self) -> bool {
+        self.showcase.is_covered()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use gamepalate_app::{LeftOut, Price, Reviews, Vote};
     use iced::keyboard::{Location, Modifiers, key};
@@ -863,7 +903,7 @@ mod tests {
 
         let dir = data_folder();
         let gamepalate = open(dir.path());
-        let (mut page, _task) = GamePage::new(&gamepalate, GAME, None).unwrap();
+        let (mut page, _task) = GamePage::new(&gamepalate, GAME).unwrap();
         assert_eq!(page.showcase.band(GAME), None);
 
         let _task = page.use_gamepalate(&open_with_playtime(dir.path()));
@@ -883,7 +923,7 @@ mod tests {
             Some(Message::MoreLike)
         ));
         let dir = data_folder();
-        let (mut page, _task) = GamePage::new(&open(dir.path()), GAME, None).unwrap();
+        let (mut page, _task) = GamePage::new(&open(dir.path()), GAME).unwrap();
 
         assert!(matches!(page.update(Message::MoreLike), Action::MoreLike));
         let _task = page.update(Message::Save);

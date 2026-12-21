@@ -1,5 +1,6 @@
 mod account;
 pub(crate) mod backdrop;
+mod chain;
 mod frame;
 mod game_page;
 mod install;
@@ -15,7 +16,7 @@ use std::{
 
 use account::Account;
 use gamepalate_app::{
-    AppId, Gamepalate, GuiSettings, PendingUpdate, SavedWindow, TrailerPlace,
+    AppId, GameView, Gamepalate, GuiSettings, PendingUpdate, SavedWindow, TrailerPlace,
     install::{Downloaded, Installed, Target},
     new_version::NewVersion,
     refresh::{Plan, Step},
@@ -40,13 +41,12 @@ use crate::{
     smooth::smooth,
     style,
 };
+use chain::{Chain, StepId};
 pub use frame::window_settings;
 use frame::{
     CLOSE, MAXIMIZE, MINIMIZE, RESTORE, WindowAction, rescaled, resize_borders, saved_size,
     window_button,
 };
-use game_page::GamePage;
-use more_like::MoreLikePanel;
 use refresh::{
     Refresh, SPIN_TICK, Spinner, data_times, refresh_button, refresh_dot, refresh_tooltip,
     second_line,
@@ -95,15 +95,28 @@ pub struct App {
     families_notice: Option<usize>,
     search: Search,
     account: Account,
-    game_page: Option<Box<GamePage>>,
-    /// The game on the sheet was picked in Browse: the sheet goes back to it.
-    game_from_browse: bool,
-    /// The games like the one of `game_page`, on a sheet in place of its own.
-    more_like: Option<Box<MoreLikePanel>>,
+    /// The games and the lists of similar ones over the page.
+    chain: Option<Chain>,
+    /// What waits for the picture of the page before it opens over it.
+    opening: Option<Opening>,
     /// Discover set aside while another page is open, to come back to it as it was.
     parked: Option<Box<Discover>>,
     /// Where the selection was in each segment of Votes, for the session.
     votes_places: votes::Places,
+}
+
+/// The first step of a chain opened from the page itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    Game(AppId),
+    MoreLike(AppId),
+}
+
+struct Opening {
+    id: StepId,
+    over: Over,
+    /// The window has changed size since: the picture no longer fits it.
+    resized: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,10 +137,10 @@ pub enum Message {
     Setup(setup::Message),
     Search(search::Message),
     Account(account::Message),
-    GamePage(game_page::Message),
-    MoreLike(more_like::Message),
-    SimilarShot(AppId, window::Screenshot),
-    SimilarBlurred(AppId, Option<image::Handle>),
+    GamePage(StepId, game_page::Message),
+    MoreLike(StepId, more_like::Message),
+    OpeningShot(StepId, window::Screenshot),
+    OpeningBlurred(StepId, Option<image::Handle>),
     WindowFound(Option<window::Id>),
     Window(WindowAction),
     BarPressed,
@@ -167,39 +180,10 @@ pub enum Page {
 
 impl App {
     pub fn new(saved: Option<SavedWindow>, check_for_new_versions: bool) -> (App, Task<Message>) {
-        let target = Target::current();
-        let mut app = App {
-            gamepalate: None,
-            screen: Screen::Starting,
-            theme: light(),
-            window: None,
-            maximized: saved.is_some_and(|saved| saved.maximized),
-            size: saved_size(saved),
-            resized: saved_size(saved),
-            scale: 1.0,
-            last_bar_press: None,
-            refresh: Refresh::Idle,
-            pending: None,
-            renewal_due: false,
-            never_updated: false,
-            startup_error: None,
-            provisional: false,
-            spin: 0.0,
-            spinner: None,
-            toasts: Toasts::default(),
-            new_versions: NewVersions::new(target, check_for_new_versions),
-            downloaded: None,
-            installed: None,
-            logo: image::Handle::from_bytes(LOGO_BYTES),
-            families_notice: None,
-            search: Search::default(),
-            account: Account::default(),
-            game_page: None,
-            game_from_browse: false,
-            more_like: None,
-            parked: None,
-            votes_places: votes::Places::default(),
-        };
+        let mut app = App::empty(
+            saved,
+            NewVersions::new(Target::current(), check_for_new_versions),
+        );
         let task = match setup::start(FirstRun::check(None)) {
             Ok(gamepalate) => {
                 let opened = app.opened(gamepalate);
@@ -233,6 +217,41 @@ impl App {
         )
     }
 
+    /// Without data yet, and with no screen.
+    fn empty(saved: Option<SavedWindow>, new_versions: NewVersions) -> App {
+        App {
+            gamepalate: None,
+            screen: Screen::Starting,
+            theme: light(),
+            window: None,
+            maximized: saved.is_some_and(|saved| saved.maximized),
+            size: saved_size(saved),
+            resized: saved_size(saved),
+            scale: 1.0,
+            last_bar_press: None,
+            refresh: Refresh::Idle,
+            pending: None,
+            renewal_due: false,
+            never_updated: false,
+            startup_error: None,
+            provisional: false,
+            spin: 0.0,
+            spinner: None,
+            toasts: Toasts::default(),
+            new_versions,
+            downloaded: None,
+            installed: None,
+            logo: image::Handle::from_bytes(LOGO_BYTES),
+            families_notice: None,
+            search: Search::default(),
+            account: Account::default(),
+            chain: None,
+            opening: None,
+            parked: None,
+            votes_places: votes::Places::default(),
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         self.hold_trailers();
@@ -249,7 +268,7 @@ impl App {
             parked.cover(true);
         }
         let search_open = self.search.is_open();
-        let covered = search_open || self.game_page.is_some();
+        let covered = search_open || self.chain.is_some();
         match &mut self.screen {
             Screen::Discover(screen) => {
                 if covered {
@@ -271,12 +290,8 @@ impl App {
             }
             _ => {}
         }
-        if let Some(page) = &mut self.game_page {
-            let covered = search_open || self.more_like.is_some();
-            if covered {
-                page.stop_trailer();
-            }
-            page.cover(covered);
+        if let Some(chain) = &mut self.chain {
+            chain.cover(search_open);
         }
     }
 
@@ -289,28 +304,44 @@ impl App {
             Message::Navigate(page) if self.page() == Some(page) => {
                 self.search.close();
                 self.account.close();
-                self.game_from_browse = false;
-                let changed = self.game_page.take().is_some_and(|page| page.changed());
-                self.close_game_page(changed)
+                self.opening = None;
+                self.drop_chain()
             }
             Message::Navigate(page) => self.leave(page),
             // The similar game opens like a game found by name, over the page blurred
-            Message::Discover(discover::Message::OpenSimilar(id)) => match self.window {
-                Some(window) => {
-                    window::screenshot(window).map(move |shot| Message::SimilarShot(id, shot))
+            Message::Discover(discover::Message::OpenSimilar(id)) => self.open_over(Over::Game(id)),
+            Message::Discover(discover::Message::MoreLike)
+            | Message::Refine(refine::Message::MoreLike)
+            | Message::Votes(votes::Message::MoreLike) => {
+                let id = match &self.screen {
+                    Screen::Discover(screen) => screen.more_like(),
+                    Screen::Refine(screen) => screen.more_like(),
+                    Screen::Votes(screen) => screen.more_like(),
+                    _ => None,
+                };
+                match id {
+                    Some(id) => self.open_over(Over::MoreLike(id)),
+                    None => Task::none(),
                 }
-                None => self.open_game(id, None, false),
-            },
-            Message::SimilarShot(id, screenshot) => Task::perform(
+            }
+            Message::OpeningShot(id, _) | Message::OpeningBlurred(id, _)
+                if self.opening.as_ref().is_none_or(|opening| opening.id != id) =>
+            {
+                Task::none()
+            }
+            Message::OpeningShot(id, screenshot) => Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || backdrop::blur(&screenshot, PAGE_TOP))
                         .await
                         .ok()
                         .map(|blurred| blurred.handle)
                 },
-                move |handle| Message::SimilarBlurred(id, handle),
+                move |handle| Message::OpeningBlurred(id, handle),
             ),
-            Message::SimilarBlurred(id, handle) => self.open_game(id, handle, false),
+            Message::OpeningBlurred(_, handle) => match self.opening.take() {
+                Some(opening) => self.start_over(opening.over, handle.filter(|_| !opening.resized)),
+                None => Task::none(),
+            },
             // A Discover set aside still gets the answers of what it started
             Message::Discover(message) => {
                 let discover = match &mut self.screen {
@@ -447,6 +478,7 @@ impl App {
                 };
                 if matches!(message, search::Message::Toggle) {
                     self.account.close();
+                    self.opening = None;
                 }
                 match self
                     .search
@@ -475,29 +507,17 @@ impl App {
                     account::Action::EditSettings => self.leave(Page::Settings),
                 }
             }
-            Message::GamePage(message) => {
-                let Some(page) = &mut self.game_page else {
+            Message::GamePage(step, message) => self.update_game(step, message),
+            Message::MoreLike(step, message) => {
+                let (Some(chain), Some(gamepalate)) = (&mut self.chain, &self.gamepalate) else {
                     return Task::none();
                 };
-                let (id, backdrop) = (page.id(), page.backdrop());
-                match page.update(message) {
-                    game_page::Action::Run(task) => task.map(Message::GamePage),
-                    game_page::Action::MoreLike => self.open_more_like(id, backdrop),
-                    game_page::Action::Close { changed } => self.leave_game(id, changed, backdrop),
-                }
-            }
-            Message::MoreLike(message) => {
-                let Some(panel) = &mut self.more_like else {
-                    return Task::none();
-                };
-                let backdrop = panel.backdrop();
-                match panel.update(message) {
-                    more_like::Action::Run(task) => task.map(Message::MoreLike),
-                    more_like::Action::Open(id) => self.open_game(id, backdrop, false),
-                    more_like::Action::Close => {
-                        self.more_like = None;
-                        Task::none()
+                match chain.update_list(step, message) {
+                    more_like::Action::Run(task) => {
+                        task.map(move |message| Message::MoreLike(step, message))
                     }
+                    more_like::Action::Open(id) => chain.open_game(gamepalate, id),
+                    more_like::Action::Close => self.go_back(),
                 }
             }
             Message::Setup(message) => {
@@ -562,10 +582,7 @@ impl App {
             Screen::Votes(screen) => Some(screen.place_trailers(place).map(Message::Votes)),
             _ => None,
         };
-        let page = self
-            .game_page
-            .as_mut()
-            .map(|page| page.place_trailers(place).map(Message::GamePage));
+        let page = self.chain.as_mut().map(|chain| chain.place_trailers(place));
 
         Task::batch(parked.into_iter().chain(screen).chain(page))
     }
@@ -611,8 +628,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let search_open = self.search.is_open();
         let account_open = self.account.is_open();
-        let keys =
-            !search_open && !account_open && self.game_page.is_none() && self.more_like.is_none();
+        let on_top = !search_open && !account_open;
+        let keys = on_top && self.chain.is_none();
         let screen = match &self.screen {
             Screen::Discover(screen) => screen.subscription(keys).map(Message::Discover),
             Screen::Refine(screen) => screen.subscription(keys).map(Message::Refine),
@@ -625,16 +642,8 @@ impl App {
         };
         let search = self.search.subscription().map(Message::Search);
         let account = self.account.subscription().map(Message::Account);
-        let game_page = match &self.game_page {
-            Some(page) => page
-                .subscription(!search_open && !account_open && self.more_like.is_none())
-                .map(Message::GamePage),
-            None => Subscription::none(),
-        };
-        let more_like = match &self.more_like {
-            Some(panel) => panel
-                .subscription(!search_open && !account_open)
-                .map(Message::MoreLike),
+        let chain = match &self.chain {
+            Some(chain) => chain.subscription(on_top),
             None => Subscription::none(),
         };
 
@@ -652,8 +661,7 @@ impl App {
             screen,
             search,
             account,
-            game_page,
-            more_like,
+            chain,
             spin,
         ])
     }
@@ -783,19 +791,13 @@ impl App {
             Screen::Starting => column![].into(),
         };
         let area = Size::new(self.resized.width, self.resized.height - PAGE_TOP);
-        // The list takes the place of the sheet of its game, which waits for the way back
-        let game_page = self.game_page.as_ref();
-        let sheet = match &self.more_like {
-            Some(panel) => Some(panel.view(area).map(Message::MoreLike)),
-            None => game_page.map(|page| {
-                page.view(
-                    self.scale,
-                    area,
-                    under_name(self.page(), self.game_from_browse),
-                )
-                .map(Message::GamePage)
-            }),
-        };
+        let sheet = self.chain.as_ref().map(|chain| {
+            chain.view(
+                self.scale,
+                area,
+                under_name(self.page(), chain.started_in_browse()),
+            )
+        });
         let content = stack![content]
             .push(sheet)
             .push(
@@ -881,9 +883,8 @@ impl App {
     fn leave(&mut self, page: Page) -> Task<Message> {
         self.search.close();
         self.account.close();
-        self.game_page = None;
-        self.more_like = None;
-        self.game_from_browse = false;
+        self.chain = None;
+        self.opening = None;
         let saving = self.save_settings();
 
         Task::batch([self.open(page), saving])
@@ -968,70 +969,137 @@ impl App {
     }
 
     /// A game found by name opens over the page, which keeps its state. A game out of the catalog
-    /// has no page of its own: it opens where it is. A game opened from the page of one that came
-    /// from Browse goes back to Browse too.
+    /// has no page of its own: it opens where it is. The chain that was there is over, but a game
+    /// opened over one that came from Browse goes back to Browse too.
     fn open_game(
         &mut self,
         id: AppId,
         backdrop: Option<image::Handle>,
         from_browse: bool,
     ) -> Task<Message> {
-        self.more_like = None;
         let Some(gamepalate) = &self.gamepalate else {
             return Task::none();
         };
-        let Some((page, task)) = GamePage::new(gamepalate, id, backdrop) else {
+        let from_browse = from_browse || self.chain.as_ref().is_some_and(Chain::started_in_browse);
+        let Some((chain, task)) = Chain::from_game(gamepalate, id, backdrop, from_browse) else {
+            self.chain = None;
             return self.show_game(id);
         };
-        let from_browse = from_browse || (self.game_page.is_some() && self.game_from_browse);
-        let left = self.game_page.take();
-        if let Some(left) = &left
-            && left.changed()
-            && self.game_from_browse
+        let refreshed = self.drop_chain();
+        self.chain = Some(chain);
+
+        Task::batch([refreshed, task])
+    }
+
+    /// `over` opens over the page once its picture is there. Asked twice, it opens once.
+    fn open_over(&mut self, over: Over) -> Task<Message> {
+        let waiting = self
+            .opening
+            .as_ref()
+            .is_some_and(|opening| opening.over == over);
+        if waiting || self.chain.is_some() || self.search.is_open() {
+            return Task::none();
+        }
+        let Some(window) = self.window else {
+            return self.start_over(over, None);
+        };
+        let id = StepId::next();
+        self.opening = Some(Opening {
+            id,
+            over,
+            resized: false,
+        });
+
+        window::screenshot(window).map(move |shot| Message::OpeningShot(id, shot))
+    }
+
+    fn start_over(&mut self, over: Over, backdrop: Option<image::Handle>) -> Task<Message> {
+        match over {
+            Over::Game(id) => self.open_game(id, backdrop, false),
+            Over::MoreLike(id) => {
+                let opened = self
+                    .gamepalate
+                    .as_ref()
+                    .and_then(|gamepalate| Chain::from_list(gamepalate, id, backdrop));
+                match opened {
+                    Some((chain, task)) => {
+                        self.chain = Some(chain);
+                        task
+                    }
+                    None => Task::none(),
+                }
+            }
+        }
+    }
+
+    /// A change saved by a page that is no longer there still counts: for the lists of the
+    /// chain, and for the page under when the chain is over.
+    fn update_game(&mut self, step: StepId, message: game_page::Message) -> Task<Message> {
+        let mut refreshed = Task::none();
+        if let game_page::Message::Saved(_, _, Err(error)) = &message
+            && !self.shows(step)
         {
-            self.search.game_changed(gamepalate, left.id());
+            return self.toasts.show(error.clone(), false, Message::HideToast);
         }
-        let changed = left.is_some_and(|page| page.changed());
-        let refreshed = self.close_game_page(changed);
-        self.game_page = Some(Box::new(page));
-        self.game_from_browse = from_browse;
+        if let game_page::Message::Saved(_, _, Ok(game)) = &message {
+            match &mut self.chain {
+                Some(chain) => chain.game_changed(game.as_ref()),
+                None => refreshed = self.refresh_page(),
+            }
+            if let Some(game) = game {
+                self.changed_in_browse(game);
+            }
+        }
+        let (Some(chain), Some(gamepalate)) = (&mut self.chain, &self.gamepalate) else {
+            return refreshed;
+        };
 
-        Task::batch([refreshed, task.map(Message::GamePage)])
+        match chain.update_game(step, message) {
+            Some(game_page::Action::Run(task)) => {
+                task.map(move |message| Message::GamePage(step, message))
+            }
+            Some(game_page::Action::MoreLike) => chain.open_list(gamepalate),
+            Some(game_page::Action::Close) => self.go_back(),
+            None => Task::none(),
+        }
     }
 
-    /// The games like the one of the page, which stays under them.
-    fn open_more_like(&mut self, id: AppId, backdrop: Option<image::Handle>) -> Task<Message> {
-        let Some(gamepalate) = &self.gamepalate else {
-            return Task::none();
-        };
-        let Some((panel, task)) = MoreLikePanel::new(gamepalate, id, backdrop) else {
-            return Task::none();
-        };
-        self.more_like = Some(Box::new(panel));
-
-        task.map(Message::MoreLike)
+    /// The page of `step` is still on the screen, and says itself what went wrong.
+    fn shows(&self, step: StepId) -> bool {
+        self.chain.as_ref().is_some_and(|chain| chain.shows(step))
     }
 
-    /// The page of a game closes. If the game was picked in Browse, its row takes the new
-    /// standing and the panel opens again on the table, in the same update, over the blurred
-    /// picture the sheet was holding: the page under is never seen sharp in between.
-    fn leave_game(
-        &mut self,
-        id: AppId,
-        changed: bool,
-        backdrop: Option<image::Handle>,
-    ) -> Task<Message> {
-        let from_browse = std::mem::take(&mut self.game_from_browse);
-        let closed = self.close_game_page(changed);
-        let Some(gamepalate) = self.gamepalate.as_ref().filter(|_| from_browse) else {
-            return closed;
+    /// Browse keeps its list under a chain that started from it, and once it is back from one.
+    fn changed_in_browse(&mut self, game: &GameView) {
+        let under = match &self.chain {
+            Some(chain) => chain.started_in_browse(),
+            None => self.search.browsing(),
         };
-        if changed {
-            self.search.game_changed(gamepalate, id);
+        if let Some(gamepalate) = &self.gamepalate
+            && under
+        {
+            self.search.game_changed(gamepalate, game.id);
         }
-        let reopened = self.search.reopen(gamepalate, backdrop);
+    }
 
-        Task::batch([closed, reopened.map(Message::Search)])
+    /// One step back in the chain. After the last one Browse opens again, if the chain started
+    /// there, in the same update and over the blurred picture the chain was holding: the page
+    /// under is never seen sharp in between.
+    fn go_back(&mut self) -> Task<Message> {
+        let (Some(chain), Some(gamepalate)) = (&mut self.chain, self.gamepalate.clone()) else {
+            return Task::none();
+        };
+        if let Some(task) = chain.back(&gamepalate) {
+            return task;
+        }
+        let (from_browse, backdrop) = (chain.started_in_browse(), chain.backdrop());
+        let refreshed = self.drop_chain();
+        if !from_browse {
+            return refreshed;
+        }
+        let reopened = self.search.reopen(&gamepalate, backdrop);
+
+        Task::batch([refreshed, reopened.map(Message::Search)])
     }
 
     /// Whether the facade coming in has another table of playtimes than the one of now.
@@ -1049,36 +1117,33 @@ impl App {
             .search
             .use_gamepalate(gamepalate, new_playtimes)
             .map(Message::Search);
-        let placed = match &mut self.game_page {
-            Some(page) => page.use_gamepalate(gamepalate).map(Message::GamePage),
+        let placed = match &mut self.chain {
+            Some(chain) => chain.use_gamepalate(gamepalate),
             None => Task::none(),
         };
-        let similar = match self
-            .more_like
-            .as_mut()
-            .map(|panel| panel.use_gamepalate(gamepalate))
-        {
-            Some(Some(task)) => task.map(Message::MoreLike),
-            Some(None) => {
-                self.more_like = None;
-                Task::none()
-            }
-            None => Task::none(),
-        };
-        Task::batch([listed, placed, similar])
+        Task::batch([listed, placed])
     }
 
-    /// The lists of Refine, Votes, Library and Profile are made when they open: after a change
-    /// they open again. Discover keeps its queue.
-    fn close_game_page(&mut self, changed: bool) -> Task<Message> {
-        self.game_page = None;
-        self.more_like = None;
-        match self.page() {
-            Some(page @ (Page::Refine | Page::Votes | Page::Library | Page::Profile))
-                if changed =>
-            {
-                self.open(page)
-            }
+    /// The chain is over. If a game changed in any of its steps, the page under is made again.
+    fn drop_chain(&mut self) -> Task<Message> {
+        match self.chain.take() {
+            Some(chain) if chain.changed() => self.refresh_page(),
+            _ => Task::none(),
+        }
+    }
+
+    /// The lists of Refine, Votes, Library and Profile are made when they open. After a change
+    /// Refine and Votes make theirs again around the selected game, and the other two open again.
+    /// Discover keeps its queue.
+    fn refresh_page(&mut self) -> Task<Message> {
+        let Some(gamepalate) = &self.gamepalate else {
+            return Task::none();
+        };
+        match &mut self.screen {
+            Screen::Refine(screen) => screen.use_gamepalate(gamepalate).map(Message::Refine),
+            Screen::Votes(screen) => screen.use_gamepalate(gamepalate).map(Message::Votes),
+            Screen::Library(_) => self.open(Page::Library),
+            Screen::Profile(_) => self.open(Page::Profile),
             _ => Task::none(),
         }
     }
@@ -1120,12 +1185,12 @@ impl App {
         .padding(0)
         .height(Fill)
         .style(style::tab(current))
-        .on_press_maybe((!current || self.game_page.is_some()).then_some(Message::Navigate(page)))
+        .on_press_maybe((!current || self.chain.is_some()).then_some(Message::Navigate(page)))
         .into()
     }
 }
 
-/// Where a game's sheet goes back to: Browse for a game picked there, else the page under it.
+/// Where a chain goes back to: Browse for a game picked there, else the page under it.
 fn under_name(page: Option<Page>, from_browse: bool) -> &'static str {
     if from_browse {
         "Browse"
@@ -1134,7 +1199,7 @@ fn under_name(page: Option<Page>, from_browse: bool) -> &'static str {
     }
 }
 
-/// The page under a game's sheet, for its way back.
+/// The page under a chain, for its way back.
 fn page_name(page: Option<Page>) -> &'static str {
     match page {
         Some(Page::Discover) | None => "Discover",

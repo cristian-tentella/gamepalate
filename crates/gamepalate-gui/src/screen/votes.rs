@@ -149,6 +149,8 @@ pub enum Message {
     Open(Link),
     HideToast(u64),
     Showcase(showcase::Message),
+    /// The games like the selected one: the app opens them over the page.
+    MoreLike,
     CapsuleLoaded(AppId, Option<image::Handle>),
     CapsuleAllocated(AppId, Option<image::Allocation>),
 }
@@ -272,6 +274,22 @@ impl Votes {
         self.note_menu.keep_for(self.current().map(|game| game.id));
 
         Task::batch([refreshed, self.load(), self.load_capsules()])
+    }
+
+    /// The game to show the likes of, unless something open has the keys. A game out of the
+    /// catalog has none.
+    pub fn more_like(&self) -> Option<AppId> {
+        let busy = self.showcase.is_open()
+            || self.panel_open
+            || self.save_menu.is_open()
+            || self.note_menu.is_open()
+            || self.list_edit.is_open();
+        if busy {
+            return None;
+        }
+        self.current()
+            .filter(|game| in_catalog(game))
+            .map(|game| game.id)
     }
 
     pub fn resized(&mut self) {
@@ -511,6 +529,7 @@ impl Votes {
                 }
             }
             Message::HideToast(id) => self.toasts.hide(id),
+            Message::MoreLike => {}
             Message::Showcase(message) => {
                 return self.showcase.update(message).map(Message::Showcase);
             }
@@ -870,6 +889,7 @@ impl Votes {
                 coming: coming(game),
                 currency: self.gamepalate.currency(),
                 bet_every: game.vote.bet.then(|| self.gamepalate.bet_every()),
+                more_like: in_catalog(game).then_some(Message::MoreLike),
                 links: &Link::ALL,
             },
             size,
@@ -1295,6 +1315,11 @@ fn empty_text(empty: VotesEmpty, search: &str) -> String {
 }
 
 /// When a game still to come out comes out, shown in place of its price.
+/// Only the games of the catalog have a price; one still to come out has no games like it.
+fn in_catalog(game: &VotedGame) -> bool {
+    game.price.is_some() && !game.upcoming
+}
+
 fn coming(game: &VotedGame) -> Option<String> {
     game.upcoming
         .then(|| format::coming(game.release_date, game.release_precision))
@@ -1374,6 +1399,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             PageKey::Step(Step::Previous) => Message::Previous,
             PageKey::Step(Step::Next) => Message::Next,
             PageKey::Showcase(message) => Message::Showcase(message),
+            PageKey::MoreLike => Message::MoreLike,
         });
     }
 
@@ -1388,6 +1414,21 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             })
             .or_else(|| game::link_key(&character).map(Message::Open)),
         Key::Named(_) | Key::Unidentified => None,
+    }
+}
+
+#[cfg(test)]
+impl Votes {
+    pub fn selected(&self) -> Option<AppId> {
+        self.current().map(|game| game.id)
+    }
+
+    pub fn vote_of(&self, id: AppId) -> Option<VoteKind> {
+        self.game(id).map(|game| game.vote.kind)
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.showcase.is_covered()
     }
 }
 

@@ -312,6 +312,8 @@ pub struct Page<'a, M> {
     pub currency: &'a Currency,
     /// How often a bet comes, for the label beside the name of a bet.
     pub bet_every: Option<usize>,
+    /// Opens the games like this one. `None` for a game out of the catalog, which has no list.
+    pub more_like: Option<M>,
     /// The links under the thumbnails.
     pub links: &'a [Link],
 }
@@ -407,6 +409,7 @@ pub fn page<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let id = game.id;
     let links = game.links;
+    let more_like = game.more_like;
 
     game::body(
         game::Body {
@@ -429,10 +432,8 @@ pub fn page<'a, M: Clone + 'a>(
             }),
             strip: Box::new(move |width| {
                 let links = game::link_buttons(links, font::NOTE_SIZE, |link| Some(on_link(link)));
-                match showcase.strip(id) {
-                    Some(sheets) => game::strip(width, sheets.map(on_showcase), Some(links.into())),
-                    None => links.into(),
-                }
+                let sheets = showcase.strip(id).map(|sheets| sheets.map(on_showcase));
+                game::strip(width, sheets, more_like.clone(), Some(links.into()))
             }),
         },
         size,
@@ -452,9 +453,10 @@ pub enum Step {
 pub enum PageKey {
     Step(Step),
     Showcase(showcase::Message),
+    MoreLike,
 }
 
-/// ↑ ↓ in the list; Esc, ← →, P, M, D, T, R, F, K and J on the showcase.
+/// ↑ ↓ in the list; L for the games like this one; Esc, ← →, P, M, D, T, R, F, K and J on the showcase.
 pub fn page_key(key: &Key) -> Option<PageKey> {
     let showcase = |message| Some(PageKey::Showcase(message));
     match key {
@@ -472,6 +474,7 @@ pub fn page_key(key: &Key) -> Option<PageKey> {
             "f" => showcase(showcase::Message::ToggleFeatureSheet),
             "k" => showcase(showcase::Message::ScrollUp),
             "j" => showcase(showcase::Message::ScrollDown),
+            "l" => Some(PageKey::MoreLike),
             _ => None,
         },
         Key::Named(_) | Key::Unidentified => None,
@@ -805,6 +808,12 @@ mod tests {
             page_key(&Key::Named(Named::Escape)),
             Some(PageKey::Showcase(showcase::Message::Close))
         ));
+        for key in ["l", "L"] {
+            assert!(matches!(
+                page_key(&Key::Character(key.into())),
+                Some(PageKey::MoreLike)
+            ));
+        }
         assert!(page_key(&Key::Character("1".into())).is_none());
         assert!(page_key(&Key::Character("s".into())).is_none());
     }

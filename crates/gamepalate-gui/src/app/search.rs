@@ -332,7 +332,8 @@ impl Search {
         }
     }
 
-    fn browsing(&self) -> bool {
+    /// The table of Browse is on the screen.
+    pub fn browsing(&self) -> bool {
         matches!(self.state, State::Open) && self.mode == Mode::Browse
     }
 
@@ -592,7 +593,7 @@ impl Search {
         gamepalate: &Arc<Gamepalate>,
         blurred: Option<image::Handle>,
     ) -> Task<Message> {
-        if self.is_open() || self.mode != Mode::Browse {
+        if self.is_open() {
             return Task::none();
         }
         let now = Instant::now();
@@ -609,9 +610,15 @@ impl Search {
         self.typed = false;
         self.selected = None;
         self.backdrop = None;
-        if !returning {
-            self.mode = Mode::Find;
-        }
+        self.mode = if returning {
+            // The search may have been open on another text since the table was left
+            if let Some(name) = self.browse.name() {
+                self.text = name.to_string();
+            }
+            Mode::Browse
+        } else {
+            Mode::Find
+        };
     }
 
     /// To the other mode, with the same text.
@@ -752,6 +759,13 @@ pub(super) fn standing_text(standing: GameStanding) -> String {
         GameStanding::NotForMe => "Not for me".to_string(),
         GameStanding::Later { days_left: 1 } => "Later · back in 1 day".to_string(),
         GameStanding::Later { days_left } => format!("Later · back in {days_left} days"),
+    }
+}
+
+#[cfg(test)]
+impl Search {
+    pub fn standing_in_browse(&self, id: AppId) -> Option<GameStanding> {
+        self.browse.standing(id)
     }
 }
 

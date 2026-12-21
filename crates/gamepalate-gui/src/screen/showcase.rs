@@ -68,7 +68,6 @@ const BAND_ICON_GAP: f32 = 3.0;
 // Between two lines of small text that go together, and the lines of the tags when they wrap.
 pub const LINE_SPACING: f32 = 4.0;
 // Between the keys of the sheets and the features.
-const MORE_SPACING: f32 = 12.0;
 const CLOSE_SIZE: f32 = 32.0;
 const TITLE_SIZE: f32 = 16.0;
 const CLOSE: char = '\u{E5CD}';
@@ -645,14 +644,23 @@ impl Showcase {
             .map(|details| facts(details, band, tags))
     }
 
-    /// The keys of the sheets as one button, then the features; `compact` for a narrow column.
-    pub fn more(&self, id: AppId, compact: bool) -> Option<Element<'_, Message>> {
-        let open = self.features_open;
+    /// The keys of the sheets as one button; `compact` for a narrow column.
+    pub fn sheets(&self, id: AppId, compact: bool) -> Option<Element<'_, Message>> {
         let reviews = self.has_reviews && self.shown == Some(id);
 
-        self.pages
-            .details(id)
-            .map(|details| more(id, details, open, reviews, compact))
+        self.pages.details(id).map(|_| sheets(reviews, compact))
+    }
+
+    /// The features, under a heading that opens them.
+    pub fn features(&self, id: AppId) -> Option<Element<'_, Message>> {
+        let open = self.features_open;
+
+        self.pages.details(id).map(|details| {
+            column![features_header(open)]
+                .push(open.then(|| feature_chips(id, details)))
+                .spacing(8)
+                .into()
+        })
     }
 
     /// The year and the developers in one small line, with Early Access when it is.
@@ -847,23 +855,6 @@ fn facts<'a>(
         .push(early_access)
         .push(tags)
         .spacing(LINE_SPACING)
-        .into()
-}
-
-fn more(
-    id: AppId,
-    details: &GameDetails,
-    open: bool,
-    reviews: bool,
-    compact: bool,
-) -> Element<'_, Message> {
-    let menu = column![features_header(open)]
-        .push(open.then(|| feature_chips(id, details)))
-        .spacing(8);
-
-    column![sheets(reviews, compact)]
-        .push(menu)
-        .spacing(MORE_SPACING)
         .into()
 }
 
@@ -1130,6 +1121,10 @@ pub(crate) mod testing {
     }
 
     impl Showcase {
+        pub fn is_covered(&self) -> bool {
+            self.loops.is_covered()
+        }
+
         pub fn band(&self, id: AppId) -> Option<PlaytimeBand> {
             self.gamepalate.playtime_band(id)
         }

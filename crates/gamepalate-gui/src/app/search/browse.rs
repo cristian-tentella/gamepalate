@@ -301,6 +301,11 @@ impl Browse {
         Task::batch([scroll_to(self.offset), self.load_capsules(gamepalate)])
     }
 
+    /// The name the table was listed for.
+    pub(super) fn name(&self) -> Option<&str> {
+        self.listed.as_deref()
+    }
+
     /// The game opened from the table: its row stays the selected one.
     pub(super) fn picked(&mut self, id: AppId) {
         if let Some(index) = self.rows.iter().position(|row| row.id == id) {
@@ -499,6 +504,12 @@ impl Browse {
             height: Some(tests::HEIGHT),
             ..Browse::default()
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn standing(&self, id: AppId) -> Option<GameStanding> {
+        let row = self.rows.iter().find(|row| row.id == id);
+        row.and_then(|row| row.standing)
     }
 
     /// Where the list stands: the address of its rows, how many, the selected row and the offset.
