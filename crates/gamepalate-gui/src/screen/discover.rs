@@ -60,9 +60,12 @@ const LABEL_SPACING: f32 = 6.0;
 const FILTERS_PADDING: f32 = 8.0;
 const VOTES_PADDING: f32 = 10.0;
 const SEPARATOR: f32 = 1.0;
+// Between the keys under the reasons, and between their lines when they wrap.
+const MORE_SPACING: f32 = 18.0;
+const MORE_LINE_SPACING: f32 = 8.0;
 const HINT_WIDTH: f32 = 200.0;
 const MEDIA_BELOW: f32 = 80.0;
-const SIDE_HEIGHT: f32 = 560.0;
+const SIDE_HEIGHT: f32 = 488.0;
 const STACKED_BELOW: f32 = 440.0;
 const STACKED_TOP: f32 = 24.0;
 const SKELETON_LINE: f32 = 12.0;
@@ -117,6 +120,8 @@ pub enum Message {
     EndFlash(u64),
     Showcase(showcase::Message),
     OpenSimilar(AppId),
+    /// The games like this one: the app opens them over the page.
+    MoreLike,
 }
 
 impl Discover {
@@ -271,7 +276,7 @@ impl Discover {
                     game::open(link, game.name(), game.store_url());
                 }
             }
-            Message::OpenSimilar(_) => {}
+            Message::OpenSimilar(_) | Message::MoreLike => {}
             Message::Source(source) => {
                 let options = match self.model.side() {
                     Side::Released => ListOptions::Released(filters::with_source(
@@ -888,7 +893,9 @@ impl Discover {
             Shown::Released(game) => {
                 let reviews = game::reviews(
                     &game.reviews,
-                    Message::Showcase(showcase::Message::ToggleReviews),
+                    self.showcase
+                        .has_reviews(game.id)
+                        .then_some(Message::Showcase(showcase::Message::ToggleReviews)),
                 );
                 if beside {
                     let (shift, gap) = game::beside_reviews();
@@ -925,12 +932,7 @@ impl Discover {
         .spacing(HEADER_SPACING)
     }
 
-    fn reasons<'a>(
-        &'a self,
-        waiting: bool,
-        game: Shown<'a>,
-        with_description: bool,
-    ) -> Column<'a, Message> {
+    fn reasons<'a>(&'a self, waiting: bool, game: Shown<'a>, stacked: bool) -> Column<'a, Message> {
         let waiting = waiting.then(|| {
             text("Loading the next games…")
                 .size(font::NOTE_SIZE)
@@ -941,18 +943,35 @@ impl Discover {
             .push(self.similar(game))
             .push(self.why(game))
             .push(
-                with_description
+                stacked
                     .then(|| self.showcase.description(game.id()))
                     .flatten()
                     .map(|description| description.map(Message::Showcase)),
             )
-            .push(
-                self.showcase
-                    .more(game.id(), false)
-                    .map(|more| more.map(Message::Showcase)),
-            )
+            .push(self.more(game.id()))
             .push(waiting)
             .spacing(GROUP_SPACING)
+    }
+
+    /// The keys that have nothing of their own to sit beside. An upcoming game has no games like
+    /// it.
+    fn more(&self, id: AppId) -> Option<Element<'_, Message>> {
+        let released = self.model.side() == Side::Released;
+
+        self.showcase.has_details(id).then(|| key_line(released))
+    }
+
+    /// The game to show the likes of, unless something open has the keys. An upcoming game has
+    /// none.
+    pub fn more_like(&self) -> Option<AppId> {
+        let busy = self.showcase.is_open()
+            || self.panel_open
+            || self.save_menu.is_open()
+            || self.note_menu.is_open();
+        if busy || self.model.side() == Side::Upcoming {
+            return None;
+        }
+        self.current().map(Shown::id)
     }
 
     fn current(&self) -> Option<Shown<'_>> {
@@ -1083,6 +1102,29 @@ impl Discover {
             .into(),
         )
     }
+}
+
+/// Description, Features and, with `more_like`, More like this, on two lines where one is short.
+pub(super) fn key_line<'a>(more_like: bool) -> Element<'a, Message> {
+    let sheets = [
+        ("D", "Description", showcase::Message::ToggleAbout),
+        ("F", "Features", showcase::Message::ToggleFeatureSheet),
+    ];
+
+    row(sheets.map(|(key, label, message)| {
+        game::key_button(
+            key,
+            label,
+            font::NOTE_SIZE,
+            Some(Message::Showcase(message)),
+        )
+    }))
+    .push(more_like.then(|| game::more_like_button(Message::MoreLike)))
+    .spacing(MORE_SPACING)
+    .align_y(Center)
+    .wrap()
+    .vertical_spacing(MORE_LINE_SPACING)
+    .into()
 }
 
 fn small_button(label: &str, message: Message) -> Element<'_, Message> {
@@ -1280,6 +1322,7 @@ fn acts_on_the_game(message: &Message) -> bool {
                     | showcase::Message::ToggleAbout
                     | showcase::Message::ToggleTags
                     | showcase::Message::ToggleReviews
+                    | showcase::Message::ToggleFeatureSheet
                     | showcase::Message::PlayOrPause
                     | showcase::Message::SwitchMute
             )
@@ -1334,12 +1377,16 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
         Key::Character(key) if key.eq_ignore_ascii_case("r") => {
             Some(Message::Showcase(showcase::Message::ToggleReviews))
         }
+        Key::Character(key) if key.eq_ignore_ascii_case("f") => {
+            Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+        }
         Key::Character(key) if key.eq_ignore_ascii_case("k") => {
             Some(Message::Showcase(showcase::Message::ScrollUp))
         }
         Key::Character(key) if key.eq_ignore_ascii_case("j") => {
             Some(Message::Showcase(showcase::Message::ScrollDown))
         }
+        Key::Character(key) if key.eq_ignore_ascii_case("l") => Some(Message::MoreLike),
         Key::Character(key) if game::save_key(key.as_str()) => Some(Message::Save),
         Key::Character(key) if game::note_key(key.as_str()) => Some(Message::Note),
         Key::Character(key) => game::pick_key(key.as_str())
@@ -1370,6 +1417,23 @@ fn empty_line(empty: Empty) -> String {
         // they come.
         Empty::NoUpcomingGames => "Upcoming games appear after the next catalog update".to_string(),
         Empty::NoUpcomingMatch { .. } => "No upcoming games match your filters".to_string(),
+    }
+}
+
+#[cfg(test)]
+impl Discover {
+    /// Searches again and waits for the answers.
+    pub fn fill(&mut self) {
+        let options = self.model.released().options().clone();
+        let search = Input::Search(ListOptions::Released(options));
+        for request in self.model.update(search).requests {
+            let answer = self.gamepalate.discover_answer(request);
+            let _task = self.update(Message::Answered(answer));
+        }
+    }
+
+    pub fn shown(&self) -> Option<AppId> {
+        self.current().map(Shown::id)
     }
 }
 
@@ -1442,6 +1506,16 @@ mod tests {
         let (mut page, _task) = Discover::opened(&first, None);
         let other = open_with_median(dir.path(), 2000);
         assert!(made_again(&mut page, &other), "another table, same size");
+    }
+
+    #[test]
+    fn l_asks_for_the_games_like_this() {
+        for key in ["l", "L"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::MoreLike)
+            ));
+        }
     }
 
     #[test]
@@ -1610,8 +1684,9 @@ mod tests {
 
     #[test]
     fn centers_the_game_beside_only_when_it_fits_and_starts_it_on_top_when_stacked() {
-        assert_eq!(Layout::Beside(844.0).top_space(632.0), 36.0);
-        assert_eq!(Layout::Beside(480.0).top_space(500.0), 0.0);
+        assert_eq!(Layout::Beside(844.0).top_space(632.0), 38.625);
+        assert_eq!(Layout::Beside(480.0).top_space(500.0), 6.0);
+        assert_eq!(Layout::Beside(480.0).top_space(480.0), 0.0);
         assert_eq!(Layout::Stacked(1236.0).top_space(1272.0), 24.0);
         assert_eq!(Layout::Stacked(800.0).top_space(800.0), 24.0);
     }
@@ -1684,6 +1759,24 @@ mod tests {
         assert!(!stopped_by_popup(&Message::Showcase(
             showcase::Message::ToggleReviews
         )));
+    }
+
+    #[test]
+    fn opens_the_features_with_f_like_the_other_sheets_and_the_filters_with_ctrl_f() {
+        for key in ["f", "F"] {
+            assert!(matches!(
+                key_message(pressed(Key::Character(key.into()))),
+                Some(Message::Showcase(showcase::Message::ToggleFeatureSheet))
+            ));
+            assert!(matches!(
+                key_message(with_ctrl(Key::Character(key.into()))),
+                Some(Message::ToggleFilters)
+            ));
+        }
+        // The open filters stop it, an open sheet gives it its place
+        let features = Message::Showcase(showcase::Message::ToggleFeatureSheet);
+        assert!(acts_on_the_game(&features));
+        assert!(!stopped_by_popup(&features));
     }
 
     #[test]

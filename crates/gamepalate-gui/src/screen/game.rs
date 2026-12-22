@@ -48,14 +48,10 @@ pub const LINKS_WIDTH: f32 = 340.0;
 pub const ACTION_SPACING: f32 = 16.0;
 const KEYCAP_SIZE: f32 = 18.0;
 const KEYCAP_PADDING: f32 = 5.0;
-const KEY_SPACING: f32 = 6.0;
-const KEY_GROUP_HEIGHT: f32 = 30.0;
+pub const KEY_SPACING: f32 = 6.0;
+const REVIEWS_KEY_SPACING: f32 = 8.0;
 const KEY_GROUP_INSET: f32 = 12.0;
 const SEGMENTED_HEIGHT: f32 = 26.0;
-const KEY_GROUP_SPACING: f32 = 8.0;
-// Tighter, for the narrow column of Votes and of a game's page.
-const COMPACT_KEY_GROUP_INSET: f32 = 10.0;
-const COMPACT_KEY_GROUP_SPACING: f32 = 6.0;
 const TITLE_LINE_HEIGHT: f32 = 1.1;
 const BET_INSET: f32 = 8.0;
 const BADGE_PADDING: f32 = 2.0;
@@ -72,6 +68,8 @@ const STRIP_HEIGHT: f32 = 30.0;
 const STRIP_SPACING: f32 = 12.0;
 /// Narrower rows under the thumbnails put the links on a line of their own.
 const ONE_LINE_STRIP: f32 = 640.0;
+/// What `L More like this` takes in the row of the keys.
+const MORE_LIKE_SPACE: f32 = 130.0;
 const STRIP_LINE_SPACING: f32 = 8.0;
 /// Between the name and the label of a bet, which sits on the name's first line.
 const BET_GAP: f32 = 10.0;
@@ -291,9 +289,36 @@ pub fn bet_label<'a, Message: 'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// The reviews opposite the price: with some, a click on them is `open`.
-pub fn reviews<'a, Message: Clone + 'a>(reviews: &Reviews, open: Message) -> Element<'a, Message> {
-    reviews_of(reviews, open, font::STAT_SIZE)
+/// The reviews opposite the price in Discover. With `open` they are a button, with its key beside
+/// the percentage.
+pub fn reviews<'a, Message: Clone + 'a>(
+    reviews: &Reviews,
+    open: Option<Message>,
+) -> Element<'a, Message> {
+    let (percent, label) = format::reviews(reviews);
+    if percent.is_empty() {
+        return text(label).size(font::INFO_SIZE).style(style::muted).into();
+    }
+    let percent = text(percent)
+        .size(font::STAT_SIZE)
+        .font(font::BOLD)
+        .line_height(font::STAT_LINE_HEIGHT)
+        .style(style::accent);
+    let label = text(label).size(font::NOTE_SIZE);
+
+    match open {
+        Some(open) => button(column![
+            row![percent, tipped_key("R", "Reviews")]
+                .spacing(REVIEWS_KEY_SPACING)
+                .align_y(Center),
+            label,
+        ])
+        .padding(0)
+        .style(style::key_action)
+        .on_press(open)
+        .into(),
+        None => column![percent, label.style(style::muted)].into(),
+    }
 }
 
 fn reviews_of<'a, Message: Clone + 'a>(
@@ -397,6 +422,18 @@ pub fn keycap<'a, Message: 'a>(key: &'a str) -> Container<'a, Message> {
     }
 }
 
+/// A key without its label, which the tooltip says.
+pub fn tipped_key<'a, Message: 'a>(key: &'a str, label: &'a str) -> Element<'a, Message> {
+    tooltip(
+        keycap(key),
+        container(text(label).size(font::NOTE_SIZE))
+            .padding([6, 10])
+            .style(style::popup),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
 pub fn key_button<'a, Message: Clone + 'a>(
     key: &'a str,
     label: &'a str,
@@ -412,47 +449,6 @@ pub fn key_button<'a, Message: Clone + 'a>(
     .style(style::key_action)
     .on_press_maybe(on_press)
     .into()
-}
-
-/// Two or more keyed buttons as one segmented group, like the verdicts but smaller; `compact`
-/// for a narrow column.
-pub fn key_group<'a, Message: Clone + 'a>(
-    keys: Vec<(&'a str, &'a str, Option<Message>)>,
-    compact: bool,
-) -> Element<'a, Message> {
-    let (inset, spacing) = if compact {
-        (COMPACT_KEY_GROUP_INSET, COMPACT_KEY_GROUP_SPACING)
-    } else {
-        (KEY_GROUP_INSET, KEY_GROUP_SPACING)
-    };
-    let count = keys.len();
-    let mut group = row![].height(Fill);
-    for (index, (key, label, on_press)) in keys.into_iter().enumerate() {
-        if index > 0 {
-            group = group.push(rule::vertical(1).style(style::vote_seam));
-        }
-        let content = row![
-            keycap(key),
-            text(label)
-                .size(font::NOTE_SIZE)
-                .wrapping(text::Wrapping::None)
-        ]
-        .spacing(spacing)
-        .align_y(Center);
-        group = group.push(
-            button(container(content).center_y(Fill))
-                .height(Fill)
-                .padding(padding::left(inset).right(inset))
-                .style(style::vote(false, segment_at(index, count)))
-                .on_press_maybe(on_press),
-        );
-    }
-
-    container(group)
-        .height(KEY_GROUP_HEIGHT)
-        .padding(1)
-        .style(style::vote_group)
-        .into()
 }
 
 /// Two or more choices as one small segmented group, the chosen one filled like a vote.
@@ -749,20 +745,43 @@ pub fn body<'a, Message: 'a>(
     .into()
 }
 
-/// The row under the thumbnails: the keys of the sheets from the left edge, the links up to the
-/// right one. When they don't fit on one line, the links go under the keys.
-pub fn strip<'a, Message: 'a>(
+/// The key that opens the games like the one of the page.
+pub fn more_like_button<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
+    key_button("L", "More like this", font::NOTE_SIZE, Some(on_press))
+}
+
+/// The row under the thumbnails: the keys of the sheets and the one of the games like this from
+/// the left edge, the links up to the right one. When they don't fit on one line, the links go
+/// under the keys, on two lines where one is short.
+pub fn strip<'a, Message: Clone + 'a>(
     width: f32,
-    sheets: Element<'a, Message>,
-    links: Option<Element<'a, Message>>,
+    sheets: Option<Element<'a, Message>>,
+    more_like: Option<Message>,
+    links: Option<Row<'a, Message>>,
 ) -> Element<'a, Message> {
+    let one_line = if more_like.is_some() {
+        ONE_LINE_STRIP + MORE_LIKE_SPACE
+    } else {
+        ONE_LINE_STRIP
+    };
+    if sheets.is_none()
+        && more_like.is_none()
+        && let Some(links) = links
+    {
+        return links.into();
+    }
+    let keys = row![]
+        .push(sheets)
+        .push(more_like.map(more_like_button))
+        .spacing(ACTION_SPACING)
+        .align_y(Center);
     match links {
-        Some(links) if width >= ONE_LINE_STRIP => row![sheets, space().width(Fill), links]
+        Some(links) if width >= one_line => row![keys, space().width(Fill), links]
             .height(STRIP_HEIGHT)
             .align_y(Center)
             .into(),
-        links => column![sheets]
-            .push(links)
+        links => column![keys.wrap().vertical_spacing(STRIP_LINE_SPACING)]
+            .push(links.map(|links| links.wrap().vertical_spacing(STRIP_LINE_SPACING)))
             .spacing(STRIP_LINE_SPACING)
             .into(),
     }
@@ -808,7 +827,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_key_group_rounds_only_its_outer_ends() {
+    fn a_segmented_group_rounds_only_its_outer_ends() {
         let segments = |count| {
             (0..count)
                 .map(|index| segment_at(index, count))

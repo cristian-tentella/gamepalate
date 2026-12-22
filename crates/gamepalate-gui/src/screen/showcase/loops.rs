@@ -42,6 +42,11 @@ impl Loops {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn is_covered(&self) -> bool {
+        self.covered
+    }
+
     /// The sheet closed or the game changed: the players and what the user chose go.
     pub(super) fn clear(&mut self) {
         *self = Loops {

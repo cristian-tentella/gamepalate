@@ -80,6 +80,11 @@ impl<T, K: Hash + Eq + Clone> Images<T, K> {
             .retain(|url, picture| matches!(picture, Picture::Loading) || nearby.contains(url));
     }
 
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.pictures.len()
+    }
+
     fn loads(&self) -> usize {
         self.pictures
             .values()

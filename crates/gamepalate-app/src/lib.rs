@@ -36,9 +36,10 @@ pub mod steam_client;
 pub mod tags;
 pub mod update;
 pub use app::{
-    BetsSummary, BrowseRow, Gamepalate, ListError, MAX_NOTE_CHARS, NoteError, OpenError,
-    RecommendError, RefineGame, RefineList, RefineLists, SaveChange, SaveError, SectionOf,
-    VoteError, VotedGame, VotesCounts, VotesEmpty, VotesList, VotesSection, note_text,
+    BetsSummary, BrowseRow, Gamepalate, ListError, MAX_NOTE_CHARS, MoreLike, MoreLikeOrder,
+    MoreLikeRow, NoteError, OpenError, RecommendError, RefineGame, RefineList, RefineLists,
+    SaveChange, SaveError, SectionOf, VoteError, VotedGame, VotesCounts, VotesEmpty, VotesList,
+    VotesSection, note_text,
 };
 pub use capsules::{CAPSULE_HEIGHT, CAPSULE_WIDTH, Capsule};
 pub use catalog_search::{MAX_MATCHES, MIN_SEARCH_CHARS};
@@ -59,11 +60,12 @@ pub use gamepalate_core::{
     corrections::Ban,
     currency::{Currency, parse_price},
     effective_hours::HoursSource,
-    explanation::KnownFrom,
+    explanation::{KnownFrom, NamedTag},
     filters::{Blame, FilterOptions, Loosening, LooseningKind, RefineMode},
     game::{Discount, Price, ReleasePrecision, Reviews, UpcomingGame},
     ids::{AppId, SteamId, TagId},
     lists::{ListId, Lists},
+    more_like::{MORE_LIKE_GAMES, MoreLikeMode, MoreLikeOptions},
     opinion::Labels,
     region::Region,
     search::{

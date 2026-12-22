@@ -18,6 +18,7 @@ pub mod game_vector;
 pub mod ids;
 pub mod incremental;
 pub mod lists;
+pub mod more_like;
 pub mod off_catalog;
 pub mod opinion;
 pub mod playtime;

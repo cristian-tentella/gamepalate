@@ -170,8 +170,11 @@ impl App {
             Message::Resized(size) => {
                 self.resized = size;
                 self.search.resized();
-                if let Some(page) = &mut self.game_page {
-                    page.resized();
+                if let Some(chain) = &mut self.chain {
+                    chain.resized();
+                }
+                if let Some(opening) = &mut self.opening {
+                    opening.resized = true;
                 }
                 self.screen.resized();
                 if let Some(parked) = &mut self.parked {

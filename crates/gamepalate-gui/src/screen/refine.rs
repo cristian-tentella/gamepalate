@@ -120,6 +120,8 @@ pub enum Message {
     Open(Link),
     HideToast(u64),
     Showcase(showcase::Message),
+    /// The games like the selected one: the app opens them over the page.
+    MoreLike,
     CapsuleLoaded(AppId, Option<image::Handle>),
     CapsuleAllocated(AppId, Option<image::Allocation>),
 }
@@ -180,6 +182,21 @@ impl Refine {
         self.note_menu.keep_for(self.current().map(|game| game.id));
 
         Task::batch([changed, self.load(), self.load_capsules()])
+    }
+
+    /// The game to show the likes of, unless something open has the keys. A game out of the
+    /// catalog has none.
+    pub fn more_like(&self) -> Option<AppId> {
+        let busy = self.showcase.is_open()
+            || self.panel_open
+            || self.save_menu.is_open()
+            || self.note_menu.is_open();
+        if busy {
+            return None;
+        }
+        self.current()
+            .filter(|game| game.price.is_some())
+            .map(|game| game.id)
     }
 
     pub fn resized(&mut self) {
@@ -436,6 +453,7 @@ impl Refine {
                 }
             }
             Message::HideToast(id) => self.toasts.hide(id),
+            Message::MoreLike => {}
             Message::Showcase(message) => {
                 return self.showcase.update(message).map(Message::Showcase);
             }
@@ -677,6 +695,8 @@ impl Refine {
                     .as_ref()
                     .is_some_and(|vote| vote.bet)
                     .then(|| self.gamepalate.bet_every()),
+                // Only the games of the catalog have a price
+                more_like: game.price.is_some().then_some(Message::MoreLike),
                 links: links_of(self.mode),
             },
             size,
@@ -1193,6 +1213,7 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             PageKey::Step(Step::Previous) => Message::Previous,
             PageKey::Step(Step::Next) => Message::Next,
             PageKey::Showcase(message) => Message::Showcase(message),
+            PageKey::MoreLike => Message::MoreLike,
         });
     }
 
@@ -1206,6 +1227,13 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
             })
             .or_else(|| game::link_key(&character).map(Message::Open)),
         Key::Named(_) | Key::Unidentified => None,
+    }
+}
+
+#[cfg(test)]
+impl Refine {
+    pub fn selected(&self) -> Option<AppId> {
+        self.current().map(|game| game.id)
     }
 }
 

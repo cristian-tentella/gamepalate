@@ -46,6 +46,17 @@ const NOT_REPEATED: [(TagId, TagId); 9] = [
 ];
 
 const SPECIFIC_TAGS: usize = 4;
+// The tags More like this offers for the game it is about, and the most a game of its list
+// shows in common with it.
+const SEED_TAGS: usize = 9;
+const SHARED_TAGS: usize = 5;
+
+/// A tag with the name to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedTag {
+    pub id: TagId,
+    pub name: String,
+}
 
 pub fn specific_tags(game: &Game, catalog: &Catalog) -> Vec<String> {
     specific_tag_names(&game.tags, catalog)
@@ -53,12 +64,36 @@ pub fn specific_tags(game: &Game, catalog: &Catalog) -> Vec<String> {
 
 /// [`specific_tags`] of a list of tags, for a game still to come out.
 pub fn specific_tag_names(tags: &[GameTag], catalog: &Catalog) -> Vec<String> {
-    specific_ids(tags, catalog)
+    specific_ids(tags, catalog, SPECIFIC_TAGS)
         .into_iter()
-        .map(|id| match catalog.tags.get(&id) {
-            Some(name) => name.english.clone(),
-            None => format!("#{}", id.0),
+        .map(|id| tag_name(id, catalog))
+        .collect()
+}
+
+fn tag_name(id: TagId, catalog: &Catalog) -> String {
+    match catalog.tags.get(&id) {
+        Some(name) => name.english.clone(),
+        None => format!("#{}", id.0),
+    }
+}
+
+/// The tags of the game More like this is about, chosen like [`specific_tags`] but up to nine.
+pub fn seed_tags(game: &Game, catalog: &Catalog) -> Vec<NamedTag> {
+    specific_ids(&game.tags, catalog, SEED_TAGS)
+        .into_iter()
+        .map(|id| NamedTag {
+            id,
+            name: tag_name(id, catalog),
         })
+        .collect()
+}
+
+/// The [`seed_tags`] that `game` has too, in their order, at most five.
+pub fn shared_tags(seed: &[NamedTag], game: &Game) -> Vec<NamedTag> {
+    seed.iter()
+        .filter(|tag| game.tags.iter().any(|own| own.id == tag.id))
+        .take(SHARED_TAGS)
+        .cloned()
         .collect()
 }
 
@@ -66,10 +101,10 @@ pub fn specific_tag_names(tags: &[GameTag], catalog: &Catalog) -> Vec<String> {
 // takes the place of the shorter ones it repeats, like Turn-Based Combat
 // and Turn-Based.
 pub fn specific_tag_ids(game: &Game, catalog: &Catalog) -> Vec<TagId> {
-    specific_ids(&game.tags, catalog)
+    specific_ids(&game.tags, catalog, SPECIFIC_TAGS)
 }
 
-fn specific_ids(tags: &[GameTag], catalog: &Catalog) -> Vec<TagId> {
+fn specific_ids(tags: &[GameTag], catalog: &Catalog, limit: usize) -> Vec<TagId> {
     let mut tags: Vec<_> = tf_idf_vector(tags, &catalog.idf)
         .into_iter()
         .filter(|(id, _)| !NOISE_TAGS.contains(id))
@@ -78,7 +113,7 @@ fn specific_ids(tags: &[GameTag], catalog: &Catalog) -> Vec<TagId> {
 
     let mut specific: Vec<TagId> = Vec::new();
     for (id, _) in tags {
-        if specific.len() == SPECIFIC_TAGS {
+        if specific.len() == limit {
             break;
         }
         if specific.iter().any(|&chosen| repeats(chosen, id, catalog)) {
@@ -630,6 +665,78 @@ mod tests {
             specific_named(&[(7332, "Base Building"), (1643, "Building")]),
             vec![7332, 1643]
         );
+    }
+
+    fn seed_ids(game: &Game, catalog: &Catalog) -> Vec<u32> {
+        seed_tags(game, catalog)
+            .iter()
+            .map(|tag| tag.id.0)
+            .collect()
+    }
+
+    #[test]
+    fn the_seed_has_up_to_nine_tags_without_noise_and_the_four_do_not_change() {
+        let mut tags: Vec<_> = (1..=12).map(|id| (id, 1.0)).collect();
+        tags.push((NOISE_TAGS[0].0, 1.0));
+        let game = tagged_game(&tags);
+        let catalog = tag_catalog(&game, BTreeMap::new());
+
+        assert_eq!(seed_ids(&game, &catalog), [12, 11, 10, 9, 8, 7, 6, 5, 4]);
+        assert_eq!(specific(&tags), [12, 11, 10, 9]);
+    }
+
+    #[test]
+    fn the_seed_tags_leave_out_the_near_duplicates_even_past_the_fourth() {
+        let names = [
+            (9, "Horror"),
+            (8, "Zombies"),
+            (7, "Atmospheric"),
+            (6, "First-Person"),
+            (5, "Turn-Based"),
+            (4, "Turn-Based Combat"),
+            (3, "Survival Horror"),
+        ];
+        let game = tagged_game(&names.map(|(id, _)| (id, 1.0)));
+        let catalog = tag_catalog(
+            &game,
+            names
+                .into_iter()
+                .map(|(id, name)| {
+                    let name = TagName {
+                        english: name.to_string(),
+                        italian: name.to_string(),
+                    };
+                    (TagId(id), name)
+                })
+                .collect(),
+        );
+
+        // Survival Horror takes the place of Horror, Turn-Based Combat of Turn-Based
+        assert_eq!(seed_ids(&game, &catalog), [3, 8, 7, 6, 4]);
+    }
+
+    #[test]
+    fn the_shared_tags_keep_the_order_of_the_seed_and_stop_at_five() {
+        let seed: Vec<NamedTag> = (1..=9)
+            .rev()
+            .map(|id| NamedTag {
+                id: TagId(id),
+                name: format!("#{id}"),
+            })
+            .collect();
+        let shared = |tags: &[(u32, f64)]| -> Vec<u32> {
+            shared_tags(&seed, &tagged_game(tags))
+                .iter()
+                .map(|tag| tag.id.0)
+                .collect()
+        };
+
+        assert_eq!(shared(&[(2, 1.0), (7, 0.01), (20, 1.0)]), [7, 2]);
+        assert_eq!(
+            shared(&[1, 2, 3, 4, 5, 6, 7].map(|id| (id, 1.0))),
+            [7, 6, 5, 4, 3]
+        );
+        assert!(shared(&[(20, 1.0)]).is_empty());
     }
 
     #[test]
