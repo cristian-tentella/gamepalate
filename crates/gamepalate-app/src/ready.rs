@@ -47,10 +47,14 @@ pub enum ReadyError {
     OffCatalog(#[from] OffCatalogError),
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub async fn check_ready(
     data_dir: &Path,
     read_signals_again: bool,
 ) -> Result<ReadyCheck, ReadyError> {
+    #[cfg(feature = "studio")]
+    return Err(SteamError::Studio.into());
+
     let transport = Transport::new(steam_api_key())?;
     check_ready_with(data_dir, &transport, read_signals_again, wall_clock())
         .await
@@ -296,5 +300,21 @@ mod tests {
             .unwrap();
 
         assert!(!check.empty_profile);
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reading_the_signals_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+
+        for again in [false, true] {
+            let error = check_ready(dir.path(), again).await.unwrap_err();
+            assert!(matches!(error, ReadyError::Steam(SteamError::Studio)));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

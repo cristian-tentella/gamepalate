@@ -1,0 +1,899 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fmt::Write as _,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use anyhow::Context as _;
+use gamepalate_app::{
+    AppId, Currency, Discount, GuiSettings, Price, Region, ReleasePrecision, Reviews, SteamId,
+    TagId, Timestamp, UpcomingGame, Vote, VoteKind,
+    studio::{PREFIX, use_data_dir, use_key, use_root, use_steam_client},
+};
+use gamepalate_core::{
+    catalog::{Catalog, Freshness, TagName},
+    game::{Game, GameTag},
+    lists::ListId,
+    signals::{LibraryGame, RecentGame, SignalsReading},
+    votes::Votes,
+};
+use gamepalate_store::{
+    catalog::write_catalog,
+    config::{save_region, save_steam_client_accounts, save_steam_client_hours, save_steam_id},
+    gui::save_gui_settings,
+    lists::save_lists,
+    playtime::PLAYTIME_FILE,
+    signals::save_reading,
+    votes::save_votes,
+};
+
+// Public data of the store, one row each: the kind of row, then its fields between tabs.
+const GAMES: &str = include_str!("studio_games.txt");
+const STEAM_ID: SteamId = SteamId(76_561_198_000_000_000);
+const ACCOUNT_ID_BASE: u64 = 76_561_197_960_265_728;
+const API_KEY: &str = "00000000000000000000000000000000";
+
+const LOCK_FILE: &str = "in-uso.lock";
+// Another tool that is starting has its folder before its lock
+const LEFTOVER_AGE: Duration = Duration::from_secs(60);
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+const NEW_DAYS: i64 = gamepalate_app::NEW_DAYS as i64;
+
+// The games the profiles take from: the ones that pass the filters Discover starts with
+const KNOWN_REVIEWS: u32 = 1000;
+const KNOWN_PERCENT: u8 = 75;
+
+/// How much of everything a data folder has.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Profile {
+    pub played: usize,
+    pub borrowed: usize,
+    pub votes: usize,
+    /// Whether some votes are Later, whose games come back after a week.
+    pub later: bool,
+    pub saved: usize,
+    pub lists: &'static [&'static str],
+    pub families: &'static [FakeFamily],
+    pub wishlist: usize,
+    pub upcoming: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FakeFamily {
+    name: &'static str,
+    tag: TagId,
+    automatic: bool,
+}
+
+const fn family(name: &'static str, tag: u32, automatic: bool) -> FakeFamily {
+    FakeFamily {
+        name,
+        tag: TagId(tag),
+        automatic,
+    }
+}
+
+pub(crate) const FULL: Profile = Profile {
+    played: 45,
+    borrowed: 4,
+    votes: 60,
+    later: true,
+    saved: 14,
+    lists: &["Next sale", "Play with friends", "Short games"],
+    families: &[
+        family("Big adventures", 1695, false),
+        family("Shooters", 1774, false),
+        family("Building & managing", 599, false),
+        family("Dark places", 1667, true),
+        family("One more run", 1716, true),
+        family("Thinking games", 1664, true),
+    ],
+    wishlist: 15,
+    upcoming: usize::MAX,
+};
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const SCARCE: Profile = Profile {
+    played: 5,
+    borrowed: 0,
+    votes: 3,
+    later: false,
+    saved: 1,
+    lists: &["Next sale"],
+    families: &[family("Building & managing", 599, false)],
+    wishlist: 2,
+    upcoming: 4,
+};
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const EMPTY: Profile = Profile {
+    played: 0,
+    borrowed: 0,
+    votes: 0,
+    later: false,
+    saved: 0,
+    lists: &[],
+    families: &[],
+    wishlist: 0,
+    upcoming: 0,
+};
+
+/// Every game that Discover would show is voted.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const ALL_VOTED: Profile = Profile {
+    votes: usize::MAX,
+    later: false,
+    ..FULL
+};
+
+/// The folder of this run, with everything the tool writes. It goes away with the session.
+pub(crate) struct Session {
+    // Before `dir`: its file must be closed when the folder is deleted
+    _lock: File,
+    dir: tempfile::TempDir,
+    folders: u32,
+}
+
+impl Session {
+    pub fn start() -> anyhow::Result<Session> {
+        remove_leftovers(&std::env::temp_dir(), LEFTOVER_AGE);
+
+        let dir = tempfile::Builder::new()
+            .prefix(PREFIX)
+            .tempdir()
+            .context("could not create the folder of the design tools")?;
+        let lock = File::create(dir.path().join(LOCK_FILE))?;
+        lock.try_lock()?;
+        use_root(dir.path());
+
+        Ok(Session {
+            _lock: lock,
+            dir,
+            folders: 0,
+        })
+    }
+
+    /// Writes a new data folder for `profile` and makes it the one the app opens.
+    pub fn open(&mut self, profile: &Profile) -> anyhow::Result<PathBuf> {
+        self.folders += 1;
+        let folder = self.dir.path().join(format!("dati-{}", self.folders));
+        write_data_folder(&folder, profile, now())?;
+
+        let steam = self.dir.path().join(format!("steam-{}", self.folders));
+        write_steam_client(&steam, 1)?;
+        use_steam_client(vec![steam]);
+        use_key(Some(API_KEY));
+        use_data_dir(&folder);
+
+        Ok(folder)
+    }
+}
+
+// The folders of the runs that did not end well. The ones in use have their lock taken.
+fn remove_leftovers(temp: &Path, age: Duration) {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(PREFIX);
+        // A link is not a folder here, so nothing outside `temp` goes away
+        if !ours || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|at| SystemTime::now().duration_since(at).unwrap_or_default() >= age);
+        if old && !in_use(&entry.path()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn in_use(folder: &Path) -> bool {
+    match File::open(folder.join(LOCK_FILE)) {
+        Ok(lock) => lock.try_lock().is_err(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp(jiff::Timestamp::now().as_millisecond())
+}
+
+pub(crate) fn write_data_folder(
+    dir: &Path,
+    profile: &Profile,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    fs::create_dir_all(dir)?;
+    let store = Store::read(now)?;
+    let picks = Picks::new(&store, profile);
+
+    let votes = votes(&picks, profile, now)?;
+    let reading = reading(&picks, now);
+    let names: HashMap<AppId, &str> = store
+        .games
+        .iter()
+        .map(|game| (game.id, game.name.as_str()))
+        .collect();
+    save_votes(&dir.join("votes.toml"), &votes, |id| {
+        names.get(&id).map(|name| (*name).to_string())
+    })?;
+    let lists = (1..)
+        .map(ListId)
+        .zip(profile.lists.iter().map(|name| (*name).to_string()))
+        .collect();
+    save_lists(&dir.join("lists.toml"), &lists)?;
+    save_reading(&dir.join("signals.json"), &reading)?;
+
+    if !profile.families.is_empty() {
+        let text = families_text(&store, &picks, profile, now)?;
+        fs::write(dir.join("families.toml"), text)?;
+    }
+    save_gui_settings(
+        &dir.join("gui.toml"),
+        &GuiSettings {
+            families_played: (!profile.families.is_empty()).then(|| picks.played.clone()),
+            ..GuiSettings::default()
+        },
+    )?;
+
+    let config = dir.join("config.toml");
+    save_steam_id(&config, STEAM_ID)?;
+    save_region(&config, Region::ITALY)?;
+    save_steam_client_hours(&config, true)?;
+    save_steam_client_accounts(&config, true)?;
+
+    fs::write(dir.join(PLAYTIME_FILE), playtime_file(&store.games))?;
+    write_completed_update(dir, now)?;
+    let upcoming = store.upcoming.into_iter().take(profile.upcoming).collect();
+    let catalog = Catalog::new(
+        store.games,
+        store.tags,
+        store.idf,
+        Freshness {
+            prices_updated_at: now,
+            tags_updated_at: now,
+            region: Region::ITALY,
+        },
+        Currency::italian(),
+    )
+    .with_upcoming(upcoming);
+    write_catalog(&dir.join("catalog.sqlite"), &catalog, &HashMap::new())?;
+
+    Ok(())
+}
+
+// Without a finished update in the archive the app says the Catalog was never updated.
+fn write_completed_update(dir: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let update = dir.join("archive").join("000001");
+    fs::create_dir_all(&update)?;
+    let at = iso(now)?;
+    let expiry = iso(Timestamp(now.0 + 30 * DAY_MS))?;
+    fs::write(
+        update.join("update.json"),
+        format!(
+            r#"{{"startedAt":"{at}","full":true,"region":"IT","nextExpiry":"{expiry}","completedAt":"{at}"}}"#
+        ),
+    )?;
+
+    Ok(())
+}
+
+fn iso(at: Timestamp) -> anyhow::Result<String> {
+    Ok(jiff::Timestamp::from_millisecond(at.0)?.to_string())
+}
+
+fn day(at: Timestamp) -> anyhow::Result<String> {
+    Ok(iso(at)?.chars().take("2026-12-24".len()).collect())
+}
+
+/// The folder of a Steam client with `accounts` accounts, the last one used being ours.
+pub(crate) fn write_steam_client(dir: &Path, accounts: usize) -> anyhow::Result<()> {
+    const NAMES: [&str; 3] = ["Ada", "Grace", "Linus"];
+
+    let config = dir.join("config");
+    fs::create_dir_all(&config)?;
+    let mut users = String::from("\"users\"\n{\n");
+    for (place, name) in NAMES.iter().take(accounts).enumerate() {
+        let id = STEAM_ID.0 + place as u64;
+        let recent = u8::from(place == 0);
+        let used = 1_790_000_000 - place * 1_000_000;
+        writeln!(
+            users,
+            "\"{id}\" {{ \"AccountName\" \"{name}\" \"PersonaName\" \"{name}\" \
+             \"MostRecent\" \"{recent}\" \"Timestamp\" \"{used}\" }}"
+        )?;
+
+        let own = dir
+            .join("userdata")
+            .join((id - ACCOUNT_ID_BASE).to_string())
+            .join("config");
+        fs::create_dir_all(&own)?;
+        fs::write(
+            own.join("localconfig.vdf"),
+            format!(
+                "\"UserLocalConfigStore\" {{ \"friends\" {{ \"PersonaName\" \"{name}\" }} }}\n"
+            ),
+        )?;
+    }
+    users.push_str("}\n");
+    fs::write(config.join("loginusers.vdf"), users)?;
+
+    Ok(())
+}
+
+/// What `studio_games.txt` has, with its dates moved to today.
+struct Store {
+    games: Vec<Game>,
+    upcoming: Vec<UpcomingGame>,
+    tags: BTreeMap<TagId, TagName>,
+    idf: BTreeMap<TagId, f64>,
+}
+
+impl Store {
+    fn read(now: Timestamp) -> anyhow::Result<Store> {
+        let mut store = Store {
+            games: Vec::new(),
+            upcoming: Vec::new(),
+            tags: BTreeMap::new(),
+            idf: BTreeMap::new(),
+        };
+        let mut taken_at = now;
+        for (number, line) in GAMES.lines().enumerate() {
+            store
+                .read_line(line, now, &mut taken_at)
+                .with_context(|| format!("studio_games.txt, line {}", number + 1))?;
+        }
+
+        Ok(store)
+    }
+
+    fn read_line(
+        &mut self,
+        line: &str,
+        now: Timestamp,
+        taken_at: &mut Timestamp,
+    ) -> anyhow::Result<()> {
+        match line.split('\t').collect::<Vec<_>>()[..] {
+            ["date", date] => *taken_at = midnight(date)?.context("no date")?,
+            ["tag", id, english, italian, idf] => {
+                let id = TagId(id.parse()?);
+                self.tags.insert(
+                    id,
+                    TagName {
+                        english: english.to_string(),
+                        italian: italian.to_string(),
+                    },
+                );
+                self.idf.insert(id, idf.parse()?);
+            }
+            [
+                "game",
+                id,
+                name,
+                cents,
+                percent,
+                total,
+                positive,
+                early,
+                date,
+                developers,
+                franchises,
+                tags,
+            ] => {
+                let id = AppId(id.parse()?);
+                self.games.push(Game {
+                    id,
+                    name: name.trim().to_string(),
+                    price: price(id, cents.parse()?, percent.parse()?, now),
+                    reviews: Reviews {
+                        total: total.parse()?,
+                        positive: positive.parse()?,
+                    },
+                    is_early_access: early == "1",
+                    tags: game_tags(tags)?,
+                    developers: names(developers),
+                    franchises: names(franchises),
+                    release_date: midnight(date)?.map(|date| stay_new(date, *taken_at, now)),
+                });
+            }
+            [
+                "upcoming",
+                id,
+                name,
+                cents,
+                early,
+                precision,
+                date,
+                developers,
+                franchises,
+                tags,
+            ] => self.upcoming.push(UpcomingGame {
+                id: AppId(id.parse()?),
+                name: name.trim().to_string(),
+                price: (!cents.is_empty()).then(|| cents.parse()).transpose()?.map(
+                    |original_cents| Price {
+                        original_cents,
+                        discount: None,
+                    },
+                ),
+                is_early_access: early == "1",
+                tags: game_tags(tags)?,
+                developers: names(developers),
+                franchises: names(franchises),
+                release_date: midnight(date)?.map(|date| stay_upcoming(date, now)),
+                release_precision: match precision {
+                    "day" => ReleasePrecision::Day,
+                    "month" => ReleasePrecision::Month,
+                    "quarter" => ReleasePrecision::Quarter,
+                    "year" => ReleasePrecision::Year,
+                    _ => ReleasePrecision::None,
+                },
+            }),
+            _ => anyhow::bail!("not a row of the file"),
+        }
+
+        Ok(())
+    }
+}
+
+fn midnight(date: &str) -> anyhow::Result<Option<Timestamp>> {
+    if date.is_empty() {
+        return Ok(None);
+    }
+    let at: jiff::Timestamp = format!("{date}T00:00:00Z").parse()?;
+    Ok(Some(Timestamp(at.as_millisecond())))
+}
+
+// A game that was new when the file was made is as new today, or New releases would empty out.
+fn stay_new(date: Timestamp, taken_at: Timestamp, now: Timestamp) -> Timestamp {
+    if taken_at.0 - date.0 > NEW_DAYS * DAY_MS {
+        return date;
+    }
+    Timestamp(date.0 + (now.0 - taken_at.0).max(0))
+}
+
+// The same day of a later year, when the date has passed.
+fn stay_upcoming(date: Timestamp, now: Timestamp) -> Timestamp {
+    let late = (now.0 + DAY_MS - date.0).max(0);
+    let years = (late + 365 * DAY_MS - 1) / (365 * DAY_MS);
+    Timestamp(date.0 + years * 365 * DAY_MS)
+}
+
+fn price(id: AppId, original_cents: u32, percent: u8, now: Timestamp) -> Price {
+    let days = i64::from(id.0 / 10 % 13) + 1;
+    Price {
+        original_cents,
+        discount: (percent > 0).then(|| Discount {
+            percent,
+            final_cents: original_cents * u32::from(100 - percent.min(100)) / 100,
+            end: Some(Timestamp(now.0 + days * DAY_MS + 5 * HOUR_MS)),
+        }),
+    }
+}
+
+fn game_tags(text: &str) -> anyhow::Result<Vec<GameTag>> {
+    text.split(' ')
+        .map(|tag| {
+            let (id, weight) = tag.split_once(':').context("a tag without its weight")?;
+            Ok(GameTag {
+                id: TagId(id.parse()?),
+                weight: weight.parse()?,
+            })
+        })
+        .collect()
+}
+
+fn names(text: &str) -> Vec<String> {
+    text.split('|')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The games each part of a profile has.
+struct Picks {
+    played: Vec<AppId>,
+    borrowed: Vec<AppId>,
+    voted: Vec<AppId>,
+    wishlist: Vec<AppId>,
+}
+
+impl Picks {
+    fn new(store: &Store, profile: &Profile) -> Picks {
+        let known: Vec<AppId> = store
+            .games
+            .iter()
+            .filter(|game| {
+                game.reviews.total >= KNOWN_REVIEWS
+                    && game.reviews.positive_percent() >= Some(KNOWN_PERCENT)
+            })
+            .map(|game| game.id)
+            .collect();
+        // One game in three is taken, so Discover keeps well known games too. The file goes
+        // around the genres, and so does what is taken.
+        let place = |wanted: bool| {
+            known
+                .iter()
+                .enumerate()
+                .filter(move |(at, _)| (at % 3 == 0) == wanted)
+                .map(|(_, id)| *id)
+        };
+        let mut taken = place(true).chain(place(false));
+
+        let played = taken.by_ref().take(profile.played).collect();
+        let borrowed = taken.by_ref().take(profile.borrowed).collect();
+        let voted: Vec<AppId> = taken.take(profile.votes).collect();
+        let wishlist = place(false)
+            .step_by(7)
+            .filter(|id| !voted.contains(id))
+            .take(profile.wishlist)
+            .collect();
+
+        Picks {
+            played,
+            borrowed,
+            voted,
+            wishlist,
+        }
+    }
+}
+
+fn votes(picks: &Picks, profile: &Profile, now: Timestamp) -> anyhow::Result<Votes> {
+    const KINDS: [VoteKind; 6] = [
+        VoteKind::WouldTry,
+        VoteKind::NotForMe,
+        VoteKind::WouldTry,
+        VoteKind::Later,
+        VoteKind::NotForMe,
+        VoteKind::WouldTry,
+    ];
+    const NOTES: [&str; 4] = [
+        "Wait for a bigger discount",
+        "Ask Grace if she wants to play this together",
+        "Looks great, but only after the other two",
+        "Try the demo first",
+    ];
+
+    let mut votes = Votes::default();
+    let mut saved = 0;
+    for (place, &id) in picks.voted.iter().enumerate() {
+        let kind = match KINDS[place % KINDS.len()] {
+            VoteKind::Later if !profile.later => VoteKind::NotForMe,
+            kind => kind,
+        };
+        let at = Timestamp(now.0 - HOUR_MS - place as i64 * 31 * HOUR_MS);
+        let save = kind == VoteKind::WouldTry && saved < profile.saved;
+        let mut lists = BTreeSet::new();
+        if save {
+            // Every third saved game is in no list, and every fifth in two
+            if !profile.lists.is_empty() && saved % 3 != 2 {
+                lists.insert(ListId((saved % profile.lists.len()) as u32 + 1));
+            }
+            if !profile.lists.is_empty() && saved % 5 == 4 {
+                lists.insert(ListId(1));
+            }
+            saved += 1;
+        }
+        let vote = Vote {
+            kind,
+            date: day(at)?,
+            at: Some(at),
+            bet: place % 7 == 3,
+            searched: place % 11 == 5,
+            saved: save,
+            lists,
+            note: (place % 8 == 2).then(|| NOTES[place / 8 % NOTES.len()].to_string()),
+        };
+        votes.insert(id, vote);
+    }
+
+    Ok(votes)
+}
+
+fn reading(picks: &Picks, now: Timestamp) -> SignalsReading {
+    const HOURS: [f64; 12] = [
+        412.0, 186.5, 97.0, 64.2, 48.0, 33.7, 25.1, 18.4, 11.0, 6.3, 2.2, 0.6,
+    ];
+    const RECENT: usize = 3;
+
+    let played = |games: &[AppId], every_days: i64| -> Vec<LibraryGame> {
+        games
+            .iter()
+            .enumerate()
+            .map(|(place, &id)| LibraryGame {
+                id,
+                total_hours: HOURS[place % HOURS.len()],
+                last_played: Some(Timestamp(
+                    now.0 - 20 * HOUR_MS - place as i64 * every_days * DAY_MS,
+                )),
+            })
+            .collect()
+    };
+    let library = played(&picks.played, 6);
+    let recent = library
+        .iter()
+        .take(RECENT)
+        .map(|game| RecentGame {
+            id: game.id,
+            total_hours: game.total_hours,
+            recent_hours: 7.5,
+        })
+        .collect();
+
+    SignalsReading {
+        read_at: now,
+        library,
+        borrowed: played(&picks.borrowed, 40),
+        recent,
+        wishlist: Some(picks.wishlist.clone()),
+        followed: Some(Vec::new()),
+        wishlist_added: picks
+            .wishlist
+            .iter()
+            .zip(1..)
+            .map(|(&id, place)| (id, Timestamp(now.0 - place * 17 * DAY_MS)))
+            .collect(),
+        wishlist_read_at: Some(now),
+        followed_read_at: Some(now),
+    }
+}
+
+fn families_text(
+    store: &Store,
+    picks: &Picks,
+    profile: &Profile,
+    now: Timestamp,
+) -> anyhow::Result<String> {
+    let mut text = String::new();
+    for family in profile.families {
+        let games: Vec<u32> = store
+            .games
+            .iter()
+            .filter(|game| {
+                picks.played.contains(&game.id) && game.tags.iter().any(|tag| tag.id == family.tag)
+            })
+            .map(|game| game.id.0)
+            .take(9)
+            .collect();
+        writeln!(text, "[families.{:?}]\ngames = {games:?}", family.name)?;
+        if family.automatic {
+            writeln!(text, "automatic = {:?}", day(now)?)?;
+        }
+    }
+
+    Ok(text)
+}
+
+// Times made up from the id: the real ones are a table of their own.
+fn playtime_file(games: &[Game]) -> Vec<u8> {
+    const MEDIANS: [u32; 7] = [90, 260, 540, 960, 1500, 2700, 6600];
+
+    let ids: BTreeSet<u32> = games.iter().map(|game| game.id.0).collect();
+    let mut file = b"GPPLAYTM".to_vec();
+    let times = ids.iter().flat_map(|id| {
+        let median = MEDIANS[(id / 10 % 7) as usize];
+        [median / 2, median, median * 2]
+    });
+    for word in [1, 20_261_218, ids.len() as u32]
+        .into_iter()
+        .chain(ids.iter().copied())
+        .chain(times)
+    {
+        file.extend(word.to_le_bytes());
+    }
+    file
+}
+
+#[cfg(test)]
+mod tests {
+    use gamepalate_app::{
+        Gamepalate, LooseningKind, MoreLikeOptions,
+        discover::{Answer, DiscoverModel, Empty, Input, ListOptions},
+        setup::{FirstRun, steam_accounts},
+    };
+
+    use super::*;
+
+    fn folder(profile: &Profile) -> (tempfile::TempDir, Gamepalate) {
+        let dir = tempfile::tempdir().unwrap();
+        write_data_folder(dir.path(), profile, now()).unwrap();
+        let gamepalate = Gamepalate::open(Some(dir.path().to_path_buf())).unwrap();
+        (dir, gamepalate)
+    }
+
+    fn answer(
+        gamepalate: &Gamepalate,
+        model: &mut DiscoverModel,
+        effects: gamepalate_app::discover::Effects,
+    ) {
+        let mut requests = effects.requests;
+        while let Some(request) = requests.pop() {
+            let answer: Answer = gamepalate.discover_answer(request);
+            requests.extend(model.update(Input::Answer(answer)).requests);
+        }
+    }
+
+    fn discover(gamepalate: &Gamepalate) -> DiscoverModel {
+        let (mut model, effects) = DiscoverModel::open(gamepalate.discover_start(None));
+        answer(gamepalate, &mut model, effects);
+        model
+    }
+
+    #[test]
+    fn the_file_has_only_whole_rows_and_no_game_twice() {
+        let store = Store::read(now()).unwrap();
+        let ids: BTreeSet<AppId> = store
+            .games
+            .iter()
+            .map(|game| game.id)
+            .chain(store.upcoming.iter().map(|game| game.id))
+            .collect();
+
+        assert_eq!(ids.len(), store.games.len() + store.upcoming.len());
+        for tag in store.games.iter().flat_map(|game| &game.tags) {
+            assert!(store.tags.contains_key(&tag.id), "{:?}", tag.id);
+        }
+    }
+
+    #[test]
+    fn the_dates_stay_new_and_upcoming_in_the_years_to_come() {
+        let later = Timestamp(now().0 + 900 * DAY_MS);
+        let store = Store::read(later).unwrap();
+
+        let new = |game: &&Game| {
+            game.release_date
+                .is_some_and(|date| date.0 <= later.0 && later.0 - date.0 <= NEW_DAYS * DAY_MS)
+        };
+        assert!(store.games.iter().filter(new).count() >= 10);
+        for date in store.upcoming.iter().filter_map(|game| game.release_date) {
+            assert!(date > later);
+            assert!(date.0 < later.0 + 4 * 365 * DAY_MS);
+        }
+    }
+
+    #[test]
+    fn the_three_profiles_open_with_what_they_say() {
+        for (profile, families) in [(FULL, 6), (SCARCE, 1), (EMPTY, 0)] {
+            let (dir, gamepalate) = folder(&profile);
+
+            assert!(FirstRun::check(Some(dir.path().to_path_buf())).ready());
+            assert_eq!(gamepalate.family_names().len(), families, "{profile:?}");
+            assert_eq!(gamepalate.lists().len(), profile.lists.len());
+            assert_eq!(gamepalate.has_upcoming_games(), profile.upcoming > 0);
+            assert!(gamepalate.has_playtimes());
+            assert_eq!(gamepalate.pending_update(), None);
+            let library = gamepalate.library_view();
+            let games = library.games.len();
+            assert!(games >= profile.played, "{games} of {profile:?}");
+        }
+    }
+
+    #[test]
+    fn the_full_profile_opens_discover_on_a_game() {
+        let (_dir, gamepalate) = folder(&FULL);
+
+        let model = discover(&gamepalate);
+
+        assert!(model.current().is_some());
+        assert!(model.running_low().is_none());
+    }
+
+    #[test]
+    fn a_narrow_filter_leaves_few_games() {
+        let (_dir, gamepalate) = folder(&FULL);
+        let mut model = discover(&gamepalate);
+        let mut options = gamepalate.discover_options();
+        options.filters.min_reviews = Some(100_000);
+
+        let effects = model.update(Input::Search(ListOptions::Released(options)));
+        answer(&gamepalate, &mut model, effects);
+
+        let low = model.running_low().unwrap();
+        assert!(low.left > 0);
+        let kinds: Vec<LooseningKind> = low.loosenings.iter().map(|step| step.kind).collect();
+        assert_eq!(kinds[0], LooseningKind::NewReleases);
+        assert!(kinds.contains(&LooseningKind::MinReviews(50_000)));
+    }
+
+    #[test]
+    fn with_every_game_voted_none_is_left() {
+        let (_dir, gamepalate) = folder(&ALL_VOTED);
+
+        let model = discover(&gamepalate);
+
+        assert!(model.current().is_none());
+        assert_eq!(model.running_low().unwrap().left, 0);
+        assert!(matches!(model.empty(), Empty::Released { .. }));
+    }
+
+    #[test]
+    fn more_like_this_has_games_to_show() {
+        let (_dir, gamepalate) = folder(&FULL);
+        let game = discover(&gamepalate).current().unwrap().id();
+
+        let more = gamepalate
+            .more_like(game, &MoreLikeOptions::default())
+            .unwrap();
+
+        assert!(more.rows.len() >= 20, "{}", more.rows.len());
+        assert!(!more.rows[0].shared.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_update_refuses_to_start() {
+        let (dir, gamepalate) = folder(&SCARCE);
+        let plan = gamepalate_app::refresh::Plan {
+            prices: true,
+            renewal: true,
+        };
+
+        let result = gamepalate_app::refresh::refresh(&gamepalate, plan, |_| {}).await;
+
+        let error = result.err().unwrap().to_string();
+        assert_eq!(error, gamepalate_app::SteamError::Studio.to_string());
+        let updates = fs::read_dir(dir.path().join("archive")).unwrap().count();
+        assert_eq!(updates, 1);
+    }
+
+    #[test]
+    fn the_leftovers_go_away_and_the_folders_in_use_stay() {
+        let temp = tempfile::tempdir().unwrap();
+        let make = |name: &str| {
+            let dir = temp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("votes.toml"), "").unwrap();
+            dir
+        };
+        let left = make(&format!("{PREFIX}a"));
+        File::create(left.join(LOCK_FILE)).unwrap();
+        let without_lock = make(&format!("{PREFIX}b"));
+        let used = make(&format!("{PREFIX}c"));
+        let lock = File::create(used.join(LOCK_FILE)).unwrap();
+        lock.try_lock().unwrap();
+        let other = make("gamepalate");
+
+        remove_leftovers(temp.path(), LEFTOVER_AGE);
+        assert!(left.exists() && without_lock.exists());
+
+        remove_leftovers(temp.path(), Duration::ZERO);
+        assert!(!left.exists() && !without_lock.exists());
+        assert!(used.exists() && other.exists());
+    }
+
+    // The folder of the process is one, so this is one test.
+    #[test]
+    fn a_session_opens_its_folders_and_deletes_them() {
+        let mut session = Session::start().unwrap();
+        let root = session.dir.path().to_path_buf();
+        assert_eq!(gamepalate_app::studio::root(), root);
+
+        let first = session.open(&FULL).unwrap();
+        let second = session.open(&EMPTY).unwrap();
+
+        assert!(first != second && second.starts_with(&root));
+        assert_eq!(FirstRun::check(None).data_dir, Some(second.clone()));
+        assert_eq!(Gamepalate::open(None).unwrap().data_dir(), second.as_path());
+        assert_eq!(steam_accounts(&second)[0].steam_id, STEAM_ID);
+
+        drop(session);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn the_steam_client_has_the_accounts_asked_for() {
+        for accounts in 0..=3 {
+            let dir = tempfile::tempdir().unwrap();
+            write_steam_client(dir.path(), accounts).unwrap();
+
+            let users = fs::read_to_string(dir.path().join("config/loginusers.vdf")).unwrap();
+            assert_eq!(users.matches("PersonaName").count(), accounts);
+        }
+    }
+}

@@ -5,6 +5,11 @@ use std::{
     path::Path,
     time::Duration,
 };
+#[cfg(feature = "studio")]
+use std::{
+    ffi::OsString,
+    sync::{Mutex, PoisonError},
+};
 
 use gamepalate_app::NEW_FAMILIES_FILE;
 use iced::{
@@ -68,11 +73,28 @@ pub(crate) fn open_families(data_dir: &Path) {
 }
 
 /// Opens a link, a folder or a file with what the system uses for it.
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn open(target: impl AsRef<OsStr>) {
     let target = target.as_ref();
+    #[cfg(feature = "studio")]
+    {
+        *OPENED.lock().unwrap_or_else(PoisonError::into_inner) = Some(target.to_os_string());
+        return;
+    }
+
     if let Err(error) = open::that_detached(target) {
         tracing::warn!("could not open {}: {error}", target.display());
     }
+}
+
+/// What the app wanted to open last, for the design tools to show.
+#[cfg(feature = "studio")]
+static OPENED: Mutex<Option<OsString>> = Mutex::new(None);
+
+#[cfg(feature = "studio")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn take_opened() -> Option<OsString> {
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -199,6 +221,18 @@ fn create_missing(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "studio")]
+    #[test]
+    fn a_link_is_kept_and_not_opened() {
+        open("https://store.steampowered.com/app/753640");
+
+        assert_eq!(
+            take_opened(),
+            Some("https://store.steampowered.com/app/753640".into())
+        );
+        assert_eq!(take_opened(), None);
+    }
 
     #[tokio::test]
     async fn a_toast_can_have_an_icon_before_its_text() {

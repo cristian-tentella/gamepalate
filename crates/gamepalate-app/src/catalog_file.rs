@@ -89,7 +89,11 @@ pub enum CatalogFileError {
     },
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub fn export_folder(data_dir: &Path) -> PathBuf {
+    #[cfg(feature = "studio")]
+    return crate::data_dir::studio::root();
+
     dirs::download_dir().unwrap_or_else(|| data_dir.to_path_buf())
 }
 
@@ -1171,5 +1175,18 @@ mod tests {
         assert_eq!(replaced.archive, ArchiveImport::Imported { updates: 2 });
         assert_eq!(regions(to.path()), [Region::ITALY; 2]);
         assert!(!to.path().join(REPLACED_ARCHIVE).exists());
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[test]
+    fn the_export_stays_in_the_temporary_folder() {
+        let folder = export_folder(Path::new("D:/data"));
+
+        assert!(folder.starts_with(std::env::temp_dir()));
+        assert_ne!(Some(folder), dirs::download_dir());
     }
 }

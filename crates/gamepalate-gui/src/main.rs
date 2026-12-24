@@ -9,6 +9,8 @@ mod ring;
 mod screen;
 mod sideways;
 mod smooth;
+#[cfg(feature = "studio")]
+mod studio_data;
 mod style;
 mod video;
 mod window_icon;
@@ -19,7 +21,12 @@ use iced::{Pixels, Settings};
 use crate::app::{App, window_settings};
 
 fn main() -> anyhow::Result<()> {
+    // First of all: from here on every folder is in the temporary one of the session
+    #[cfg(feature = "studio")]
+    let mut session = studio_data::Session::start()?;
     let _ = start_log();
+    #[cfg(feature = "studio")]
+    session.open(&studio_data::FULL)?;
     if style::picks_tiny_skia(std::env::var("ICED_BACKEND").ok().as_deref()) {
         style::drop_shadows();
     }

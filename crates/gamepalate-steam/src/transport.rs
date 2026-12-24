@@ -30,6 +30,10 @@ const TRANSIENT_WAITS: [Duration; 4] = [
 
 #[derive(Debug, thiserror::Error)]
 pub enum SteamError {
+    #[cfg(feature = "studio")]
+    #[error("Negli strumenti questa azione è spenta")]
+    Studio,
+
     #[error(
         "{endpoint} needs a Steam Web API key: set STEAM_API_KEY or save the key from the gamepalate window, you can get one at https://steamcommunity.com/dev/apikey"
     )]
@@ -125,6 +129,10 @@ enum Attempt {
 
 impl Transport {
     pub fn new(api_key: Option<String>) -> Result<Transport, SteamError> {
+        // A request that needs a key stops before the network.
+        #[cfg(feature = "studio")]
+        let api_key = api_key.filter(|_| false);
+
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
 

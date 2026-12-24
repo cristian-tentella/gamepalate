@@ -68,6 +68,11 @@ impl App {
     }
 
     pub(super) fn check_new_version(&mut self, start: Start) -> Task<Message> {
+        #[cfg(feature = "studio")]
+        if start == Start::Startup {
+            return Task::none();
+        }
+
         if !self.new_versions.start_check(start) {
             return Task::none();
         }

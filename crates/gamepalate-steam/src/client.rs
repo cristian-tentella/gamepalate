@@ -10,6 +10,9 @@ use gamepalate_core::{
 };
 use keyvalues_parser::Value;
 
+#[cfg(feature = "studio")]
+use self::studio as steamlocate;
+
 const ACCOUNT_ID_BASE: u64 = 76_561_197_960_265_728;
 const AVATAR_CACHE: [&str; 2] = ["config", "avatarcache"];
 const APPS: [&str; 4] = ["Software", "Valve", "Steam", "apps"];
@@ -39,6 +42,34 @@ pub struct ClientAccount {
 struct Entry {
     account: ClientAccount,
     timestamp: i64,
+}
+
+/// The Steam client of the design tools: only the folders they choose, never the one on the PC.
+#[cfg(feature = "studio")]
+pub mod studio {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Mutex, PoisonError},
+    };
+
+    static INSTALLS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(super) struct Install(PathBuf);
+
+    impl Install {
+        pub(super) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    pub fn use_steam_client(folders: Vec<PathBuf>) {
+        *INSTALLS.lock().unwrap_or_else(PoisonError::into_inner) = folders;
+    }
+
+    pub(super) fn locate_all() -> Result<Vec<Install>, ::steamlocate::Error> {
+        let installs = INSTALLS.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(installs.iter().cloned().map(Install).collect())
+    }
 }
 
 pub fn steam_client_present() -> bool {
@@ -635,5 +666,40 @@ mod tests {
             )
         );
         assert_eq!(local_config_path(Path::new("steam"), SteamId(5)), None);
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    const ID: SteamId = SteamId(76_561_198_000_000_000);
+
+    #[test]
+    fn only_the_chosen_client_is_seen() {
+        assert!(!steam_client_present());
+        assert_eq!(login_users_file(), None);
+        assert_eq!(local_config_shown(), None);
+        assert!(steam_accounts().is_empty());
+        assert_eq!(steam_client_file(ID), None);
+
+        let steam = tempfile::tempdir().unwrap();
+        let config = steam.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::write(
+            config.join("loginusers.vdf"),
+            r#""users" { "76561198000000000" { "PersonaName" "Ada" "MostRecent" "1" } }"#,
+        )
+        .unwrap();
+        studio::use_steam_client(vec![steam.path().to_path_buf()]);
+
+        assert!(steam_client_present());
+        assert_eq!(login_users_file(), Some(config.join("loginusers.vdf")));
+        let accounts = steam_accounts();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].steam_id, ID);
+
+        studio::use_steam_client(Vec::new());
+        assert!(!steam_client_present());
     }
 }

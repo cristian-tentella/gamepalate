@@ -35,6 +35,10 @@ const NO_LAUNCH: &str = "/NOLAUNCH";
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
+    #[cfg(feature = "studio")]
+    #[error("Negli strumenti questa azione è spenta")]
+    Studio,
+
     #[error("the data is being updated")]
     UpdateRunning,
 
@@ -130,7 +134,11 @@ pub struct Target {
 }
 
 impl Target {
+    #[cfg_attr(feature = "studio", allow(unreachable_code))]
     pub fn current() -> Option<Target> {
+        #[cfg(feature = "studio")]
+        return None;
+
         let exe = env::current_exe().ok()?;
         let installation = Installation::detect(&exe)?;
         Some(Target::new(installation, exe, env::temp_dir()))
@@ -233,7 +241,11 @@ impl Launch for SystemLaunch {
         detached(&mut Command::new(exe))
     }
 
+    #[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
     fn replace(&self, exe: &Path) -> io::Result<()> {
+        #[cfg(feature = "studio")]
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -247,7 +259,11 @@ impl Launch for SystemLaunch {
     }
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 fn detached(command: &mut Command) -> io::Result<()> {
+    #[cfg(feature = "studio")]
+    return Err(io::Error::from(io::ErrorKind::Unsupported));
+
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -293,12 +309,16 @@ pub async fn download<F: Fetch>(
     }
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub async fn download_release(
     version: Version,
     target: &Target,
     data_dir: &Path,
     progress: impl FnMut(Progress),
 ) -> Result<Downloaded, InstallError> {
+    #[cfg(feature = "studio")]
+    return Err(InstallError::Studio);
+
     let releases_url = releases_url();
     let client = Client::builder()
         .build()
@@ -1272,5 +1292,36 @@ mod tests {
             place.files(),
             [CLI_EXE, GUI_EXE, "other.exe.old"].map(String::from)
         );
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_is_downloaded_or_started() {
+        assert!(Target::current().is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target::new(
+            Installation::WindowsPortable,
+            dir.path().join(GUI_EXE),
+            dir.path().to_path_buf(),
+        );
+        let result = download_release(Version::current(), &target, dir.path(), |_| {
+            panic!("nothing starts")
+        })
+        .await;
+        assert!(matches!(result, Err(InstallError::Studio)));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let exe = env::current_exe().unwrap();
+        let refused = |result: io::Result<()>| {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        };
+        refused(SystemLaunch.run_setup(&exe, &["--list"]));
+        refused(SystemLaunch.start(&exe));
+        refused(SystemLaunch.replace(&exe));
     }
 }

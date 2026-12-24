@@ -118,13 +118,33 @@ impl ConnectError {
 }
 
 impl SystemKeyring {
+    #[cfg_attr(feature = "studio", allow(unreachable_code))]
     fn entry() -> Result<keyring_core::Entry, KeyError> {
+        #[cfg(feature = "studio")]
+        return Err(KeyError::Store(SteamError::Studio.to_string()));
+
         static STORE: OnceLock<Result<(), String>> = OnceLock::new();
         let store = STORE.get_or_init(open_system_store);
         if let Err(reason) = store {
             return Err(KeyError::Store(reason.clone()));
         }
         keyring_core::Entry::new(KEY_SERVICE, KEY_USER).map_err(entry_error)
+    }
+}
+
+/// The key of the design tools, kept in memory in place of the keyring.
+#[cfg(feature = "studio")]
+pub mod studio {
+    use std::sync::{Mutex, PoisonError};
+
+    static KEY: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn use_key(key: Option<&str>) {
+        *KEY.lock().unwrap_or_else(PoisonError::into_inner) = key.map(str::to_string);
+    }
+
+    pub(super) fn key() -> Option<String> {
+        KEY.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -140,7 +160,11 @@ fn entry_error(error: keyring_core::Error) -> KeyError {
 }
 
 impl KeyStore for SystemKeyring {
+    #[cfg_attr(feature = "studio", allow(unreachable_code))]
     fn load(&self) -> Result<Option<String>, KeyError> {
+        #[cfg(feature = "studio")]
+        return Ok(studio::key());
+
         match SystemKeyring::entry()?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
@@ -148,7 +172,14 @@ impl KeyStore for SystemKeyring {
         }
     }
 
+    #[cfg_attr(feature = "studio", allow(unreachable_code))]
     fn save(&self, key: &str) -> Result<(), KeyError> {
+        #[cfg(feature = "studio")]
+        {
+            studio::use_key(Some(key));
+            return Ok(());
+        }
+
         SystemKeyring::entry()?
             .set_password(key)
             .map_err(entry_error)
@@ -191,19 +222,31 @@ fn profile_path(text: &str) -> &str {
     text.strip_prefix("www.").unwrap_or(text)
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub fn steam_api_key() -> Option<String> {
+    #[cfg(feature = "studio")]
+    return api_key(None, &SystemKeyring);
+
     api_key(std::env::var(KEY_ENV_VAR).ok(), &SystemKeyring)
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn steam_api_key_ending() -> Option<String> {
+    #[cfg(feature = "studio")]
+    return key_ending(None, &SystemKeyring);
+
     key_ending(std::env::var(KEY_ENV_VAR).ok(), &SystemKeyring)
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub async fn connect(
     data_dir: &Path,
     profile: Profile,
     key: Option<String>,
 ) -> Result<(), ConnectError> {
+    #[cfg(feature = "studio")]
+    return Err(SteamError::Studio.into());
+
     let transport = Transport::new(key.clone().or_else(steam_api_key))?;
     connect_with(
         data_dir,
@@ -603,5 +646,70 @@ mod tests {
         assert!(matches!(error, ConnectError::SteamDown));
         assert!(!dir.path().join("config.toml").exists());
         assert_eq!(keys.load().unwrap(), None);
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use std::process::Command;
+
+    use super::*;
+    use crate::settings::{KeySource, key_source};
+
+    /// The only test that changes the key, which is one for the whole process.
+    #[test]
+    fn the_key_is_only_in_memory() {
+        assert!(matches!(SystemKeyring::entry(), Err(KeyError::Store(_))));
+        assert_eq!(steam_api_key(), None);
+        assert_eq!(steam_api_key_ending(), None);
+        assert_eq!(key_source(), KeySource::Missing);
+
+        SystemKeyring.save("INVENTED1234").unwrap();
+        assert_eq!(steam_api_key().as_deref(), Some("INVENTED1234"));
+        assert_eq!(steam_api_key_ending().as_deref(), Some("1234"));
+        assert_eq!(key_source(), KeySource::Saved);
+
+        studio::use_key(None);
+        assert_eq!(steam_api_key(), None);
+    }
+
+    #[test]
+    fn the_variable_of_the_key_is_ignored() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "account::studio_tests::the_key_is_only_in_memory",
+            ])
+            .env(KEY_ENV_VAR, "FROM-THE-ENVIRONMENT")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[tokio::test]
+    async fn connecting_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::Id(SteamId(76_561_198_000_000_000));
+
+        let error = connect(dir.path(), profile, Some("KEY".to_string()))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, ConnectError::Steam(SteamError::Studio)));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_needs_the_key_never_leaves() {
+        let transport = Transport::new(Some("KEY".to_string())).unwrap();
+
+        let error = transport
+            .get("ISteamUser/GetPlayerSummaries/v2", &[], true)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, SteamError::MissingKey { .. }));
     }
 }

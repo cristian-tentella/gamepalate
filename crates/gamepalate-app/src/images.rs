@@ -102,7 +102,11 @@ pub struct ImageCache<F = Client> {
     downloads: Semaphore,
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn cache_dir() -> Option<PathBuf> {
+    #[cfg(feature = "studio")]
+    return Some(crate::data_dir::studio::root().join("immagini"));
+
     dirs::cache_dir().map(|dir| dir.join("gamepalate").join("cache").join("images"))
 }
 

@@ -72,6 +72,10 @@ pub struct NewVersion {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
+    #[cfg(feature = "studio")]
+    #[error("Negli strumenti questa azione è spenta")]
+    Studio,
+
     #[error("could not reach {url}")]
     Network {
         url: String,
@@ -122,7 +126,11 @@ pub async fn check<F: Fetch>(
     check_against(fetch, releases_url, Version::current()).await
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub async fn check_releases() -> Result<Option<NewVersion>, CheckError> {
+    #[cfg(feature = "studio")]
+    return Err(CheckError::Studio);
+
     let releases_url = releases_url();
     let client = Client::builder()
         .build()
@@ -483,5 +491,15 @@ mod tests {
         ] {
             assert!(!is_portable_asset(name), "{name}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn new_versions_are_never_checked() {
+        assert!(matches!(check_releases().await, Err(CheckError::Studio)));
     }
 }
