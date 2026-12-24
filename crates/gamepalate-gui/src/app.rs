@@ -1,12 +1,12 @@
-mod account;
+pub(crate) mod account;
 pub(crate) mod backdrop;
-mod chain;
+pub(crate) mod chain;
 mod frame;
 mod game_page;
 mod install;
-mod more_like;
-mod refresh;
-mod search;
+pub(crate) mod more_like;
+pub(crate) mod refresh;
+pub(crate) mod search;
 pub(crate) mod theme;
 
 use std::{
@@ -87,16 +87,16 @@ pub struct App {
     provisional: bool,
     spin: f32,
     spinner: Option<Spinner>,
-    toasts: Toasts,
+    pub(crate) toasts: Toasts,
     new_versions: NewVersions,
     downloaded: Option<Downloaded>,
     installed: Option<Installed>,
     logo: image::Handle,
-    families_notice: Option<usize>,
-    search: Search,
-    account: Account,
+    pub(crate) families_notice: Option<usize>,
+    pub(crate) search: Search,
+    pub(crate) account: Account,
     /// The games and the lists of similar ones over the page.
-    chain: Option<Chain>,
+    pub(crate) chain: Option<Chain>,
     /// What waits for the picture of the page before it opens over it.
     opening: Option<Opening>,
     /// Discover set aside while another page is open, to come back to it as it was.

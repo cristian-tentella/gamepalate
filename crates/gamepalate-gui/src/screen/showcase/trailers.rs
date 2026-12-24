@@ -60,7 +60,7 @@ impl Sound {
 
 /// The one trailer playing in a gallery, the size it is drawn at, and the trailer that may start
 /// by itself once the gallery shows it.
-pub(super) struct Trailers {
+pub(crate) struct Trailers {
     playing: Option<Playing>,
     surface: Option<Surface>,
     armed: Option<usize>,
@@ -156,7 +156,7 @@ impl Trailers {
         self.armed = Some(index);
     }
 
-    pub(super) fn armed(&self) -> Option<usize> {
+    pub(crate) fn armed(&self) -> Option<usize> {
         self.armed
     }
 

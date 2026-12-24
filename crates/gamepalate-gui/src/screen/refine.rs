@@ -51,16 +51,16 @@ const NO_BUY: &str = "No Would try or wishlist games you don't own";
 /// Refine: the games you own and haven't played, or the ones you would buy, to pick the next.
 pub struct Refine {
     gamepalate: Arc<Gamepalate>,
-    mode: RefineMode,
+    pub(crate) mode: RefineMode,
     play: Side,
     buy: Side,
     play_order: PlayOrder,
     buy_order: BuyOrder,
     /// Include your wishlist, in Buy.
     wishlist: bool,
-    panel_open: bool,
+    pub(crate) panel_open: bool,
     tools_height: f32,
-    list: GameList<AppId>,
+    pub(crate) list: GameList<AppId>,
     capsules: Images<image::Allocation, AppId>,
     toasts: Toasts,
     played: Option<AppId>,

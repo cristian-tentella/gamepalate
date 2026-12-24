@@ -327,19 +327,22 @@ impl Chain {
     }
 }
 
+#[cfg(any(test, feature = "studio"))]
+impl Chain {
+    pub fn list(&self) -> Option<(StepId, &MoreLikePanel)> {
+        match &self.top {
+            Top::List(panel) => Some((self.step, panel)),
+            Top::Game(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Chain {
     pub fn page(&self) -> Option<(StepId, &GamePage)> {
         match &self.top {
             Top::Game(page) => Some((self.step, page)),
             Top::List(_) => None,
-        }
-    }
-
-    pub fn list(&self) -> Option<(StepId, &MoreLikePanel)> {
-        match &self.top {
-            Top::List(panel) => Some((self.step, panel)),
-            Top::Game(_) => None,
         }
     }
 

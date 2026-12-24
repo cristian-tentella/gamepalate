@@ -97,7 +97,7 @@ pub enum Row {
 
 /// One item of the gallery, a trailer or a screenshot, by its index among its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Item {
+pub(crate) enum Item {
     Trailer(usize),
     Screenshot(usize),
 }
@@ -621,11 +621,11 @@ impl Showcase {
         is_loaded(self.pages.get(id), header, picture)
     }
 
-    pub(super) fn current_item(&self) -> Option<Item> {
+    pub(crate) fn current_item(&self) -> Option<Item> {
         item_of(self.pages.details(self.shown?)?, self.place, self.item)
     }
 
-    pub(super) fn current_screenshot(&self) -> Option<&String> {
+    pub(crate) fn current_screenshot(&self) -> Option<&String> {
         match self.current_item()? {
             Item::Screenshot(index) => self.screenshots(self.shown?).get(index),
             Item::Trailer(_) => None,

@@ -18,9 +18,9 @@ use crate::{font, style};
 
 pub mod discover;
 pub(crate) mod game;
-mod game_list;
+pub(crate) mod game_list;
 pub mod library;
-mod list_edit;
+pub(crate) mod list_edit;
 pub(crate) mod note_menu;
 pub mod profile;
 pub mod refine;
@@ -94,6 +94,25 @@ pub(crate) fn take_opened() -> Option<OsString> {
     OPENED.take()
 }
 
+/// The answers of the tasks, which the test of the states hands over: without a window none runs.
+#[cfg(all(test, feature = "studio"))]
+type Answer = Box<dyn FnOnce() -> crate::app::Message>;
+
+#[cfg(all(test, feature = "studio"))]
+thread_local! {
+    static LATER: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, feature = "studio"))]
+pub(crate) fn later(answer: impl FnOnce() -> crate::app::Message + 'static) {
+    LATER.with_borrow_mut(|later| later.push(Box::new(answer)));
+}
+
+#[cfg(all(test, feature = "studio"))]
+pub(crate) fn take_later() -> Vec<Answer> {
+    LATER.take()
+}
+
 const TOAST_DURATION: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -117,6 +136,11 @@ impl Toasts {
         hide: fn(u64) -> M,
     ) -> Task<M> {
         self.show_toast(None, text, undo, hide)
+    }
+
+    #[cfg(feature = "studio")]
+    pub(crate) fn offers_undo(&self) -> bool {
+        self.current.as_ref().is_some_and(|toast| toast.undo)
     }
 
     pub(crate) fn show_with_icon<M: Send + 'static>(
@@ -147,7 +171,7 @@ impl Toasts {
         Task::perform(tokio::time::sleep(TOAST_DURATION), move |_| hide(id))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "studio"))]
     pub(crate) fn shown(&self) -> Option<(Option<char>, &str)> {
         self.current
             .as_ref()

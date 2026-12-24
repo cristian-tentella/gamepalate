@@ -221,6 +221,11 @@ impl Profile {
 
     pub(super) fn preview_remake(&self) -> Task<Message> {
         let gamepalate = Arc::clone(&self.gamepalate);
+        #[cfg(all(test, feature = "studio"))]
+        crate::screen::later({
+            let gamepalate = Arc::clone(&gamepalate);
+            move || crate::app::Message::Profile(Message::Planned(gamepalate.remake_preview()))
+        });
         Task::perform(async move { gamepalate.remake_preview() }, Message::Planned)
     }
 

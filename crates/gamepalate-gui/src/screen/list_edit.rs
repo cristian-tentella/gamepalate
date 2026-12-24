@@ -17,11 +17,11 @@ const FIELD: Id = Id::new("list-edit-name");
 /// of the new name or the question before deleting.
 #[derive(Default)]
 pub struct ListEdit {
-    open: Option<(ListId, Edit)>,
+    pub(crate) open: Option<(ListId, Edit)>,
 }
 
 #[derive(Debug, PartialEq)]
-enum Edit {
+pub(crate) enum Edit {
     Actions,
     Renaming { name: String, error: Option<String> },
     Deleting,

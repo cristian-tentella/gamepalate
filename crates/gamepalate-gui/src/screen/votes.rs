@@ -59,18 +59,18 @@ const NO_LIST: &str = "No list";
 pub struct Votes {
     gamepalate: Arc<Gamepalate>,
     // The list the facade made at the last request, and where each of its games is.
-    shown: VotesList,
+    pub(crate) shown: VotesList,
     position: HashMap<AppId, usize>,
-    filter: VotesShow,
+    pub(crate) filter: VotesShow,
     // The segment saved in gui.toml: it changes only when a segment is chosen here.
     chip: VotesShow,
     order: VotesOrder,
     only_bets: bool,
     filters: FilterOptions,
     panel: Panel,
-    panel_open: bool,
+    pub(crate) panel_open: bool,
     tools_height: f32,
-    search: String,
+    pub(crate) search: String,
     list: GameList<Line>,
     toasts: Toasts,
     played: Option<AppId>,
@@ -78,7 +78,7 @@ pub struct Votes {
     capsules: Images<image::Allocation, AppId>,
     save_menu: SaveMenu,
     note_menu: NoteMenu,
-    list_edit: ListEdit,
+    pub(crate) list_edit: ListEdit,
     places: Places,
 }
 

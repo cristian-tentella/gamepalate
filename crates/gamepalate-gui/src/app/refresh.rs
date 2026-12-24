@@ -287,7 +287,7 @@ fn never_updated(state: &ArchiveState) -> bool {
     state.updated_at.is_none() && !state.provisional
 }
 
-fn complete_text(games: usize) -> String {
+pub(crate) fn complete_text(games: usize) -> String {
     format!("Catalog complete, {} games", format::count(games as u32))
 }
 

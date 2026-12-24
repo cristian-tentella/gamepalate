@@ -41,20 +41,20 @@ pub(crate) const HELD_OUT_TIP: &str =
 pub struct Profile {
     gamepalate: Arc<Gamepalate>,
     data_dir: PathBuf,
-    view: ProfileView,
+    pub(crate) view: ProfileView,
     open_correction: Option<Correction>,
-    all_tags: bool,
+    pub(crate) all_tags: bool,
     showcase: Showcase,
-    editing: Option<Editing>,
-    remake: Remake,
-    remake_changes: Option<RemakeChanges>,
+    pub(crate) editing: Option<Editing>,
+    pub(crate) remake: Remake,
+    pub(crate) remake_changes: Option<RemakeChanges>,
     new_games: Option<usize>,
     undo: Option<FamiliesUndo>,
     toasts: Toasts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Remake {
+pub(crate) enum Remake {
     Idle,
     Planning,
     Asking,
@@ -75,8 +75,8 @@ impl Remake {
     }
 }
 
-struct Editing {
-    family: String,
+pub(crate) struct Editing {
+    pub(crate) family: String,
     name: String,
     games: Vec<FamilyGame>,
 }
@@ -344,6 +344,8 @@ impl Profile {
                 .center_x(Fill),
         )
         .height(Fill);
+        #[cfg(feature = "studio")]
+        let page = page.id("profile-page");
 
         stack![page]
             .push(self.editing.as_ref().map(|editing| self.editor(editing)))

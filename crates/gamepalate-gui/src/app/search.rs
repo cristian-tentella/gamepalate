@@ -55,8 +55,8 @@ const CAPSULE_RADIUS: f32 = 4.0;
 /// blurred behind it.
 #[derive(Default)]
 pub struct Search {
-    text: String,
-    found: Vec<FoundGame>,
+    pub(crate) text: String,
+    pub(crate) found: Vec<FoundGame>,
     selected: Option<usize>,
     state: State,
     /// Typed since the panel opened: the late focus leaves the field alone.
@@ -290,6 +290,12 @@ impl Search {
     /// While the panel is open, the keys are its own and not the page's.
     pub fn is_open(&self) -> bool {
         !matches!(self.state, State::Closed)
+    }
+
+    /// Past the picture of the page that a window takes first.
+    #[cfg(feature = "studio")]
+    pub(crate) fn is_over_the_page(&self) -> bool {
+        matches!(self.state, State::Open)
     }
 
     /// A game picked in Browse changed: its row has the new standing, and the list is still the

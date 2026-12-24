@@ -64,6 +64,10 @@ pub(crate) struct Profile {
     pub families: &'static [FakeFamily],
     pub wishlist: usize,
     pub upcoming: usize,
+    /// Games of the library never started.
+    pub unplayed: usize,
+    /// Whether nobody has said yet if the hours of the Steam client can be read.
+    pub asks_steam_client: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,9 +102,10 @@ pub(crate) const FULL: Profile = Profile {
     ],
     wishlist: 15,
     upcoming: usize::MAX,
+    unplayed: 24,
+    asks_steam_client: false,
 };
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SCARCE: Profile = Profile {
     played: 5,
     borrowed: 0,
@@ -111,9 +116,10 @@ pub(crate) const SCARCE: Profile = Profile {
     families: &[family("Building & managing", 599, false)],
     wishlist: 2,
     upcoming: 4,
+    unplayed: 3,
+    asks_steam_client: false,
 };
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const EMPTY: Profile = Profile {
     played: 0,
     borrowed: 0,
@@ -124,13 +130,36 @@ pub(crate) const EMPTY: Profile = Profile {
     families: &[],
     wishlist: 0,
     upcoming: 0,
+    unplayed: 0,
+    asks_steam_client: false,
 };
 
 /// Every game that Discover would show is voted.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ALL_VOTED: Profile = Profile {
     votes: usize::MAX,
     later: false,
+    ..FULL
+};
+
+pub(crate) const NO_UPCOMING: Profile = Profile {
+    upcoming: 0,
+    ..FULL
+};
+
+pub(crate) const NOTHING_SAVED: Profile = Profile {
+    saved: 0,
+    lists: &[],
+    ..FULL
+};
+
+/// The app makes the families by itself as it opens, and says so.
+pub(crate) const NO_FAMILIES: Profile = Profile {
+    families: &[],
+    ..FULL
+};
+
+pub(crate) const UNASKED: Profile = Profile {
+    asks_steam_client: true,
     ..FULL
 };
 
@@ -298,7 +327,9 @@ pub(crate) fn write_data_folder(
     let config = dir.join("config.toml");
     save_steam_id(&config, STEAM_ID)?;
     save_region(&config, Region::ITALY)?;
-    save_steam_client_hours(&config, true)?;
+    if !profile.asks_steam_client {
+        save_steam_client_hours(&config, true)?;
+    }
     save_steam_client_accounts(&config, true)?;
 
     fs::write(dir.join(PLAYTIME_FILE), playtime_file(&store.games))?;
@@ -645,6 +676,7 @@ struct Picks {
     borrowed: Vec<AppId>,
     voted: Vec<AppId>,
     wishlist: Vec<AppId>,
+    unplayed: Vec<AppId>,
 }
 
 impl Picks {
@@ -671,11 +703,15 @@ impl Picks {
 
         let played = taken.by_ref().take(profile.played).collect();
         let borrowed = taken.by_ref().take(profile.borrowed).collect();
-        let voted: Vec<AppId> = taken.take(profile.votes).collect();
-        let wishlist = place(false)
+        let voted: Vec<AppId> = taken.by_ref().take(profile.votes).collect();
+        let wishlist: Vec<AppId> = place(false)
             .step_by(7)
             .filter(|id| !voted.contains(id))
             .take(profile.wishlist)
+            .collect();
+        let unplayed = taken
+            .filter(|id| !wishlist.contains(id))
+            .take(profile.unplayed)
             .collect();
 
         Picks {
@@ -683,6 +719,7 @@ impl Picks {
             borrowed,
             voted,
             wishlist,
+            unplayed,
         }
     }
 }
@@ -758,7 +795,7 @@ fn reading(picks: &Picks, now: Timestamp) -> SignalsReading {
             })
             .collect()
     };
-    let library = played(&picks.played, 6);
+    let mut library = played(&picks.played, 6);
     let recent = library
         .iter()
         .take(RECENT)
@@ -768,6 +805,11 @@ fn reading(picks: &Picks, now: Timestamp) -> SignalsReading {
             recent_hours: 7.5,
         })
         .collect();
+    library.extend(picks.unplayed.iter().map(|&id| LibraryGame {
+        id,
+        total_hours: 0.0,
+        last_played: None,
+    }));
 
     SignalsReading {
         read_at: now,

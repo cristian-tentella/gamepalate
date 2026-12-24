@@ -74,17 +74,17 @@ const SKELETON_FIGURE: f32 = 34.0;
 
 pub struct Discover {
     gamepalate: Arc<Gamepalate>,
-    model: DiscoverModel,
+    pub(crate) model: DiscoverModel,
     sources: Vec<Source>,
     panel: Panel,
     upcoming_panel: Panel,
-    panel_open: bool,
-    toasts: Toasts,
-    save_menu: SaveMenu,
-    note_menu: NoteMenu,
+    pub(crate) panel_open: bool,
+    pub(crate) toasts: Toasts,
+    pub(crate) save_menu: SaveMenu,
+    pub(crate) note_menu: NoteMenu,
     flash: Option<Flash>,
     timers_started: u64,
-    showcase: Showcase,
+    pub(crate) showcase: Showcase,
 }
 
 struct Flash {
@@ -349,6 +349,14 @@ impl Discover {
             .into_iter()
             .map(|request| {
                 let gamepalate = Arc::clone(&self.gamepalate);
+                #[cfg(all(test, feature = "studio"))]
+                super::later({
+                    let (gamepalate, request) = (Arc::clone(&gamepalate), request.clone());
+                    move || {
+                        let answer = gamepalate.discover_answer(request);
+                        crate::app::Message::Discover(Message::Answered(answer))
+                    }
+                });
                 Task::perform(
                     async move { gamepalate.discover_answer(request) },
                     Message::Answered,

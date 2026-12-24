@@ -3,6 +3,7 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
+    collections::VecDeque,
     fs::{self, File},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -36,7 +37,7 @@ use crate::{
     font,
     screen::{Screen, library, settings, setup, take_opened},
     studio_data::{Data, FULL, Session},
-    studio_states::{Answers, Reply, STATES, State, WHOLE_SETUP, Work, path_replies, work},
+    studio_states::{Answers, Reply, STATES, State, Step, WHOLE_SETUP, Work, path_replies, work},
     style,
 };
 
@@ -58,6 +59,8 @@ pub(crate) struct Studio {
     /// Every app has its own, so that what an app before this one started is told apart.
     number: u64,
     state: Option<usize>,
+    /// The steps of the state that are still to take.
+    pending: VecDeque<Step>,
     /// The state is taking its steps, which are not clicks of who uses the tools.
     opening: bool,
     search: String,
@@ -144,6 +147,7 @@ impl Studio {
             app,
             number: 0,
             state: None,
+            pending: VecDeque::new(),
             opening: false,
             search: String::new(),
             typing: Arc::default(),
@@ -251,13 +255,35 @@ impl Studio {
         let (app, task) = App::new(None, false);
         self.app = app;
         self.opening = true;
-        let mut tasks = vec![self.numbered(task), self.app_started()];
-        if let Some(state) = chosen {
-            for step in (state.steps)(&self.folder) {
-                tasks.push(self.send(step));
+        self.pending =
+            chosen.map_or_else(VecDeque::new, |state| (state.steps)(&self.folder).into());
+        let tasks = [self.numbered(task), self.app_started(), self.go_on()];
+        self.opening = false;
+
+        Task::batch(tasks)
+    }
+
+    /// Takes the steps of the state, up to the one that has to wait for an answer.
+    fn go_on(&mut self) -> Task<Message> {
+        let opening = std::mem::replace(&mut self.opening, true);
+        let mut tasks = Vec::new();
+        while let Some(step) = self.pending.pop_front() {
+            match step {
+                Step::Send(message) => tasks.push(self.send(message)),
+                Step::When(ready) => match ready(&self.app) {
+                    Some(message) => tasks.push(self.send(message)),
+                    None => {
+                        self.pending.push_front(step);
+                        break;
+                    }
+                },
+                Step::Do(set) => {
+                    let task = set(&mut self.app);
+                    tasks.push(self.numbered(task));
+                }
             }
         }
-        self.opening = false;
+        self.opening = opening;
 
         Task::batch(tasks)
     }
@@ -283,12 +309,23 @@ impl Studio {
         if work_refused(&message) {
             return Task::none();
         }
+        let message = match self.state().map(|state| state.answers) {
+            Some(Answers::Instead(instead)) => match instead(message) {
+                Some(message) => message,
+                None => return Task::none(),
+            },
+            _ => message,
+        };
+        // Who leaves the page no longer waits for the state: a late answer must not move the app
+        if matches!(message, app::Message::Navigate(_)) {
+            self.pending.clear();
+        }
         let off = action_refused(&message);
         let message = self.fitted(message);
         if let app::Message::WindowFound(Some(window)) = message {
             self.window = Some(window);
         }
-        let task = self.send(message);
+        let task = Task::batch([self.send(message), self.go_on()]);
 
         if off {
             Task::batch([task, self.notify_off()])
@@ -303,12 +340,20 @@ impl Studio {
         let mut task = self.numbered(task);
 
         if let Some(started) = work(&self.app).filter(|&work| before != Some(work)) {
-            let answer = self.answer(started);
-            // The real import does not refuse: it would read the file
-            task = match started {
-                Work::Import => answer,
-                Work::Connect | Work::Download | Work::Prepare => Task::batch([task, answer]),
-            };
+            let simulated = matches!(
+                self.state().map(|state| state.answers),
+                Some(Answers::Still(work, _)) if work == started
+            );
+            match started {
+                // The real import does not refuse: it would read the file
+                Work::Import => task = self.answer(started),
+                Work::Connect | Work::Download | Work::Prepare => {
+                    task = Task::batch([task, self.answer(started)]);
+                }
+                // Out of their state they run as in the app, on the made-up data
+                Work::Export | Work::Remake if simulated => task = self.answer(started),
+                Work::Export | Work::Remake => {}
+            }
         }
         match take_opened() {
             Some(target) => {
@@ -324,7 +369,7 @@ impl Studio {
             Answers::Still(work, messages) if work == started => Task::batch(
                 messages()
                     .into_iter()
-                    .map(|message| self.send(app::Message::Setup(message)))
+                    .map(|message| self.send(message))
                     .collect::<Vec<_>>(),
             ),
             Answers::Path => {
@@ -337,8 +382,8 @@ impl Studio {
                     },
                 ))
             }
-            Answers::Still(..) | Answers::Never if self.opening => Task::none(),
-            Answers::Still(..) | Answers::Never => self.notify_off(),
+            _ if self.opening => Task::none(),
+            _ => self.notify_off(),
         }
     }
 
@@ -815,9 +860,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        screen::setup::Page,
+        screen::{discover, setup::Page, showcase, take_later},
         studio_data::alone,
-        studio_states::{app_setup, path_replies},
+        studio_states::{app_setup, invented_details, path_replies},
     };
 
     fn studio() -> Studio {
@@ -840,23 +885,78 @@ mod tests {
         if !alone("studio::tests::every_state_arrives_in_light_and_dark") {
             return;
         }
+        // Discover and the toasts start a timer
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
         let mut studio = studio();
+        let mut failed = Vec::new();
 
         for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
             let _ = studio.update(Message::Theme(theme));
             for (place, state) in STATES.iter().enumerate() {
-                let _ = studio.update(Message::Open(place));
+                open(&mut studio, place);
 
-                assert!((state.arrived)(&studio.app), "{} {theme:?}", state.name);
+                if !(state.arrived)(&studio.app) {
+                    failed.push(format!("{}, {} ({theme:?})", state.group, state.name));
+                }
                 assert_eq!(choice(&studio.app.theme()), theme, "{}", state.name);
                 assert_eq!(studio.notice, None, "{}", state.name);
                 let _ = studio.view();
             }
         }
-        assert_eq!(
-            STATES.iter().filter(|it| it.group == "Primo avvio").count(),
-            26
-        );
+        assert!(failed.is_empty(), "{failed:#?}");
+
+        let groups = [
+            ("Primo avvio", 26),
+            ("Discover", 19),
+            ("Refine", 5),
+            ("Votes", 8),
+            ("Library", 8),
+            ("Profile", 7),
+            ("Settings", 4),
+            ("Sopra le pagine", 11),
+        ];
+        for (group, states) in groups {
+            let found = STATES.iter().filter(|it| it.group == group).count();
+            assert_eq!(found, states, "{group}");
+        }
+        assert_eq!(STATES.len(), 88);
+    }
+
+    /// Opens a state and hands the app what only a window and the network would.
+    fn open(studio: &mut Studio, place: usize) {
+        take_later();
+        let _ = studio.update(Message::Open(place));
+        answers_come(studio);
+
+        let shown = match &studio.app.screen {
+            Screen::Discover(discover) => discover.showcase.shown,
+            _ => None,
+        };
+        if let Some(id) = shown {
+            let details = Ok(Some(Arc::new(invented_details())));
+            showcase_message(studio, showcase::Message::DetailsLoaded(id, details));
+            answers_come(studio);
+            // The picture of the page under a sheet, which there is no window to take
+            showcase_message(studio, showcase::Message::WindowFound(None));
+        }
+    }
+
+    fn answers_come(studio: &mut Studio) {
+        loop {
+            let answers = take_later();
+            if answers.is_empty() {
+                return;
+            }
+            for answer in answers {
+                let _ = studio.update(Message::App(studio.number, answer()));
+            }
+        }
+    }
+
+    fn showcase_message(studio: &mut Studio, message: showcase::Message) {
+        let message = app::Message::Discover(discover::Message::Showcase(message));
+        let _ = studio.update(Message::App(studio.number, message));
     }
 
     #[test]
