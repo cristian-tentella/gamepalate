@@ -90,6 +90,7 @@ pub use links::{eneba_url, hltb_url, library_url, play_url, protondb_url, store_
 pub mod studio {
     pub use crate::{
         account::studio::use_key,
+        catalog_file::studio::pictures_folder,
         data_dir::studio::{PREFIX, root, use_data_dir, use_root},
     };
     pub use gamepalate_steam::client::studio::use_steam_client;

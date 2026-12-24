@@ -1,0 +1,1123 @@
+//! The design tools: the real app, with a panel on its left that puts it in the state asked for.
+
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    fs::{self, File},
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use gamepalate_app::{SteamError, ThemeChoice, studio::pictures_folder};
+use iced::{
+    Border, Center, Element, Event, Fill, Font, Pixels, Rectangle, Settings, Size, Subscription,
+    Task, Theme,
+    advanced::subscription::{self as recipes, EventStream, Hasher, Recipe},
+    border, event,
+    futures::{StreamExt, future, stream::BoxStream},
+    keyboard::{self, Key, key::Named},
+    mouse, padding,
+    theme::palette,
+    widget::{
+        button, column, container, keyed_column, operation, row, scrollable, space, text,
+        text_input,
+    },
+    window::{self, Screenshot},
+};
+
+use crate::{
+    app::{self, App, theme::choice, window_settings},
+    font,
+    screen::{Screen, library, settings, setup, take_opened},
+    studio_data::{Data, FULL, Session},
+    studio_states::{Answers, Reply, STATES, State, WHOLE_SETUP, Work, path_replies, work},
+    style,
+};
+
+const PANEL_WIDTH: f32 = 280.0;
+const SEARCH: &str = "studio-search";
+const NOTICE_DURATION: Duration = Duration::from_secs(6);
+const LABEL_WIDTH: f32 = 44.0;
+const ABOUT_HEIGHT: f32 = 112.0;
+const NORMAL_USE: &str = "Uso normale";
+const REAL_DATA: Data = Data::Ready(&FULL);
+
+/// Whether the panel takes its part of the window, for the pictures of the page to leave it out.
+static PANEL_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) struct Studio {
+    session: Rc<RefCell<Session>>,
+    folder: PathBuf,
+    app: App,
+    /// Every app has its own, so that what an app before this one started is told apart.
+    number: u64,
+    state: Option<usize>,
+    /// The state is taking its steps, which are not clicks of who uses the tools.
+    opening: bool,
+    search: String,
+    typing: Arc<AtomicBool>,
+    shown: bool,
+    window: Option<window::Id>,
+    size: Size,
+    notice: Option<(u64, String)>,
+    notices: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Message {
+    App(u64, app::Message),
+    Reply(u64, Reply),
+    Search(String),
+    LookAtSearch,
+    Typing(bool),
+    Theme(ThemeChoice),
+    Open(usize),
+    UseNormally,
+    TogglePanel,
+    SavePicture,
+    Pictured(Screenshot),
+    PictureSaved(Result<(), String>),
+    HideNotice(u64),
+}
+
+/// Opens the tools instead of the app, until the window closes. The session outlives the app,
+/// whose files are in it.
+pub(crate) fn run(session: Session) -> anyhow::Result<()> {
+    if style::picks_tiny_skia(std::env::var("ICED_BACKEND").ok().as_deref()) {
+        style::drop_shadows();
+    }
+    let session = Rc::new(RefCell::new(session));
+    // The first folder is written here, where an error can still stop the program
+    let folder = session.borrow_mut().open(&REAL_DATA, ThemeChoice::Light)?;
+    let opened = Rc::clone(&session);
+
+    iced::application(
+        move || Studio::new(Rc::clone(&opened), folder.clone()),
+        Studio::update,
+        Studio::view,
+    )
+    .title("gamepalate · Strumenti")
+    .theme(Studio::theme)
+    .subscription(Studio::subscription)
+    .window(window())
+    .settings(Settings {
+        fonts: vec![
+            font::REGULAR_BYTES.into(),
+            font::SEMIBOLD_BYTES.into(),
+            font::BOLD_BYTES.into(),
+            font::ICONS_BYTES.into(),
+        ],
+        default_font: font::REGULAR,
+        default_text_size: Pixels(14.0),
+        ..Settings::default()
+    })
+    .run()
+    .inspect_err(|error| tracing::error!("the window stopped: {error}"))?;
+
+    Ok(())
+}
+
+/// The window of the app, wider by the panel.
+fn window() -> window::Settings {
+    let app = window_settings(None);
+    let wider = |size: Size| Size::new(size.width + PANEL_WIDTH, size.height);
+
+    window::Settings {
+        size: wider(app.size),
+        min_size: app.min_size.map(wider),
+        ..app
+    }
+}
+
+impl Studio {
+    fn new(session: Rc<RefCell<Session>>, folder: PathBuf) -> (Studio, Task<Message>) {
+        let (app, task) = App::new(None, false);
+        let mut studio = Studio {
+            session,
+            folder,
+            app,
+            number: 0,
+            state: None,
+            opening: false,
+            search: String::new(),
+            typing: Arc::default(),
+            shown: true,
+            window: None,
+            size: window().size,
+            notice: None,
+            notices: 0,
+        };
+        PANEL_SHOWN.store(true, Ordering::Relaxed);
+        let task = studio.numbered(task);
+        let started = studio.app_started();
+        let measured = window::latest()
+            .and_then(window::size)
+            .map(|size| Message::App(0, app::Message::Resized(size)));
+
+        (studio, Task::batch([task, started, measured]))
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::App(number, _) | Message::Reply(number, _) if number != self.number => {
+                Task::none()
+            }
+            Message::App(_, message) => self.heard(message),
+            Message::Reply(_, reply) => self.reply(reply),
+            Message::Search(search) => {
+                self.search = search;
+                self.typing.store(true, Ordering::Relaxed);
+                Task::none()
+            }
+            Message::LookAtSearch if self.shown => {
+                operation::is_focused(SEARCH).map(Message::Typing)
+            }
+            Message::LookAtSearch => Task::none(),
+            Message::Typing(typing) => {
+                self.typing.store(typing && self.shown, Ordering::Relaxed);
+                Task::none()
+            }
+            Message::Theme(choice) => self.set_theme(choice),
+            Message::Open(state) => self.open(Some(state)),
+            Message::UseNormally => self.open(None),
+            Message::TogglePanel => self.toggle_panel(),
+            Message::SavePicture => match self.window {
+                Some(window) => window::screenshot(window).map(Message::Pictured),
+                None => Task::none(),
+            },
+            Message::Pictured(screenshot) => {
+                let name = picture_name(self.state(), choice(&self.app.theme()));
+                Task::perform(
+                    async move {
+                        let saved = tokio::task::spawn_blocking(move || {
+                            let folder = pictures_folder().ok_or(ErrorKind::NotFound)?;
+                            save_picture(&folder, &name, &without_panel(&screenshot))
+                        })
+                        .await;
+                        match saved {
+                            Ok(saved) => saved.map_err(|error| error.to_string()),
+                            Err(error) => Err(error.to_string()),
+                        }
+                    },
+                    Message::PictureSaved,
+                )
+            }
+            Message::PictureSaved(Ok(())) => self.notify("Salvato in Immagini\\gamepalate"),
+            Message::PictureSaved(Err(error)) => {
+                tracing::warn!("could not save the picture: {error}");
+                self.notify("Non è stato possibile salvare il PNG")
+            }
+            Message::HideNotice(id) => {
+                if self.notice.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                    self.notice = None;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn state(&self) -> Option<&'static State> {
+        self.state.and_then(|state| STATES.get(state))
+    }
+
+    fn numbered(&self, task: Task<app::Message>) -> Task<Message> {
+        let number = self.number;
+        task.map(move |message| Message::App(number, message))
+    }
+
+    /// A new app on new data, in `state` or on Discover. The one before goes away with all that
+    /// it started.
+    fn open(&mut self, state: Option<usize>) -> Task<Message> {
+        let chosen = state.and_then(|state| STATES.get(state));
+        let data = chosen.map_or(&REAL_DATA, |state| &state.data);
+        let folder = self
+            .session
+            .borrow_mut()
+            .open(data, choice(&self.app.theme()));
+        self.folder = match folder {
+            Ok(folder) => folder,
+            Err(error) => return self.notify(format!("I dati finti non si aprono: {error:#}")),
+        };
+
+        self.number += 1;
+        self.state = state;
+        self.notice = None;
+        let (app, task) = App::new(None, false);
+        self.app = app;
+        self.opening = true;
+        let mut tasks = vec![self.numbered(task), self.app_started()];
+        if let Some(state) = chosen {
+            for step in (state.steps)(&self.folder) {
+                tasks.push(self.send(step));
+            }
+        }
+        self.opening = false;
+
+        Task::batch(tasks)
+    }
+
+    /// What a new app has to know of a window that was there before it, and the answer to the
+    /// work it may have started by itself.
+    fn app_started(&mut self) -> Task<Message> {
+        let opening = std::mem::replace(&mut self.opening, true);
+        let mut tasks = Vec::new();
+        if self.window.is_some() {
+            tasks.push(self.send(app::Message::WindowFound(self.window)));
+        }
+        tasks.push(self.send(app::Message::Resized(self.app_size())));
+        if let Some(work) = work(&self.app) {
+            tasks.push(self.answer(work));
+        }
+        self.opening = opening;
+
+        Task::batch(tasks)
+    }
+
+    fn heard(&mut self, message: app::Message) -> Task<Message> {
+        if work_refused(&message) {
+            return Task::none();
+        }
+        let off = action_refused(&message);
+        let message = self.fitted(message);
+        if let app::Message::WindowFound(Some(window)) = message {
+            self.window = Some(window);
+        }
+        let task = self.send(message);
+
+        if off {
+            Task::batch([task, self.notify_off()])
+        } else {
+            task
+        }
+    }
+
+    fn send(&mut self, message: app::Message) -> Task<Message> {
+        let before = work(&self.app);
+        let task = self.app.update(message);
+        let mut task = self.numbered(task);
+
+        if let Some(started) = work(&self.app).filter(|&work| before != Some(work)) {
+            let answer = self.answer(started);
+            // The real import does not refuse: it would read the file
+            task = match started {
+                Work::Import => answer,
+                Work::Connect | Work::Download | Work::Prepare => Task::batch([task, answer]),
+            };
+        }
+        match take_opened() {
+            Some(target) => {
+                let line = format!("Nell'app vera si aprirebbe {}", target.display());
+                Task::batch([task, self.notify(line)])
+            }
+            None => task,
+        }
+    }
+
+    fn answer(&mut self, started: Work) -> Task<Message> {
+        match self.state().map_or(Answers::Never, |state| state.answers) {
+            Answers::Still(work, messages) if work == started => Task::batch(
+                messages()
+                    .into_iter()
+                    .map(|message| self.send(app::Message::Setup(message)))
+                    .collect::<Vec<_>>(),
+            ),
+            Answers::Path => {
+                let number = self.number;
+                Task::batch(path_replies(started, &self.folder).into_iter().map(
+                    |(after, reply)| {
+                        Task::perform(async move { tokio::time::sleep(after).await }, move |()| {
+                            Message::Reply(number, reply.clone())
+                        })
+                    },
+                ))
+            }
+            Answers::Still(..) | Answers::Never if self.opening => Task::none(),
+            Answers::Still(..) | Answers::Never => self.notify_off(),
+        }
+    }
+
+    fn reply(&mut self, reply: Reply) -> Task<Message> {
+        if let (Some(writes), Screen::Setup(setup)) = (reply.writes, &self.app.screen)
+            && let Err(error) = writes.write(&self.folder, setup)
+        {
+            return self.notify(format!("I dati finti non si scrivono: {error:#}"));
+        }
+        self.send(app::Message::Setup(reply.message))
+    }
+
+    /// The sizes of the window that the app asks for or is told are of its part only.
+    fn fitted(&mut self, message: app::Message) -> app::Message {
+        match message {
+            app::Message::Resized(size) => {
+                self.size = size;
+                app::Message::Resized(self.app_size())
+            }
+            app::Message::Library(library::Message::WindowResized(size)) => {
+                app::Message::Library(library::Message::WindowResized(app_size(size, self.shown)))
+            }
+            message => message,
+        }
+    }
+
+    fn app_size(&self) -> Size {
+        app_size(self.size, self.shown)
+    }
+
+    fn toggle_panel(&mut self) -> Task<Message> {
+        self.shown = !self.shown;
+        PANEL_SHOWN.store(self.shown, Ordering::Relaxed);
+        if !self.shown {
+            self.typing.store(false, Ordering::Relaxed);
+        }
+        let size = self.app_size();
+        let mut tasks = vec![self.send(app::Message::Resized(size))];
+        if matches!(self.app.screen, Screen::Library(_)) {
+            let resized = library::Message::WindowResized(size);
+            tasks.push(self.send(app::Message::Library(resized)));
+        }
+
+        Task::batch(tasks)
+    }
+
+    fn set_theme(&mut self, chosen: ThemeChoice) -> Task<Message> {
+        // The setup shows the theme on a page of its own, which has to agree
+        let page = match self.app.screen {
+            Screen::Setup(_) => self.send(app::Message::Setup(setup::Message::Theme(chosen))),
+            _ => Task::none(),
+        };
+        if choice(&self.app.theme()) == chosen {
+            return page;
+        }
+        Task::batch([page, self.send(app::Message::ToggleTheme)])
+    }
+
+    fn notify(&mut self, line: impl Into<String>) -> Task<Message> {
+        self.notices += 1;
+        let id = self.notices;
+        self.notice = Some((id, line.into()));
+
+        Task::perform(
+            async { tokio::time::sleep(NOTICE_DURATION).await },
+            move |()| Message::HideNotice(id),
+        )
+    }
+
+    fn notify_off(&mut self) -> Task<Message> {
+        self.notify(SteamError::Studio.to_string())
+    }
+
+    fn theme(&self) -> Theme {
+        self.app.theme()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let app = without_typing(self.app.subscription(), &self.typing)
+            .with(self.number)
+            .map(|(number, message)| Message::App(number, message));
+
+        Subscription::batch([app, event::listen_with(panel_event)])
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let number = self.number;
+        let app = self
+            .app
+            .view()
+            .map(move |message| Message::App(number, message));
+        let panel: Element<'_, Message> = if self.shown {
+            self.panel()
+        } else {
+            space().into()
+        };
+
+        // The key gives every app its own scrolls and fields, and the place in the row keeps
+        // them when the panel goes away
+        row![
+            panel,
+            keyed_column([(number, app)]).width(Fill).height(Fill)
+        ]
+        .into()
+    }
+
+    fn panel(&self) -> Element<'_, Message> {
+        let current = choice(&self.app.theme());
+        let head = column![
+            text_input("Cerca uno stato", &self.search)
+                .id(SEARCH)
+                .on_input(Message::Search)
+                .style(style::field)
+                .padding(8)
+                .size(font::NOTE_SIZE),
+            row![
+                label("Tema").width(LABEL_WIDTH),
+                container(row![
+                    theme_segment("Chiaro", ThemeChoice::Light, current),
+                    theme_segment("Scuro", ThemeChoice::Dark, current),
+                ])
+                .padding(1)
+                .style(style::vote_group),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        ]
+        .spacing(10)
+        .padding(12);
+
+        let actions = column![
+            action("Usa l'app normalmente", Message::UseNormally),
+            action("Ricomincia dal setup", Message::Open(WHOLE_SETUP)),
+            action("Salva PNG", Message::SavePicture),
+            action("Nascondi il pannello (F9)", Message::TogglePanel),
+        ]
+        .spacing(6)
+        .padding([10, 12]);
+
+        row![
+            container(
+                column![
+                    head,
+                    scrollable(self.states()).width(Fill).height(Fill),
+                    style::separator(),
+                    actions,
+                    style::separator(),
+                    self.about(),
+                ]
+                .width(Fill)
+                .height(Fill)
+            )
+            .width(Fill)
+            .height(Fill)
+            .style(style::top_bar),
+            container(space())
+                .width(1)
+                .height(Fill)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(theme.extended_palette().background.strong.color.into()),
+                    ..container::Style::default()
+                }),
+        ]
+        .width(PANEL_WIDTH)
+        .into()
+    }
+
+    fn states(&self) -> Element<'_, Message> {
+        let mut list = column![].width(Fill).padding(padding::bottom(12));
+        let mut group = "";
+        for (place, state) in found(&self.search) {
+            if state.group != group {
+                group = state.group;
+                list = list.push(
+                    container(text(group).font(font::BOLD).size(font::NOTE_SIZE))
+                        .padding(padding::all(12).bottom(4)),
+                );
+            }
+            let current = self.state == Some(place);
+            list = list.push(
+                button(text(state.name).size(font::NOTE_SIZE).font(weight(current)))
+                    .width(Fill)
+                    .padding(padding::vertical(5).left(20).right(12))
+                    .style(state_row(current))
+                    .on_press(Message::Open(place)),
+            );
+        }
+        if group.is_empty() {
+            list = list.push(container(label("Nessun risultato")).padding(12));
+        }
+
+        list.into()
+    }
+
+    /// The state in the app and what of it is made up, or for a while what the last action did.
+    fn about(&self) -> Element<'_, Message> {
+        let (name, how, more) = match self.state() {
+            Some(state) => (
+                format!("{} · {}", state.group, state.name),
+                state.how.label(),
+                state.note,
+            ),
+            None => (NORMAL_USE.to_string(), "Dati finti", None),
+        };
+
+        let name = text(name).font(font::SEMIBOLD).size(font::NOTE_SIZE);
+        let about = match &self.notice {
+            Some((_, line)) => column![
+                name,
+                text(line)
+                    .size(font::NOTE_SIZE)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .style(style::accent),
+            ],
+            None => column![name, label(how)].push(more.map(label)),
+        };
+
+        // Always as tall, so that the buttons above stay where they are
+        about
+            .spacing(4)
+            .padding([10, 12])
+            .width(Fill)
+            .height(ABOUT_HEIGHT)
+            .into()
+    }
+}
+
+fn label<'a>(line: &'a str) -> text::Text<'a> {
+    text(line).size(font::NOTE_SIZE).style(style::muted)
+}
+
+fn weight(current: bool) -> Font {
+    if current {
+        font::SEMIBOLD
+    } else {
+        font::REGULAR
+    }
+}
+
+fn theme_segment<'a>(
+    name: &'a str,
+    choice: ThemeChoice,
+    current: ThemeChoice,
+) -> Element<'a, Message> {
+    let place = match choice {
+        ThemeChoice::Light => style::Segment::First,
+        ThemeChoice::Dark => style::Segment::Last,
+    };
+    button(
+        text(name)
+            .size(font::NOTE_SIZE)
+            .font(weight(choice == current))
+            .width(Fill)
+            .align_x(Center),
+    )
+    .width(Fill)
+    .padding([5, 8])
+    .style(style::segment(choice == current, place))
+    .on_press(Message::Theme(choice))
+    .into()
+}
+
+fn action<'a>(name: &'a str, message: Message) -> Element<'a, Message> {
+    button(text(name).size(font::NOTE_SIZE))
+        .width(Fill)
+        .padding([6, 10])
+        .style(style::outlined)
+        .on_press(message)
+        .into()
+}
+
+fn state_row(current: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let row = style::list_row(false)(theme, status);
+        if !current {
+            return row;
+        }
+        let palette = theme.extended_palette();
+        button::Style {
+            background: Some(
+                palette::mix(
+                    palette.background.base.color,
+                    palette.primary.base.color,
+                    0.18,
+                )
+                .into(),
+            ),
+            border: Border {
+                radius: border::radius(0),
+                ..Border::default()
+            },
+            ..row
+        }
+    }
+}
+
+fn found(search: &str) -> impl Iterator<Item = (usize, &'static State)> {
+    let search = search.trim().to_lowercase();
+    STATES.iter().enumerate().filter(move |(_, state)| {
+        format!("{} {}", state.group, state.name)
+            .to_lowercase()
+            .contains(&search)
+    })
+}
+
+fn app_size(window: Size, panel: bool) -> Size {
+    let panel = if panel { PANEL_WIDTH } else { 0.0 };
+    Size::new((window.width - panel).max(0.0), window.height)
+}
+
+/// The picture of the app alone.
+pub(crate) fn without_panel(screenshot: &Screenshot) -> Cow<'_, Screenshot> {
+    if PANEL_SHOWN.load(Ordering::Relaxed)
+        && let Some(cropped) = crop_left(screenshot, PANEL_WIDTH)
+    {
+        return Cow::Owned(cropped);
+    }
+    Cow::Borrowed(screenshot)
+}
+
+/// Without `left` logical pixels, or nothing when the picture has no more than those.
+fn crop_left(screenshot: &Screenshot, left: f32) -> Option<Screenshot> {
+    let x = (left * screenshot.scale_factor).round() as u32;
+    screenshot
+        .crop(Rectangle {
+            x,
+            y: 0,
+            width: screenshot.size.width.checked_sub(x)?,
+            height: screenshot.size.height,
+        })
+        .ok()
+}
+
+fn picture_name(state: Option<&State>, theme: ThemeChoice) -> String {
+    let state = state.map_or(NORMAL_USE.to_string(), |state| {
+        format!("{} {}", state.group, state.name)
+    });
+    let theme = match theme {
+        ThemeChoice::Light => "chiaro",
+        ThemeChoice::Dark => "scuro",
+    };
+    let words: Vec<String> = format!("{state} {theme}")
+        .to_lowercase()
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    words.join("-")
+}
+
+/// A file that is there already stays: the new one has a number.
+fn save_picture(folder: &Path, name: &str, picture: &Screenshot) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let (mut file, path) = new_file(folder, name)?;
+    let written = image::write_buffer_with_format(
+        &mut file,
+        &picture.rgba,
+        picture.size.width,
+        picture.size.height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    );
+
+    written.map_err(|error| {
+        let _ = fs::remove_file(path);
+        io::Error::other(error)
+    })
+}
+
+fn new_file(folder: &Path, name: &str) -> io::Result<(File, PathBuf)> {
+    let mut number = 1;
+    loop {
+        let path = folder.join(match number {
+            1 => format!("{name}.png"),
+            _ => format!("{name}-{number}.png"),
+        });
+        match File::create_new(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_refusal(error: &str) -> bool {
+    error.contains(&SteamError::Studio.to_string())
+}
+
+/// The refusal of a work of the setup, which gets the answer of the state instead.
+fn work_refused(message: &app::Message) -> bool {
+    match message {
+        app::Message::Setup(
+            setup::Message::Connected(Err(error))
+            | setup::Message::Downloaded(Err(error))
+            | setup::Message::Prepared(Err(error)),
+        ) => is_refusal(error),
+        _ => false,
+    }
+}
+
+/// The refusal of an action of the open app, which shows it where it shows its errors.
+fn action_refused(message: &app::Message) -> bool {
+    match message {
+        app::Message::Refreshed(app::Start::Button, Err(error))
+        | app::Message::NewVersionChecked(Err(error))
+        | app::Message::Settings(settings::Message::Saved(_, Err(error))) => is_refusal(error),
+        _ => false,
+    }
+}
+
+/// F9 works wherever the focus is, and every click or key may move it to the search or away.
+fn panel_event(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::F9),
+            repeat: false,
+            ..
+        }) => Some(Message::TogglePanel),
+        Event::Keyboard(keyboard::Event::KeyPressed { .. })
+        | Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(Message::LookAtSearch),
+        _ => None,
+    }
+}
+
+/// The subscription of the app, deaf to the keyboard while `typing`.
+fn without_typing<T: 'static>(
+    subscription: Subscription<T>,
+    typing: &Arc<AtomicBool>,
+) -> Subscription<T> {
+    Subscription::batch(
+        recipes::into_recipes(subscription)
+            .into_iter()
+            .map(|recipe| {
+                recipes::from_recipe(Deaf {
+                    recipe,
+                    typing: Arc::clone(typing),
+                })
+            }),
+    )
+}
+
+struct Deaf<T> {
+    recipe: Box<dyn Recipe<Output = T>>,
+    typing: Arc<AtomicBool>,
+}
+
+impl<T: 'static> Recipe for Deaf<T> {
+    type Output = T;
+
+    fn hash(&self, state: &mut Hasher) {
+        self.recipe.hash(state);
+    }
+
+    fn stream(self: Box<Self>, input: EventStream) -> BoxStream<'static, T> {
+        let typing = self.typing;
+        let heard = input.filter(move |event| {
+            let key = matches!(
+                event,
+                recipes::Event::Interaction {
+                    event: Event::Keyboard(_),
+                    ..
+                }
+            );
+            future::ready(!(key && typing.load(Ordering::Relaxed)))
+        });
+        self.recipe.stream(Box::pin(heard))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gamepalate_app::setup::Part;
+    use iced::futures::{executor::block_on, stream};
+
+    use super::*;
+    use crate::{
+        screen::setup::Page,
+        studio_data::alone,
+        studio_states::{app_setup, path_replies},
+    };
+
+    fn studio() -> Studio {
+        let mut session = Session::start().unwrap();
+        let folder = session.open(&REAL_DATA, ThemeChoice::Light).unwrap();
+        Studio::new(Rc::new(RefCell::new(session)), folder).0
+    }
+
+    fn place(name: &str) -> usize {
+        STATES.iter().position(|state| state.name == name).unwrap()
+    }
+
+    fn setup_message(studio: &mut Studio, message: setup::Message) {
+        let number = studio.number;
+        let _ = studio.update(Message::App(number, app::Message::Setup(message)));
+    }
+
+    #[test]
+    fn every_state_arrives_in_light_and_dark() {
+        if !alone("studio::tests::every_state_arrives_in_light_and_dark") {
+            return;
+        }
+        let mut studio = studio();
+
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let _ = studio.update(Message::Theme(theme));
+            for (place, state) in STATES.iter().enumerate() {
+                let _ = studio.update(Message::Open(place));
+
+                assert!((state.arrived)(&studio.app), "{} {theme:?}", state.name);
+                assert_eq!(choice(&studio.app.theme()), theme, "{}", state.name);
+                assert_eq!(studio.notice, None, "{}", state.name);
+                let _ = studio.view();
+            }
+        }
+        assert_eq!(
+            STATES.iter().filter(|it| it.group == "Primo avvio").count(),
+            26
+        );
+    }
+
+    #[test]
+    fn the_theme_changes_inside_a_state() {
+        if !alone("studio::tests::the_theme_changes_inside_a_state") {
+            return;
+        }
+        let mut studio = studio();
+        let rejected = place("Chiave rifiutata");
+        let _ = studio.update(Message::Open(rejected));
+
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let _ = studio.update(Message::Theme(theme));
+            assert_eq!(choice(&studio.app.theme()), theme);
+            assert!((STATES[rejected].arrived)(&studio.app));
+        }
+
+        let _ = studio.update(Message::UseNormally);
+        assert!(matches!(studio.app.screen, Screen::Discover(_)));
+        let _ = studio.update(Message::Theme(ThemeChoice::Dark));
+        assert_eq!(choice(&studio.app.theme()), ThemeChoice::Dark);
+    }
+
+    /// The replies come from tasks, which only a window runs: here they are handed over.
+    fn reply_to_work(studio: &mut Studio) {
+        while let Some(started) = work(&studio.app) {
+            for (_, reply) in path_replies(started, &studio.folder) {
+                let _ = studio.update(Message::Reply(studio.number, reply));
+            }
+            assert_ne!(work(&studio.app), Some(started), "it never ends");
+        }
+    }
+
+    fn page(studio: &Studio) -> Page {
+        app_setup(&studio.app).unwrap().page
+    }
+
+    #[test]
+    fn the_whole_setup_ends_in_discover() {
+        if !alone("studio::tests::the_whole_setup_ends_in_discover") {
+            return;
+        }
+        // Discover starts a timer as soon as it opens
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        for import in [false, true] {
+            let mut studio = studio();
+            let _ = studio.update(Message::Open(WHOLE_SETUP));
+            assert_eq!(page(&studio), Page::Welcome);
+            setup_message(&mut studio, setup::Message::Continue);
+            setup_message(&mut studio, setup::Message::Continue);
+            assert_eq!(page(&studio), Page::ThisPc);
+            setup_message(&mut studio, setup::Message::ThisPcAccounts(true));
+            let accounts = setup::save_this_pc(&studio.folder, true, false);
+            assert_eq!(accounts.as_ref().map(Vec::len), Ok(3));
+            setup_message(&mut studio, setup::Message::ThisPcSaved(accounts));
+            assert_eq!(page(&studio), Page::Account);
+            setup_message(&mut studio, setup::Message::Continue);
+            setup_message(&mut studio, setup::Message::Key("INVENTED".to_string()));
+            setup_message(&mut studio, setup::Message::Enter);
+            assert_eq!(work(&studio.app), Some(Work::Connect));
+            reply_to_work(&mut studio);
+            assert_eq!(page(&studio), Page::Region);
+            setup_message(&mut studio, setup::Message::Continue);
+            assert_eq!(page(&studio), Page::Catalog);
+
+            if import {
+                let dropped = setup::Message::Import("D:/not/read.sqlite".into());
+                setup_message(&mut studio, dropped);
+                reply_to_work(&mut studio);
+                let first_run = &app_setup(&studio.app).unwrap().first_run;
+                assert_eq!(first_run.catalog, Part::Present);
+            }
+            setup_message(&mut studio, setup::Message::Enter);
+            reply_to_work(&mut studio);
+
+            assert!(matches!(studio.app.screen, Screen::Discover(_)));
+            assert_eq!(studio.notice, None);
+        }
+    }
+
+    #[test]
+    fn the_answers_to_an_app_before_this_one_are_dropped() {
+        if !alone("studio::tests::the_answers_to_an_app_before_this_one_are_dropped") {
+            return;
+        }
+        let mut studio = studio();
+        let checking = place("Chiave, verifica in corso");
+        let _ = studio.update(Message::Open(checking));
+        let old = studio.number;
+        let _ = studio.update(Message::Open(checking));
+
+        let error = setup::Message::Connected(Err("too late".to_string()));
+        let late = app::Message::Setup(error.clone());
+        let _ = studio.update(Message::App(old, late.clone()));
+        let reply = Reply {
+            writes: None,
+            message: error,
+        };
+        let _ = studio.update(Message::Reply(old, reply));
+        assert_eq!(work(&studio.app), Some(Work::Connect));
+
+        let _ = studio.update(Message::App(studio.number, late));
+        assert_eq!(work(&studio.app), None);
+    }
+
+    #[test]
+    fn a_work_out_of_the_state_is_off_and_its_refusal_is_dropped() {
+        if !alone("studio::tests::a_work_out_of_the_state_is_off_and_its_refusal_is_dropped") {
+            return;
+        }
+        let mut studio = studio();
+        let _ = studio.update(Message::Open(place("Catalogo, prima di scaricare")));
+
+        setup_message(&mut studio, setup::Message::Download);
+        let refusal = SteamError::Studio.to_string();
+        assert_eq!(studio.notice.as_ref().unwrap().1, refusal);
+
+        setup_message(&mut studio, setup::Message::Downloaded(Err(refusal)));
+        assert_eq!(work(&studio.app), Some(Work::Download));
+
+        setup_message(&mut studio, setup::Message::OpenPrivacy);
+        let line = &studio.notice.as_ref().unwrap().1;
+        assert!(line.starts_with("Nell'app vera si aprirebbe https://"));
+    }
+
+    #[test]
+    fn the_app_gets_the_sizes_without_the_panel() {
+        if !alone("studio::tests::the_app_gets_the_sizes_without_the_panel") {
+            return;
+        }
+        let mut studio = studio();
+        let window = Size::new(1600.0, 900.0);
+        let resized = |message| match message {
+            app::Message::Resized(size)
+            | app::Message::Library(library::Message::WindowResized(size)) => size,
+            _ => panic!("not a size"),
+        };
+
+        let message = studio.fitted(app::Message::Resized(window));
+        assert_eq!(resized(message), Size::new(1320.0, 900.0));
+        let library = || app::Message::Library(library::Message::WindowResized(window));
+        let message = studio.fitted(library());
+        assert_eq!(resized(message), Size::new(1320.0, 900.0));
+
+        let _ = studio.update(Message::TogglePanel);
+        assert_eq!(studio.app_size(), window);
+        let message = studio.fitted(library());
+        assert_eq!(resized(message), window);
+    }
+
+    #[test]
+    fn the_window_leaves_the_app_the_size_it_has_today() {
+        let (app, tools) = (window_settings(None), window());
+
+        assert_eq!(app_size(tools.size, true), app.size);
+        assert_eq!(
+            app_size(tools.min_size.unwrap(), true),
+            app.min_size.unwrap()
+        );
+    }
+
+    /// Each pixel has the number of its column.
+    fn screenshot(width: u32, height: u32, scale: f32) -> Screenshot {
+        let row = (0..width).flat_map(|x| [(x % 256) as u8, (x / 256) as u8, 0, 255]);
+        let rgba: Vec<u8> = row
+            .clone()
+            .cycle()
+            .take((width * height * 4) as usize)
+            .collect();
+        Screenshot::new(rgba, Size::new(width, height), scale)
+    }
+
+    #[test]
+    fn the_panel_is_cut_from_a_picture_in_physical_pixels() {
+        for (scale, left) in [(1.0, 280), (1.25, 350), (1.5, 420)] {
+            let cropped = crop_left(&screenshot(1000, 2, scale), PANEL_WIDTH).unwrap();
+
+            assert_eq!(cropped.size, Size::new(1000 - left, 2));
+            assert_eq!(cropped.scale_factor, scale);
+            let first = u32::from(cropped.rgba[0]) + 256 * u32::from(cropped.rgba[1]);
+            assert_eq!(first, left);
+        }
+        assert!(crop_left(&screenshot(200, 2, 1.0), PANEL_WIDTH).is_none());
+    }
+
+    #[test]
+    fn the_blurred_page_has_no_panel() {
+        PANEL_SHOWN.store(true, Ordering::Relaxed);
+        let blurred = app::backdrop::blur(&screenshot(1020, 300, 1.5), 40.0);
+
+        let iced::widget::image::Handle::Rgba { width, height, .. } = blurred.handle else {
+            panic!("the blurred picture should be raw pixels");
+        };
+        assert_eq!((width, height), (600 / 4, 240 / 4));
+    }
+
+    fn event(event: Event) -> recipes::Event {
+        recipes::Event::Interaction {
+            window: window::Id::unique(),
+            event,
+            status: event::Status::Ignored,
+        }
+    }
+
+    #[test]
+    fn typing_in_the_search_sends_no_keys_to_the_app() {
+        let key = Key::Named(Named::Enter);
+        let pressed = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        });
+        let events_of = |typing: bool| -> usize {
+            let typing = Arc::new(AtomicBool::new(typing));
+            let app = Subscription::batch([
+                keyboard::listen().map(|_| ()),
+                setup::Setup::subscription().map(|_| ()),
+            ]);
+            recipes::into_recipes(without_typing(app, &typing))
+                .into_iter()
+                .map(|recipe| {
+                    let events = [
+                        event(pressed.clone()),
+                        event(Event::Window(window::Event::FilesHoveredLeft)),
+                    ];
+                    block_on(recipe.stream(Box::pin(stream::iter(events))).count())
+                })
+                .sum()
+        };
+
+        // The key twice and the file, or the file alone
+        assert_eq!(events_of(false), 3);
+        assert_eq!(events_of(true), 1);
+    }
+
+    #[test]
+    fn the_search_finds_names_and_groups() {
+        assert_eq!(found("").count(), STATES.len());
+        assert_eq!(found(" primo AVVIO chiave").count(), 3);
+        assert_eq!(found("xyz").count(), 0);
+    }
+
+    #[test]
+    fn a_picture_has_the_name_of_its_state_and_never_replaces_another() {
+        let state = &STATES[place("Chiave, vuota")];
+        let name = picture_name(Some(state), ThemeChoice::Dark);
+        assert_eq!(name, "primo-avvio-chiave-vuota-scuro");
+        assert_eq!(picture_name(None, ThemeChoice::Light), "uso-normale-chiaro");
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("gamepalate");
+        for _ in 0..2 {
+            save_picture(&folder, &name, &screenshot(30, 20, 1.0)).unwrap();
+        }
+        let second = image::ImageReader::open(folder.join(format!("{name}-2.png"))).unwrap();
+        assert_eq!(second.into_dimensions().unwrap(), (30, 20));
+        assert!(folder.join(format!("{name}.png")).is_file());
+    }
+}

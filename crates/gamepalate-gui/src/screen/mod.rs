@@ -1,14 +1,11 @@
+#[cfg(feature = "studio")]
+use std::{cell::RefCell, ffi::OsString};
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
     io::{self, ErrorKind, Write},
     path::Path,
     time::Duration,
-};
-#[cfg(feature = "studio")]
-use std::{
-    ffi::OsString,
-    sync::{Mutex, PoisonError},
 };
 
 use gamepalate_app::NEW_FAMILIES_FILE;
@@ -78,7 +75,7 @@ pub(crate) fn open(target: impl AsRef<OsStr>) {
     let target = target.as_ref();
     #[cfg(feature = "studio")]
     {
-        *OPENED.lock().unwrap_or_else(PoisonError::into_inner) = Some(target.to_os_string());
+        OPENED.set(Some(target.to_os_string()));
         return;
     }
 
@@ -87,14 +84,14 @@ pub(crate) fn open(target: impl AsRef<OsStr>) {
     }
 }
 
-/// What the app wanted to open last, for the design tools to show.
 #[cfg(feature = "studio")]
-static OPENED: Mutex<Option<OsString>> = Mutex::new(None);
+thread_local! {
+    static OPENED: RefCell<Option<OsString>> = const { RefCell::new(None) };
+}
 
 #[cfg(feature = "studio")]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn take_opened() -> Option<OsString> {
-    OPENED.lock().unwrap_or_else(PoisonError::into_inner).take()
+    OPENED.take()
 }
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);

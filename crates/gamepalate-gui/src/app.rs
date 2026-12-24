@@ -70,8 +70,8 @@ const NOTICE_DURATION: Duration = Duration::from_secs(12);
 
 pub struct App {
     gamepalate: Option<Arc<Gamepalate>>,
-    screen: Screen,
-    theme: Theme,
+    pub(crate) screen: Screen,
+    pub(crate) theme: Theme,
     window: Option<window::Id>,
     maximized: bool,
     size: Size,

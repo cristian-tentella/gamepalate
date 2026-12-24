@@ -114,7 +114,7 @@ const KEY_WARNING: &str =
     "Only accounts with Steam Guard on and at least $5 spent in the store can get a key";
 const KEY_KEYRING_NOTE: &str = "Saved in the system keyring";
 const WARNING: char = '\u{E002}';
-const KEY_REJECTED: &str = "Steam rejected the key. Check that you copied all of it.";
+pub(crate) const KEY_REJECTED: &str = "Steam rejected the key. Check that you copied all of it.";
 const NO_PROFILE: &str = "Steam has no profile at that address. Check the name after /id/.";
 const PREVIEW_WIDTH: f32 = 300.0;
 const PREVIEW_HEIGHT: f32 = 180.0;
@@ -125,16 +125,16 @@ const PREVIEW_BORDER: f32 = 2.0;
 pub(crate) mod accounts;
 
 pub struct Setup {
-    first_run: FirstRun,
+    pub(crate) first_run: FirstRun,
     error: Option<String>,
-    page: Page,
-    account: Account,
-    accounts: Accounts,
+    pub(crate) page: Page,
+    pub(crate) account: Account,
+    pub(crate) accounts: Accounts,
     this_pc: ThisPc,
     region: RegionChoice,
-    download: Download,
-    import: Import,
-    ready: Option<Ready>,
+    pub(crate) download: Download,
+    pub(crate) import: Import,
+    pub(crate) ready: Option<Ready>,
     covers: Option<Arc<Covers>>,
     played: Vec<Played>,
     theme: ThemeChoice,
@@ -156,7 +156,7 @@ enum Cover {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Page {
+pub(crate) enum Page {
     Welcome,
     Theme,
     ThisPc,
@@ -204,24 +204,24 @@ impl Primary {
 }
 
 #[derive(Debug)]
-enum Ready {
+pub(crate) enum Ready {
     Preparing,
     Empty { min_hours: f64 },
     Failed(String),
 }
 
 #[derive(Debug, Default)]
-struct Download {
-    running: bool,
-    tracker: Tracker,
-    error: Option<String>,
+pub(crate) struct Download {
+    pub(crate) running: bool,
+    pub(crate) tracker: Tracker,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Debug, Default)]
-struct Import {
-    running: bool,
-    hovering: bool,
-    result: Option<Result<ImportedCatalog, String>>,
+pub(crate) struct Import {
+    pub(crate) running: bool,
+    pub(crate) hovering: bool,
+    pub(crate) result: Option<Result<ImportedCatalog, String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,11 +324,11 @@ impl RegionChoice {
 }
 
 #[derive(Debug, Default)]
-struct Account {
-    steam_id: String,
-    key: String,
-    connecting: bool,
-    error: Option<String>,
+pub(crate) struct Account {
+    pub(crate) steam_id: String,
+    pub(crate) key: String,
+    pub(crate) connecting: bool,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1769,7 +1769,7 @@ fn answered(dir: &std::path::Path, accounts: bool, hours: bool) -> Result<(), St
     answer_steam_client(dir, hours).map_err(|error| error_chain(&error))
 }
 
-fn save_this_pc(
+pub(crate) fn save_this_pc(
     dir: &std::path::Path,
     accounts: bool,
     hours: bool,
@@ -1982,7 +1982,7 @@ fn can_import(place: Option<ImportPlace>, import: &Import) -> bool {
     place.is_some() && !import.running
 }
 
-fn import_error_text(error: &CatalogFileError) -> String {
+pub(crate) fn import_error_text(error: &CatalogFileError) -> String {
     match error {
         CatalogFileError::NotACatalog(_) => error.to_string(),
         _ => error_chain(error),

@@ -89,6 +89,16 @@ pub enum CatalogFileError {
     },
 }
 
+#[cfg(feature = "studio")]
+pub mod studio {
+    use std::path::PathBuf;
+
+    /// Where the pictures of the states go: the only real folder the tools write in.
+    pub fn pictures_folder() -> Option<PathBuf> {
+        dirs::picture_dir().map(|dir| dir.join("gamepalate"))
+    }
+}
+
 #[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub fn export_folder(data_dir: &Path) -> PathBuf {
     #[cfg(feature = "studio")]

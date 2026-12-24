@@ -9,7 +9,8 @@ use std::{
 use anyhow::Context as _;
 use gamepalate_app::{
     AppId, Currency, Discount, GuiSettings, Price, Region, ReleasePrecision, Reviews, SteamId,
-    TagId, Timestamp, UpcomingGame, Vote, VoteKind,
+    TagId, ThemeChoice, Timestamp, UpcomingGame, Vote, VoteKind,
+    catalog_file::{ArchiveImport, ImportedCatalog},
     studio::{PREFIX, use_data_dir, use_key, use_root, use_steam_client},
 };
 use gamepalate_core::{
@@ -21,8 +22,11 @@ use gamepalate_core::{
 };
 use gamepalate_store::{
     catalog::write_catalog,
-    config::{save_region, save_steam_client_accounts, save_steam_client_hours, save_steam_id},
-    gui::save_gui_settings,
+    config::{
+        load_config, save_region, save_steam_client_accounts, save_steam_client_hours,
+        save_steam_id,
+    },
+    gui::{load_gui_settings, save_gui_settings},
     lists::save_lists,
     playtime::PLAYTIME_FILE,
     signals::save_reading,
@@ -31,9 +35,9 @@ use gamepalate_store::{
 
 // Public data of the store, one row each: the kind of row, then its fields between tabs.
 const GAMES: &str = include_str!("studio_games.txt");
-const STEAM_ID: SteamId = SteamId(76_561_198_000_000_000);
+pub(crate) const STEAM_ID: SteamId = SteamId(76_561_198_000_000_000);
 const ACCOUNT_ID_BASE: u64 = 76_561_197_960_265_728;
-const API_KEY: &str = "00000000000000000000000000000000";
+pub(crate) const API_KEY: &str = "00000000000000000000000000000000";
 
 const LOCK_FILE: &str = "in-uso.lock";
 // Another tool that is starting has its folder before its lock
@@ -130,6 +134,33 @@ pub(crate) const ALL_VOTED: Profile = Profile {
     ..FULL
 };
 
+/// What the app finds when it opens.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Data {
+    Ready(&'static Profile),
+    Setup(Unfinished),
+}
+
+/// A data folder that the setup has not finished yet.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unfinished {
+    /// The accounts of the Steam client, or none without the client.
+    pub steam_client: Option<usize>,
+    /// Whether the Steam ID and the key are saved.
+    pub account: bool,
+    pub signals: bool,
+    pub catalog: FakeCatalog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FakeCatalog {
+    Missing,
+    /// The archive has an update that stopped halfway.
+    Interrupted,
+    Broken,
+    Whole,
+}
+
 /// The folder of this run, with everything the tool writes. It goes away with the session.
 pub(crate) struct Session {
     // Before `dir`: its file must be closed when the folder is deleted
@@ -157,16 +188,37 @@ impl Session {
         })
     }
 
-    /// Writes a new data folder for `profile` and makes it the one the app opens.
-    pub fn open(&mut self, profile: &Profile) -> anyhow::Result<PathBuf> {
+    /// Writes a new data folder and makes it the one the app opens.
+    pub fn open(&mut self, data: &Data, theme: ThemeChoice) -> anyhow::Result<PathBuf> {
         self.folders += 1;
         let folder = self.dir.path().join(format!("dati-{}", self.folders));
-        write_data_folder(&folder, profile, now())?;
+        let (steam_client, key) = match data {
+            Data::Ready(profile) => {
+                write_data_folder(&folder, profile, now())?;
+                (Some(1), true)
+            }
+            Data::Setup(unfinished) => {
+                write_unfinished_folder(&folder, unfinished, now())?;
+                (unfinished.steam_client, unfinished.account)
+            }
+        };
+        let gui = folder.join("gui.toml");
+        let settings = GuiSettings {
+            theme,
+            ..load_gui_settings(&gui)
+        };
+        save_gui_settings(&gui, &settings)?;
 
-        let steam = self.dir.path().join(format!("steam-{}", self.folders));
-        write_steam_client(&steam, 1)?;
-        use_steam_client(vec![steam]);
-        use_key(Some(API_KEY));
+        let steam = match steam_client {
+            Some(accounts) => {
+                let steam = self.dir.path().join(format!("steam-{}", self.folders));
+                write_steam_client(&steam, accounts)?;
+                vec![steam]
+            }
+            None => Vec::new(),
+        };
+        use_steam_client(steam);
+        use_key(key.then_some(API_KEY));
         use_data_dir(&folder);
 
         Ok(folder)
@@ -250,8 +302,85 @@ pub(crate) fn write_data_folder(
     save_steam_client_accounts(&config, true)?;
 
     fs::write(dir.join(PLAYTIME_FILE), playtime_file(&store.games))?;
-    write_completed_update(dir, now)?;
-    let upcoming = store.upcoming.into_iter().take(profile.upcoming).collect();
+    write_store(dir, store, profile.upcoming, Region::ITALY, now)
+}
+
+fn write_unfinished_folder(
+    dir: &Path,
+    unfinished: &Unfinished,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    fs::create_dir_all(dir)?;
+    if unfinished.account {
+        save_steam_id(&dir.join("config.toml"), STEAM_ID)?;
+    }
+    if unfinished.signals {
+        add_signals(dir)?;
+    }
+    match unfinished.catalog {
+        FakeCatalog::Missing => {}
+        FakeCatalog::Interrupted => {
+            write_interrupted_update(dir, now)?;
+        }
+        FakeCatalog::Broken => fs::write(dir.join("catalog.sqlite"), "not a catalog")?,
+        FakeCatalog::Whole => add_catalog(dir)?,
+    }
+
+    Ok(())
+}
+
+/// What a connection to Steam leaves in the data folder.
+pub(crate) fn add_account(dir: &Path, steam_id: SteamId) -> anyhow::Result<()> {
+    save_steam_id(&dir.join("config.toml"), steam_id)?;
+    use_key(Some(API_KEY));
+    add_signals(dir)
+}
+
+fn add_signals(dir: &Path) -> anyhow::Result<()> {
+    let now = now();
+    let picks = Picks::new(&Store::read(now)?, &FULL);
+    save_reading(&dir.join("signals.json"), &reading(&picks, now))?;
+
+    Ok(())
+}
+
+/// What a finished download leaves in the data folder.
+pub(crate) fn add_catalog(dir: &Path) -> anyhow::Result<()> {
+    let now = now();
+    let store = Store::read(now)?;
+    fs::write(dir.join(PLAYTIME_FILE), playtime_file(&store.games))?;
+    let update = dir.join("archive").join("000001");
+    if update.exists() {
+        fs::remove_dir_all(&update)?;
+    }
+
+    write_store(dir, store, FULL.upcoming, region_of(dir), now)
+}
+
+/// What the setup says of the file made by `add_catalog`.
+pub(crate) fn imported_catalog(dir: &Path) -> anyhow::Result<ImportedCatalog> {
+    let now = now();
+    Ok(ImportedCatalog {
+        games: Store::read(now)?.games.len(),
+        prices_at: now,
+        region: region_of(dir),
+        archive: ArchiveImport::Imported { updates: 1 },
+    })
+}
+
+fn region_of(dir: &Path) -> Region {
+    load_config(&dir.join("config.toml")).map_or(Region::ITALY, |config| config.region)
+}
+
+fn write_store(
+    dir: &Path,
+    store: Store,
+    upcoming: usize,
+    region: Region,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    write_completed_update(dir, region, now)?;
+    let upcoming = store.upcoming.into_iter().take(upcoming).collect();
     let catalog = Catalog::new(
         store.games,
         store.tags,
@@ -259,7 +388,7 @@ pub(crate) fn write_data_folder(
         Freshness {
             prices_updated_at: now,
             tags_updated_at: now,
-            region: Region::ITALY,
+            region,
         },
         Currency::italian(),
     )
@@ -270,7 +399,7 @@ pub(crate) fn write_data_folder(
 }
 
 // Without a finished update in the archive the app says the Catalog was never updated.
-fn write_completed_update(dir: &Path, now: Timestamp) -> anyhow::Result<()> {
+fn write_completed_update(dir: &Path, region: Region, now: Timestamp) -> anyhow::Result<()> {
     let update = dir.join("archive").join("000001");
     fs::create_dir_all(&update)?;
     let at = iso(now)?;
@@ -278,8 +407,21 @@ fn write_completed_update(dir: &Path, now: Timestamp) -> anyhow::Result<()> {
     fs::write(
         update.join("update.json"),
         format!(
-            r#"{{"startedAt":"{at}","full":true,"region":"IT","nextExpiry":"{expiry}","completedAt":"{at}"}}"#
+            r#"{{"startedAt":"{at}","full":true,"region":"{region}","nextExpiry":"{expiry}","completedAt":"{at}"}}"#
         ),
+    )?;
+
+    Ok(())
+}
+
+fn write_interrupted_update(dir: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let update = dir.join("archive").join("000001");
+    fs::create_dir_all(&update)?;
+    let region = region_of(dir);
+    let at = iso(Timestamp(now.0 - HOUR_MS))?;
+    fs::write(
+        update.join("update.json"),
+        format!(r#"{{"startedAt":"{at}","full":true,"region":"{region}"}}"#),
     )?;
 
     Ok(())
@@ -691,6 +833,26 @@ fn playtime_file(games: &[Game]) -> Vec<u8> {
     file
 }
 
+/// The folder and the key are one for the whole process: a test that changes them runs again
+/// in a process of its own, and here only sees how it went.
+#[cfg(test)]
+pub(crate) fn alone(test: &str) -> bool {
+    const ALONE: &str = "GAMEPALATE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use gamepalate_app::{
@@ -867,15 +1029,21 @@ mod tests {
         assert!(used.exists() && other.exists());
     }
 
-    // The folder of the process is one, so this is one test.
     #[test]
     fn a_session_opens_its_folders_and_deletes_them() {
+        if !alone("studio_data::tests::a_session_opens_its_folders_and_deletes_them") {
+            return;
+        }
         let mut session = Session::start().unwrap();
         let root = session.dir.path().to_path_buf();
         assert_eq!(gamepalate_app::studio::root(), root);
 
-        let first = session.open(&FULL).unwrap();
-        let second = session.open(&EMPTY).unwrap();
+        let first = session
+            .open(&Data::Ready(&FULL), ThemeChoice::Dark)
+            .unwrap();
+        let second = session
+            .open(&Data::Ready(&EMPTY), ThemeChoice::Dark)
+            .unwrap();
 
         assert!(first != second && second.starts_with(&root));
         assert_eq!(FirstRun::check(None).data_dir, Some(second.clone()));

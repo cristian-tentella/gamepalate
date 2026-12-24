@@ -59,7 +59,7 @@ pub(crate) fn theme(choice: ThemeChoice) -> Theme {
     }
 }
 
-pub(super) fn choice(theme: &Theme) -> ThemeChoice {
+pub(crate) fn choice(theme: &Theme) -> ThemeChoice {
     if is_dark(theme) {
         ThemeChoice::Dark
     } else {

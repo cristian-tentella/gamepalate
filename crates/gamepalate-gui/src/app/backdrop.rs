@@ -20,6 +20,8 @@ pub struct Blurred {
 
 /// The part of the window below `top`, in logical pixels, shrunk and blurred.
 pub fn blur(screenshot: &Screenshot, top: f32) -> Blurred {
+    #[cfg(feature = "studio")]
+    let screenshot = &crate::studio::without_panel(screenshot);
     let below = below_the_bar(screenshot, top);
     let start = below.y as usize * below.width as usize * 4;
     let (small, small_width, small_height) =
