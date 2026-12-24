@@ -26,7 +26,7 @@ use crate::{
     font, format,
     new_version::{NewVersions, Offer},
     screen::{
-        Toasts, open,
+        Toasts, open, path_text,
         setup::{
             Country, PRIVACY_PAGE,
             accounts::{self, Accounts},
@@ -427,7 +427,7 @@ impl Settings {
             column![
                 setting(
                     "Folder",
-                    value(self.settings.data_dir.display().to_string()),
+                    value(path_text(&self.settings.data_dir)),
                     Some(link("Open folder", Message::OpenFolder)),
                 ),
                 setting(
@@ -526,7 +526,7 @@ impl Settings {
             "Steam app",
             column![
                 row![choice("Read", true), choice("Don't read", false)].spacing(24),
-                text(steam_client_note(&file.display().to_string()))
+                text(steam_client_note(&path_text(file)))
                     .size(font::NOTE_SIZE)
                     .style(style::muted),
             ]

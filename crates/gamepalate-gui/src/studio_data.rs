@@ -265,6 +265,8 @@ pub(crate) struct Session {
     _lock: File,
     dir: tempfile::TempDir,
     folders: u32,
+    /// The number of the folders that the app has open.
+    current: u32,
 }
 
 impl Session {
@@ -283,11 +285,13 @@ impl Session {
             _lock: lock,
             dir,
             folders: 0,
+            current: 0,
         })
     }
 
     /// Writes a new data folder and makes it the one the app opens.
     pub fn open(&mut self, data: &Data, theme: ThemeChoice) -> anyhow::Result<PathBuf> {
+        self.remove_old_folders();
         self.folders += 1;
         let folder = self.dir.path().join(format!("dati-{}", self.folders));
         let (steam_client, key) = match data {
@@ -318,8 +322,27 @@ impl Session {
         use_steam_client(steam);
         use_key(key.then_some(API_KEY));
         use_data_dir(&folder);
+        self.current = self.folders;
 
         Ok(folder)
+    }
+
+    // The app still has the last ones open. What Windows keeps goes away at the next opening.
+    fn remove_old_folders(&self) {
+        let current = self.current.to_string();
+        for entry in fs::read_dir(self.dir.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let number = name
+                .strip_prefix("dati-")
+                .or_else(|| name.strip_prefix("steam-"));
+            if number.is_some_and(|number| number != current) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
     }
 }
 
@@ -463,7 +486,7 @@ pub(crate) fn add_catalog(dir: &Path) -> anyhow::Result<()> {
     }
 
     write_store(dir, store, FULL.upcoming, region_of(dir), now)?;
-    write_completed_update(dir, region_of(dir), now)
+    write_completed_update(dir, 1, region_of(dir), now)
 }
 
 /// What the setup says of the file made by `add_catalog`.
@@ -506,9 +529,20 @@ fn write_store(
     Ok(())
 }
 
+/// The last update of the archive ends now, as the real one leaves it.
+pub(crate) fn end_update(dir: &Path) -> anyhow::Result<()> {
+    let updates = fs::read_dir(dir.join("archive")).map_or(0, |updates| updates.count());
+    write_completed_update(dir, updates.max(1), region_of(dir), now())
+}
+
 // Without a finished update in the archive the app says the Catalog was never updated.
-fn write_completed_update(dir: &Path, region: Region, now: Timestamp) -> anyhow::Result<()> {
-    let update = dir.join("archive").join("000001");
+fn write_completed_update(
+    dir: &Path,
+    number: usize,
+    region: Region,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let update = dir.join("archive").join(format!("{number:06}"));
     fs::create_dir_all(&update)?;
     let at = iso(now)?;
     let expiry = iso(Timestamp(now.0 + 30 * DAY_MS))?;
@@ -555,9 +589,9 @@ fn write_archive(
 ) -> anyhow::Result<()> {
     let region = region_of(dir);
     match archive {
-        FakeArchive::Updated => write_completed_update(dir, region, now),
+        FakeArchive::Updated => write_completed_update(dir, 1, region, now),
         FakeArchive::Paused => {
-            write_completed_update(dir, region, Timestamp(now.0 - 2 * DAY_MS))?;
+            write_completed_update(dir, 1, region, Timestamp(now.0 - 2 * DAY_MS))?;
             write_stopped_update(dir, 2, &[], now)
         }
         FakeArchive::FirstPart => write_stopped_update(dir, 1, &picks.played, now),
@@ -1257,6 +1291,13 @@ mod tests {
         assert_eq!(FirstRun::check(None).data_dir, Some(second.clone()));
         assert_eq!(Gamepalate::open(None).unwrap().data_dir(), second.as_path());
         assert_eq!(steam_accounts(&second)[0].steam_id, STEAM_ID);
+
+        // Only the folders in use and the ones before them are there
+        session
+            .open(&Data::Ready(&EMPTY), ThemeChoice::Dark)
+            .unwrap();
+        assert!(!first.exists() && second.exists());
+        assert!(!root.join("steam-1").exists() && root.join("steam-2").exists());
 
         drop(session);
         assert!(!root.exists());

@@ -501,8 +501,8 @@ impl Studio {
     }
 
     fn reply(&mut self, reply: Reply) -> Task<Message> {
-        if let (Some(writes), Screen::Setup(setup)) = (reply.writes, &self.app.screen)
-            && let Err(error) = writes.write(&self.folder, setup)
+        if let Some(writes) = reply.writes
+            && let Err(error) = writes.write(&self.folder, &self.app)
         {
             return self.notify(format!("I dati finti non si scrivono: {error:#}"));
         }
@@ -583,11 +583,6 @@ impl Studio {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let number = self.number;
-        let app = self
-            .app
-            .view()
-            .map(move |message| Message::App(number, message));
         let panel: Element<'_, Message> = if self.shown {
             self.panel()
         } else {
@@ -598,10 +593,17 @@ impl Studio {
         // them when the panel goes away
         let main: Element<'_, Message> = match &self.gallery {
             Some(gallery) => gallery.view(&self.app),
-            None => keyed_column([(number, app)])
-                .width(Fill)
-                .height(Fill)
-                .into(),
+            None => {
+                let number = self.number;
+                let app = self
+                    .app
+                    .view()
+                    .map(move |message| Message::App(number, message));
+                keyed_column([(number, app)])
+                    .width(Fill)
+                    .height(Fill)
+                    .into()
+            }
         };
         row![panel, main].into()
     }
@@ -1312,6 +1314,32 @@ mod tests {
         assert!(!studio.app.refreshing() && !studio.app.update_failed());
         assert_eq!(studio.notice, None);
         assert_eq!(fs::read_dir(archive).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_update_that_ends_leaves_nothing_to_resume() {
+        if !alone("studio::tests::an_update_that_ends_leaves_nothing_to_resume") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        let mut studio = studio();
+
+        for name in [
+            "In pausa, da riprendere",
+            "Resto del primo download",
+            "Mai aggiornato",
+        ] {
+            open(&mut studio, place(name));
+            app_message(&mut studio, app::Message::CancelRefresh);
+            app_message(&mut studio, app::Message::Refresh);
+            assert!(studio.app.refreshing(), "{name}");
+            update_ends(&mut studio);
+
+            let app = &studio.app;
+            assert!(!app.refreshing() && !app.update_paused(), "{name}");
+            assert!(!app.is_provisional() && !app.was_never_updated(), "{name}");
+        }
     }
 
     #[test]

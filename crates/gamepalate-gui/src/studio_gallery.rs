@@ -20,9 +20,9 @@ use iced::{
 
 use crate::{
     app::{self, App, Page, search, theme},
-    font, format, ring,
+    font, ring,
     screen::{
-        self, Toasts, game, game_list,
+        self, Toasts, game, game_list, list_edit,
         note_menu::{Current, NoteMenu},
         profile, setup,
         showcase::{self, images::Picture, media},
@@ -664,28 +664,6 @@ fn segments<'a>(_: Context<'a>) -> Variants<'a> {
     ]
 }
 
-fn refine_modes<'a>(_: Context<'a>) -> Variants<'a> {
-    let mode = |chosen: bool, status| {
-        let title = text("Play")
-            .size(font::BAR_SIZE)
-            .font(font::SEMIBOLD)
-            .style(style::refine_mode_title(chosen));
-        let card = column![title, muted("Games you own and haven't really played")].spacing(2);
-        button(card)
-            .width(300)
-            .padding([8, 10])
-            .style(move |theme, _| style::refine_mode(chosen)(theme, status))
-            .on_press(Message::Inert)
-            .into()
-    };
-
-    vec![
-        ("scelta", mode(true, button::Status::Active)),
-        ("non scelta", mode(false, button::Status::Active)),
-        ("hover", mode(false, button::Status::Hovered)),
-    ]
-}
-
 fn tabs<'a>(context: Context<'a>) -> Variants<'a> {
     let bar = |page| {
         let tabs = row![
@@ -980,8 +958,11 @@ fn wrong_fields<'a>(_: Context<'a>) -> Variants<'a> {
             ),
         ],
     );
-    let line = small("Steam rejected the key").style(style::accent);
-    variants.push(("con la riga sotto", line.into()));
+    let named = list_edit::renaming("Cozy", Some("A list with this name already exists"));
+    variants.push((
+        "con la riga sotto",
+        container(inert(named)).width(180).into(),
+    ));
     variants
 }
 
@@ -1086,23 +1067,11 @@ fn sliders<'a>(_: Context<'a>) -> Variants<'a> {
 // Contenitori
 
 fn windows<'a>(_: Context<'a>) -> Variants<'a> {
-    let dialog = column![
-        text("Delete this list?").size(font::INFO_SIZE),
-        row![
-            button(small("Delete"))
-                .style(style::danger)
-                .on_press(Message::Inert),
-            button(small("Cancel"))
-                .style(style::text_button)
-                .on_press(Message::Inert),
-        ]
-        .spacing(8),
-    ]
-    .spacing(12);
-
     vec![(
         "conferme, menu, popup",
-        container(dialog).padding(16).style(style::popup).into(),
+        container(inert(list_edit::deleting("Cozy", 12)))
+            .style(style::popup)
+            .into(),
     )]
 }
 
@@ -1113,37 +1082,6 @@ fn cards<'a>(_: Context<'a>) -> Variants<'a> {
         .style(style::card);
 
     vec![("", card.into())]
-}
-
-fn review<'a>(_: Context<'a>) -> Variants<'a> {
-    let quote = container(small("“Just one more run.”"))
-        .padding(10)
-        .width(Fill)
-        .style(style::review_quote);
-    let body = "The combat stays good after a hundred hours, and every run tells a little more \
-                of the story.";
-    let card = container(column![small(body), quote].spacing(10))
-        .padding(14)
-        .width(300)
-        .style(style::review_card);
-
-    vec![("con testo lungo e citazione", card.into())]
-}
-
-fn verdicts<'a>(_: Context<'a>) -> Variants<'a> {
-    let verdict = |recommended: bool| {
-        let thumb = match recommended {
-            true => font::THUMB_UP,
-            false => font::THUMB_DOWN,
-        };
-        let line = small(format::verdict(recommended)).font(font::SEMIBOLD);
-        container(row![icon(thumb, 11.0), line].spacing(6).align_y(Center))
-            .padding([3, 10])
-            .style(style::review_verdict(recommended))
-            .into()
-    };
-
-    vec![("sì", verdict(true)), ("no", verdict(false))]
 }
 
 fn drop_zones<'a>(_: Context<'a>) -> Variants<'a> {
@@ -1492,7 +1430,6 @@ pub(crate) const PIECES: &[Piece] = &pieces! {
         "Voto", "game::vote_button", "Discover, Votes e pagina del gioco", vote;
         "Gruppo di voti", "game::vote_buttons", "Barra dei voti", vote_row;
         "A segmenti", "game::segmented", "Released e Upcoming, liste di Votes, Play e Buy", segments;
-        "Modalità di Refine", "style::refine_mode", "Barra laterale di Refine", refine_modes;
         "Scheda della barra", "App::tab", "Barra in alto", tabs;
         "Intestazione di colonna", "style::column_heading", "Sfoglia", column_headings;
         "Frecce", "media::arrow", "Galleria delle immagini", arrows;
@@ -1514,7 +1451,7 @@ pub(crate) const PIECES: &[Piece] = &pieces! {
     }
     "Campi" => {
         "Campo di testo", "style::field", "Setup, Settings, recensioni", fields;
-        "Campo con errore", "style::wrong_field", "Chiave nel setup", wrong_fields;
+        "Campo con errore", "style::wrong_field, list_edit::renaming", "Setup, Settings, liste", wrong_fields;
         "Ricerca", "style::bare_field", "Ricerca sopra le pagine", search_fields;
         "Editor della nota", "style::bare_editor", "Menu di Note", editor;
         "Menu a tendina", "style::dropdown, style::menu", "Settings, filtri, recensioni", dropdowns;
@@ -1522,10 +1459,8 @@ pub(crate) const PIECES: &[Piece] = &pieces! {
         "Cursore", "style::scrubber, style::video_position", "Sfoglia, trailer", sliders;
     }
     "Contenitori" => {
-        "Finestra", "style::popup", "Conferme, menu, popup", windows;
+        "Finestra", "list_edit::deleting, style::popup", "Conferme, menu, popup", windows;
         "Card", "style::card", "Profile, Settings", cards;
-        "Card di una recensione", "style::review_card, review_quote", "Foglio Reviews", review;
-        "Verdetto", "style::review_verdict", "Foglio Reviews", verdicts;
         "Zona di rilascio", "style::drop_zone", "Setup, Settings", drop_zones;
         "Avviso", "screen::Toasts", "In basso, sopra le pagine", toasts;
         "Tooltip", "game::tipped_key, style::popup", "Icone, tasti, voti", tooltips;
@@ -1567,10 +1502,13 @@ pub(crate) const SEEN_IN_STATES: &[Seen] = &{
             "Profile",
             "Editor di una famiglia",
         ),
+        seen("Modalità di Refine", "Refine", "Play, molti giochi"),
         seen("Pannello dei filtri", "Discover", "Filtri aperti"),
         seen("Menu di Save", "Discover", "Menu di Save aperto"),
         seen("Menu di Note", "Discover", "Menu di Note aperto"),
         seen("Fogli del gioco", "Discover", "Foglio Reviews"),
+        seen("Card di una recensione", "Discover", "Foglio Reviews"),
+        seen("Verdetto", "Discover", "Foglio Reviews"),
         seen("Striscia delle immagini", "Discover", "Gioco pronto"),
         seen("Barra del trailer", "Discover", "Trailer in riproduzione"),
         seen("Riga e cursore di Sfoglia", "Sopra le pagine", "Sfoglia"),

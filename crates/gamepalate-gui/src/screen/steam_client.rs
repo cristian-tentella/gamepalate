@@ -82,7 +82,7 @@ impl SteamClientQuestion {
             column![
                 text(TITLE).size(font::INFO_SIZE).font(font::SEMIBOLD),
                 text(WHY).size(font::BAR_SIZE),
-                text(self.file.display().to_string())
+                text(super::path_text(&self.file))
                     .size(font::NOTE_SIZE)
                     .style(style::muted),
                 text(WHAT).size(font::BAR_SIZE),

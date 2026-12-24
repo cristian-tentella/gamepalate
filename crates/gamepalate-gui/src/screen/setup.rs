@@ -1733,7 +1733,7 @@ fn permission<'a>(
     on: bool,
     message: fn(bool) -> Message,
 ) -> Element<'a, Message> {
-    let path = file.map(|file| note(file.display().to_string()));
+    let path = file.map(|file| note(super::path_text(file)));
 
     row![
         column![

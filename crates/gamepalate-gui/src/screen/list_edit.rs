@@ -168,7 +168,7 @@ fn line<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
         .into()
 }
 
-fn renaming<'a>(name: &'a str, error: Option<&'a str>) -> Element<'a, Message> {
+pub(crate) fn renaming<'a>(name: &'a str, error: Option<&'a str>) -> Element<'a, Message> {
     column![
         text_input("List name", name)
             .id(FIELD)
@@ -187,7 +187,7 @@ fn renaming<'a>(name: &'a str, error: Option<&'a str>) -> Element<'a, Message> {
     .into()
 }
 
-fn deleting<'a>(name: &str, games: usize) -> Element<'a, Message> {
+pub(crate) fn deleting<'a>(name: &str, games: usize) -> Element<'a, Message> {
     container(
         column![
             text(format!("Delete {name}?"))

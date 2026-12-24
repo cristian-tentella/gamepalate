@@ -267,6 +267,23 @@ async fn refresh_in_two(
     Ok(latest)
 }
 
+#[cfg(feature = "studio")]
+impl App {
+    /// The line of the update in progress, and how much of the ring is full out of a hundred.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_step(&self) -> Option<(&'static str, u32)> {
+        match &self.refresh {
+            Refresh::Running {
+                refreshing, steps, ..
+            } => {
+                let percent = (steps.done(refreshing) * 100.0).round() as u32;
+                Some((refreshing_text(refreshing), percent))
+            }
+            Refresh::Idle | Refresh::Failed(_) => None,
+        }
+    }
+}
+
 struct AbortOnDrop(AbortHandle);
 
 impl Drop for AbortOnDrop {

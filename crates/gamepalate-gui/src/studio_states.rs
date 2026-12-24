@@ -48,7 +48,7 @@ use crate::{
         ALL_VOTED, API_KEY, COMING, DISCOUNTED, Data, EMPTY, FIRST_PART, FREE, FULL, FakeCatalog,
         HardGame, LONG_NAME, NEVER_UPDATED, NO_FAMILIES, NO_PRICE, NO_REVIEWS, NO_UPCOMING,
         NOTHING_SAVED, PAUSED, Profile, SCARCE, STEAM_ID, UNASKED, Unfinished, add_account,
-        add_catalog, imported_catalog,
+        add_catalog, end_update, imported_catalog,
     },
 };
 
@@ -88,7 +88,7 @@ impl How {
         match self {
             How::Data => "Dati finti",
             How::Answer => "Dati finti e risposta simulata",
-            How::Hand => "Impostato a mano",
+            How::Hand => "Stato costruito a mano",
         }
     }
 }
@@ -133,16 +133,21 @@ pub(crate) struct Reply {
 pub(crate) enum Writes {
     Account,
     Catalog,
+    /// The end of an update in the archive.
+    Update,
 }
 
 impl Writes {
-    pub fn write(self, dir: &Path, setup: &Setup) -> anyhow::Result<()> {
-        match self {
-            Writes::Account => {
+    pub fn write(self, dir: &Path, app: &App) -> anyhow::Result<()> {
+        match (self, app_setup(app)) {
+            (Writes::Account, Some(setup)) => {
                 let typed = setup.account.steam_id.trim().parse();
                 add_account(dir, typed.map_or(STEAM_ID, gamepalate_app::SteamId))
             }
-            Writes::Catalog => add_catalog(dir),
+            (Writes::Catalog, Some(_)) => add_catalog(dir),
+            (Writes::Update, _) => end_update(dir),
+            // Who left the setup takes nothing more from it
+            (Writes::Account | Writes::Catalog, None) => Ok(()),
         }
     }
 }
@@ -208,7 +213,7 @@ pub(crate) static STATES: &[State] = &[
         "Account, uno sul PC",
         NEW,
         |dir| setup(to_account(dir)),
-        |app| on(app, Page::Account) && app_setup(app).is_some_and(|it| it.accounts.listed()),
+        |app| on(app, Page::Account) && accounts_shown(app) == 1,
     ),
     still(
         "Account, più di uno sul PC",
@@ -217,7 +222,7 @@ pub(crate) static STATES: &[State] = &[
             ..NEW
         },
         |dir| setup(to_account(dir)),
-        |app| on(app, Page::Account) && app_setup(app).is_some_and(|it| it.accounts.listed()),
+        |app| on(app, Page::Account) && accounts_shown(app) > 1,
     ),
     still(
         "Account, senza client Steam",
@@ -1178,7 +1183,7 @@ pub(crate) static STATES: &[State] = &[
                 first_part: false,
             })])
         }),
-        |app| app.refreshing(),
+        |app| app.update_step() == Some(("Reading the list of Steam games…", 0)),
     ),
     // A tenth and six tenths of the ring, with the weights of the whole update
     updating(
@@ -1186,21 +1191,21 @@ pub(crate) static STATES: &[State] = &[
         Answers::Still(Work::Update, || {
             update_steps([UpdateStep::Catalog(store_data(QUARTER))])
         }),
-        |app| app.refreshing(),
+        |app| app.update_step() == Some(("Updating prices", 10)),
     ),
     updating(
         "Al 60%",
         Answers::Still(Work::Update, || {
             update_steps([UpdateStep::Renewal(store_data(QUARTER))])
         }),
-        |app| app.refreshing(),
+        |app| app.update_step() == Some(("Renewing tags and reviews", 60)),
     ),
     updating(
         "Scrittura finale",
         Answers::Still(Work::Update, || {
             update_steps([UpdateStep::Renewal(Progress::Writing)])
         }),
-        |app| app.refreshing(),
+        |app| app.update_step() == Some(("Writing the catalog…", 90)),
     ),
     State {
         how: How::Answer,
@@ -1521,7 +1526,11 @@ pub(crate) fn path_replies(work: Work, dir: &Path) -> Vec<(Duration, Reply)> {
                 .chain([UpdateStep::Renewal(Progress::Writing), UpdateStep::Opening]);
             let mut messages = update_steps(steps);
             messages.push(app::Message::Refreshed(Start::Button, Ok(None)));
-            in_turn(400, messages)
+            let mut replies = in_turn(400, messages);
+            if let Some((_, end)) = replies.last_mut() {
+                end.writes = Some(Writes::Update);
+            }
+            replies
         }
         Work::NewVersion => {
             let mut messages: Vec<app::Message> = (0..=10)
@@ -1621,6 +1630,10 @@ fn work_of_the_page(app: &App) -> Option<Work> {
 
 fn on(app: &App, page: Page) -> bool {
     app_setup(app).is_some_and(|setup| setup.page == page)
+}
+
+fn accounts_shown(app: &App) -> usize {
+    app_setup(app).map_or(0, |setup| setup.accounts.shown())
 }
 
 fn key_error(app: &App) -> Option<&str> {

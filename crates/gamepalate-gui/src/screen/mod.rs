@@ -69,6 +69,20 @@ pub(crate) fn open_families(data_dir: &Path) {
     }
 }
 
+/// A path as the pages show it. The temporary folder of the design tools has the name of the
+/// Windows user, which must not end up in a picture: an invented one takes its place.
+pub(crate) fn path_text(path: &Path) -> String {
+    #[cfg(feature = "studio")]
+    if let Ok(inside) = path.strip_prefix(gamepalate_app::studio::root()) {
+        return Path::new(r"C:\gamepalate")
+            .join(inside)
+            .display()
+            .to_string();
+    }
+
+    path.display().to_string()
+}
+
 /// Opens a link, a folder or a file with what the system uses for it.
 #[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn open(target: impl AsRef<OsStr>) {
@@ -253,6 +267,21 @@ mod tests {
             Some("https://store.steampowered.com/app/753640".into())
         );
         assert_eq!(take_opened(), None);
+    }
+
+    #[cfg(feature = "studio")]
+    #[test]
+    fn a_path_of_the_temporary_folder_is_shown_as_an_invented_one() {
+        let shown = path_text(&gamepalate_app::studio::root().join("dati-1"));
+
+        assert_eq!(
+            shown,
+            Path::new(r"C:\gamepalate")
+                .join("dati-1")
+                .display()
+                .to_string()
+        );
+        assert_eq!(path_text(Path::new("elsewhere")), "elsewhere");
     }
 
     #[tokio::test]
