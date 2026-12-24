@@ -26,7 +26,7 @@ use crate::{
     font, format,
     new_version::{NewVersions, Offer},
     screen::{
-        Toasts, open,
+        Toasts, open, path_text,
         setup::{
             Country, PRIVACY_PAGE,
             accounts::{self, Accounts},
@@ -49,17 +49,17 @@ pub struct Settings {
     back: Page,
     cache_bytes: Option<u64>,
     fields: Fields,
-    confirming: Option<Region>,
+    pub(crate) confirming: Option<Region>,
     steam_client: Answer,
     steam_accounts: Answer,
-    export: Export,
+    pub(crate) export: Export,
     toasts: Toasts,
     error: Option<String>,
     trailers: TrailerPlace,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
-enum Export {
+pub(crate) enum Export {
     #[default]
     Idle,
     Running(bool),
@@ -427,7 +427,7 @@ impl Settings {
             column![
                 setting(
                     "Folder",
-                    value(self.settings.data_dir.display().to_string()),
+                    value(path_text(&self.settings.data_dir)),
                     Some(link("Open folder", Message::OpenFolder)),
                 ),
                 setting(
@@ -494,6 +494,8 @@ impl Settings {
             .center_x(Fill),
         )
         .height(Fill);
+        #[cfg(feature = "studio")]
+        let page = page.id("settings-page");
 
         let toast = self.toasts.view(Message::Back);
 
@@ -524,7 +526,7 @@ impl Settings {
             "Steam app",
             column![
                 row![choice("Read", true), choice("Don't read", false)].spacing(24),
-                text(steam_client_note(&file.display().to_string()))
+                text(steam_client_note(&path_text(file)))
                     .size(font::NOTE_SIZE)
                     .style(style::muted),
             ]

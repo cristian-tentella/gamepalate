@@ -383,10 +383,17 @@ async fn update_with<S: Get + Sync>(
 
 /// The download of the first run. With the starter catalog of the data release
 /// it stops after the first part, and a resume does the rest.
+#[cfg_attr(
+    feature = "studio",
+    allow(unreachable_code, unused_variables, unused_mut)
+)]
 pub async fn download_catalog(
     data_dir: &Path,
     progress: impl FnMut(Progress),
 ) -> Result<Updated, UpdateError> {
+    #[cfg(feature = "studio")]
+    return Err(SteamError::Studio.into());
+
     let config = update_config(data_dir)?;
     let transport = Transport::new(steam_api_key())?;
     let client = Client::new();
@@ -2336,5 +2343,22 @@ mod tests {
         let rebuilt = rebuild_catalog(data.path()).await.unwrap();
 
         assert_eq!(rebuilt.games, 600);
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_download_of_the_catalog_is_refused_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = download_catalog(dir.path(), |_| panic!("nothing starts"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, UpdateError::Steam(SteamError::Studio)));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

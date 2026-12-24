@@ -86,6 +86,16 @@ pub use gamepalate_steam::{
     transport::SteamError,
 };
 pub use links::{eneba_url, hltb_url, library_url, play_url, protondb_url, store_client_url};
+#[cfg(feature = "studio")]
+pub mod studio {
+    pub use crate::{
+        account::studio::use_key,
+        catalog_file::studio::pictures_folder,
+        data_dir::studio::{PREFIX, root, use_data_dir, use_root},
+    };
+    pub use gamepalate_steam::client::studio::use_steam_client;
+    pub use gamepalate_steam::transport::studio::{Network, network, set_network};
+}
 pub mod trailer {
     pub use gamepalate_steam::trailer::{
         AudioRendition, Manifest, Segments, TrailerDownloader, TrailerError, VideoRendition,

@@ -114,6 +114,9 @@ impl Account {
         self.close();
         let load = self.loads;
         let gamepalate = Arc::clone(gamepalate);
+        // The test has no account to give: the states that want one replace this answer
+        #[cfg(all(test, feature = "studio"))]
+        screen::later(move || crate::app::Message::Account(Message::Loaded(load, None)));
 
         Task::perform(
             async move { gamepalate.steam_account().await.map(Box::new) },

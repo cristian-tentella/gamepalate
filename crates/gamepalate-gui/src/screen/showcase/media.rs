@@ -44,8 +44,8 @@ const IMAGE_RADIUS: f32 = 8.0;
 const WAITING_OPACITY: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
 const ZOOM_STEP: f32 = 0.25;
-const LEFT: char = '\u{E5CB}';
-const RIGHT: char = '\u{E5CC}';
+pub(crate) const LEFT: char = '\u{E5CB}';
+pub(crate) const RIGHT: char = '\u{E5CC}';
 const ARROW_INSET: f32 = 12.0;
 const BLURRED_WIDTH: u32 = 320;
 const BLUR_SIGMA: f32 = 5.0;
@@ -97,7 +97,7 @@ pub enum Row {
 
 /// One item of the gallery, a trailer or a screenshot, by its index among its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Item {
+pub(crate) enum Item {
     Trailer(usize),
     Screenshot(usize),
 }
@@ -281,7 +281,7 @@ impl<T> Operation<T> for Reveal {
     }
 }
 
-fn framed<'a>(
+pub(crate) fn framed<'a>(
     picture: Option<&Picture>,
     width: f32,
     height: f32,
@@ -361,7 +361,7 @@ fn blurred(bytes: &[u8]) -> Option<image::Handle> {
     ))
 }
 
-fn arrow<'a>(icon: char, message: Message) -> Element<'a, Message> {
+pub(crate) fn arrow<'a>(icon: char, message: Message) -> Element<'a, Message> {
     button(text(icon).font(font::ICONS).size(font::icon(14.0)))
         .padding(10)
         .style(style::arrow)
@@ -621,11 +621,11 @@ impl Showcase {
         is_loaded(self.pages.get(id), header, picture)
     }
 
-    pub(super) fn current_item(&self) -> Option<Item> {
+    pub(crate) fn current_item(&self) -> Option<Item> {
         item_of(self.pages.details(self.shown?)?, self.place, self.item)
     }
 
-    pub(super) fn current_screenshot(&self) -> Option<&String> {
+    pub(crate) fn current_screenshot(&self) -> Option<&String> {
         match self.current_item()? {
             Item::Screenshot(index) => self.screenshots(self.shown?).get(index),
             Item::Trailer(_) => None,

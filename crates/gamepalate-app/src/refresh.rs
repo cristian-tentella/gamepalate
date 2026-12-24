@@ -115,11 +115,18 @@ struct Outcome {
 }
 
 /// Updates the folder of `current` and opens it again, as `current` does with `reopen`.
+#[cfg_attr(
+    feature = "studio",
+    allow(unreachable_code, unused_variables, unused_mut)
+)]
 pub async fn refresh(
     current: &Gamepalate,
     plan: Plan,
     mut progress: impl FnMut(Step),
 ) -> Result<Refreshed, RefreshError> {
+    #[cfg(feature = "studio")]
+    return Err(UpdateError::from(gamepalate_steam::transport::SteamError::Studio).into());
+
     let data_dir = current.data_dir();
     let config = update_config(data_dir)?;
     let transport = Transport::new(steam_api_key()).map_err(UpdateError::from)?;

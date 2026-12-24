@@ -120,7 +120,11 @@ const PLAYTIME: Kind = Kind {
 };
 
 /// `renew_tables` with the real GitHub, for the callers outside the facade.
+#[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
 pub async fn download_data_tables(data_dir: &Path) {
+    #[cfg(feature = "studio")]
+    return;
+
     renew_tables(data_dir, &reqwest::Client::new(), &data_url()).await;
 }
 
@@ -1042,5 +1046,19 @@ mod tests {
 
         assert!(matches!(error, TableFileError::Index(_)));
         assert_eq!(fetch.asked(), [format!("{DATA}/{INDEX_FILE}")]);
+    }
+}
+
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_tables_are_not_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+
+        download_data_tables(dir.path()).await;
+
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

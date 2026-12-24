@@ -65,6 +65,12 @@ impl Accounts {
         !self.rows.is_empty() && !self.another
     }
 
+    #[cfg(feature = "studio")]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn shown(&self) -> usize {
+        if self.listed() { self.rows.len() } else { 0 }
+    }
+
     pub(crate) fn selected(&self) -> Option<SteamId> {
         self.selected.filter(|_| self.listed())
     }

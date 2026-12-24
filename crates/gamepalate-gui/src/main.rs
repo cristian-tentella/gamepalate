@@ -9,6 +9,14 @@ mod ring;
 mod screen;
 mod sideways;
 mod smooth;
+#[cfg(feature = "studio")]
+mod studio;
+#[cfg(feature = "studio")]
+mod studio_data;
+#[cfg(feature = "studio")]
+mod studio_gallery;
+#[cfg(feature = "studio")]
+mod studio_states;
 mod style;
 mod video;
 mod window_icon;
@@ -18,12 +26,19 @@ use iced::{Pixels, Settings};
 
 use crate::app::{App, window_settings};
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 fn main() -> anyhow::Result<()> {
+    // First of all: from here on every folder is in the temporary one of the session
+    #[cfg(feature = "studio")]
+    let session = studio_data::Session::start()?;
     let _ = start_log();
     if style::picks_tiny_skia(std::env::var("ICED_BACKEND").ok().as_deref()) {
         style::drop_shadows();
     }
     tracing::info!("gamepalate {} started", env!("CARGO_PKG_VERSION"));
+    #[cfg(feature = "studio")]
+    return studio::run(session);
+
     let gui = saved_gui_settings();
     let saved = gui.window;
     let check = gui.check_for_new_versions;

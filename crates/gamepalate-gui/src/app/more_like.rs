@@ -76,11 +76,11 @@ pub struct MoreLikePanel {
     id: AppId,
     options: MoreLikeOptions,
     order: MoreLikeOrder,
-    list: MoreLike,
+    pub(crate) list: MoreLike,
     /// The one of the prices in `list`: a new facade may have another.
     currency: Currency,
     /// The places in `list.rows` in the order of `order`: what is drawn, top to bottom.
-    places: Vec<usize>,
+    pub(crate) places: Vec<usize>,
     /// A place in `places`.
     selected: Option<usize>,
     offset: f32,

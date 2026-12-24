@@ -30,6 +30,10 @@ const TRANSIENT_WAITS: [Duration; 4] = [
 
 #[derive(Debug, thiserror::Error)]
 pub enum SteamError {
+    #[cfg(feature = "studio")]
+    #[error("Negli strumenti questa azione è spenta")]
+    Studio,
+
     #[error(
         "{endpoint} needs a Steam Web API key: set STEAM_API_KEY or save the key from the gamepalate window, you can get one at https://steamcommunity.com/dev/apikey"
     )]
@@ -99,9 +103,74 @@ pub trait Get {
     ) -> impl Future<Output = Result<Value, SteamError>> + Send;
 }
 
+#[cfg(not(feature = "studio"))]
 impl Fetch for Client {
     fn fetch(&self, request: Request) -> impl Future<Output = reqwest::Result<Response>> + Send {
         self.execute(request)
+    }
+}
+
+#[cfg(feature = "studio")]
+impl Fetch for Client {
+    fn fetch(&self, request: Request) -> impl Future<Output = reqwest::Result<Response>> + Send {
+        studio::fetch(self, request)
+    }
+}
+
+/// The network of the design tools, one for the whole program.
+#[cfg(feature = "studio")]
+pub mod studio {
+    use std::{
+        sync::atomic::{AtomicU8, Ordering},
+        time::Duration,
+    };
+
+    use reqwest::{Client, Method, Request, Response, Url};
+
+    /// How long a request waits before it leaves, on a slow network.
+    pub const DELAY: Duration = Duration::from_secs(2);
+    /// No machine answers on port 0: the connection fails at once, without leaving this one.
+    const NOWHERE: &str = "http://127.0.0.1:0/";
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub enum Network {
+        #[default]
+        Normal,
+        Slow,
+        Down,
+    }
+
+    static NETWORK: AtomicU8 = AtomicU8::new(0);
+
+    pub fn network() -> Network {
+        match NETWORK.load(Ordering::Relaxed) {
+            1 => Network::Slow,
+            2 => Network::Down,
+            _ => Network::Normal,
+        }
+    }
+
+    pub fn set_network(network: Network) {
+        let value = match network {
+            Network::Normal => 0,
+            Network::Slow => 1,
+            Network::Down => 2,
+        };
+        NETWORK.store(value, Ordering::Relaxed);
+    }
+
+    pub(super) async fn fetch(client: &Client, request: Request) -> reqwest::Result<Response> {
+        match network() {
+            Network::Normal => client.execute(request).await,
+            Network::Slow => {
+                tokio::time::sleep(DELAY).await;
+                client.execute(request).await
+            }
+            Network::Down => {
+                let nowhere = Url::parse(NOWHERE).expect("the address is a valid URL");
+                client.execute(Request::new(Method::GET, nowhere)).await
+            }
+        }
     }
 }
 
@@ -125,6 +194,10 @@ enum Attempt {
 
 impl Transport {
     pub fn new(api_key: Option<String>) -> Result<Transport, SteamError> {
+        // A request that needs a key stops before the network.
+        #[cfg(feature = "studio")]
+        let api_key = api_key.filter(|_| false);
+
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
 
@@ -699,5 +772,38 @@ mod tests {
 
         assert!(matches!(error, SteamError::KeyRejected { .. }));
         assert!(!format!("{error:?}").contains("secret"));
+    }
+}
+
+/// Alone in one test, since the network is one for the whole program.
+#[cfg(all(test, feature = "studio"))]
+mod studio_tests {
+    use super::{studio::*, *};
+
+    #[tokio::test]
+    async fn a_slow_network_waits_and_an_absent_one_fails_at_once() {
+        let client = Client::new();
+        // Nothing gets out: the address is this machine's, where nothing listens
+        let request = || {
+            let url = Url::parse("http://127.0.0.1:0/").unwrap();
+            Request::new(Method::GET, url)
+        };
+        let started = Instant::now();
+
+        set_network(Network::Down);
+        let away = Url::parse("https://example.invalid/").unwrap();
+        let error = client
+            .fetch(Request::new(Method::GET, away))
+            .await
+            .unwrap_err();
+        assert!(error.is_connect(), "{error:?}");
+        assert!(started.elapsed() < DELAY);
+
+        set_network(Network::Slow);
+        let started = Instant::now();
+        assert!(client.fetch(request()).await.is_err());
+        assert!(started.elapsed() >= DELAY);
+
+        set_network(Network::Normal);
     }
 }

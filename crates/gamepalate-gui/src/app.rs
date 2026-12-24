@@ -1,12 +1,12 @@
-mod account;
+pub(crate) mod account;
 pub(crate) mod backdrop;
-mod chain;
-mod frame;
+pub(crate) mod chain;
+pub(crate) mod frame;
 mod game_page;
 mod install;
-mod more_like;
-mod refresh;
-mod search;
+pub(crate) mod more_like;
+pub(crate) mod refresh;
+pub(crate) mod search;
 pub(crate) mod theme;
 
 use std::{
@@ -70,8 +70,8 @@ const NOTICE_DURATION: Duration = Duration::from_secs(12);
 
 pub struct App {
     gamepalate: Option<Arc<Gamepalate>>,
-    screen: Screen,
-    theme: Theme,
+    pub(crate) screen: Screen,
+    pub(crate) theme: Theme,
     window: Option<window::Id>,
     maximized: bool,
     size: Size,
@@ -87,16 +87,16 @@ pub struct App {
     provisional: bool,
     spin: f32,
     spinner: Option<Spinner>,
-    toasts: Toasts,
+    pub(crate) toasts: Toasts,
     new_versions: NewVersions,
     downloaded: Option<Downloaded>,
     installed: Option<Installed>,
     logo: image::Handle,
-    families_notice: Option<usize>,
-    search: Search,
-    account: Account,
+    pub(crate) families_notice: Option<usize>,
+    pub(crate) search: Search,
+    pub(crate) account: Account,
     /// The games and the lists of similar ones over the page.
-    chain: Option<Chain>,
+    pub(crate) chain: Option<Chain>,
     /// What waits for the picture of the page before it opens over it.
     opening: Option<Opening>,
     /// Discover set aside while another page is open, to come back to it as it was.
@@ -1176,7 +1176,7 @@ impl App {
         task.map(Message::Votes)
     }
 
-    fn tab(&self, label: &'static str, page: Page) -> Element<'_, Message> {
+    pub(crate) fn tab(&self, label: &'static str, page: Page) -> Element<'_, Message> {
         let current = self.page() == Some(page);
         let label = text(label)
             .font(if current { font::BOLD } else { font::REGULAR })
@@ -1331,7 +1331,7 @@ fn with_dot<'a>(button: button::Button<'a, Message>, dot: bool) -> Element<'a, M
     badged(button, style::badge)
 }
 
-fn badged<'a>(
+pub(crate) fn badged<'a>(
     button: button::Button<'a, Message>,
     badge: fn(&Theme) -> container::Style,
 ) -> Element<'a, Message> {
@@ -1360,7 +1360,7 @@ fn settings_tip(open: bool, new_version: bool) -> &'static str {
     }
 }
 
-fn bar_icon<'a>(icon: char, message: Option<Message>) -> button::Button<'a, Message> {
+pub(crate) fn bar_icon<'a>(icon: char, message: Option<Message>) -> button::Button<'a, Message> {
     bar_button(icon_text(icon), message)
 }
 
@@ -1396,6 +1396,48 @@ fn with_tooltip<'a>(icon: Element<'a, Message>, tip: String) -> Element<'a, Mess
         tooltip::Position::Bottom,
     )
     .into()
+}
+
+/// What the design tools read of the app, and the one thing they set.
+#[cfg(feature = "studio")]
+impl App {
+    pub(crate) fn refreshing(&self) -> bool {
+        matches!(self.refresh, Refresh::Running { .. })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_paused(&self) -> bool {
+        self.pending.is_some() && matches!(self.refresh, Refresh::Idle)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_failed(&self) -> bool {
+        matches!(self.refresh, Refresh::Failed(_))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn was_never_updated(&self) -> bool {
+        self.never_updated
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_provisional(&self) -> bool {
+        self.provisional
+    }
+
+    pub(crate) fn new_versions(&self) -> &NewVersions {
+        &self.new_versions
+    }
+
+    pub(crate) fn set_new_versions(&mut self, new_versions: NewVersions) {
+        self.new_versions = new_versions;
+    }
+
+    /// Whether a downloaded version waits to be installed, or was.
+    #[cfg(test)]
+    pub(crate) fn has_downloaded_version(&self) -> bool {
+        self.downloaded.is_some() || self.installed.is_some()
+    }
 }
 
 #[cfg(test)]

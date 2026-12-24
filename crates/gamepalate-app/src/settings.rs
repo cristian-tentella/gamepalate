@@ -128,7 +128,11 @@ pub fn change_region(data_dir: &Path, region: Region) -> Result<(), ConfigError>
         .inspect_err(failed("could not save config.toml"))
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn key_source() -> KeySource {
+    #[cfg(feature = "studio")]
+    return key_source_with(None, &SystemKeyring);
+
     key_source_with(std::env::var(KEY_ENV_VAR).ok(), &SystemKeyring)
 }
 

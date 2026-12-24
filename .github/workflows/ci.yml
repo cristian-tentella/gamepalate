@@ -73,6 +73,10 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       - run: cargo clippy --config "$RUNNER_TEMP/ci.toml" --workspace --all-targets --locked -- -D warnings
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+      - run: cargo clippy --config "$RUNNER_TEMP/ci.toml" --workspace --all-targets --locked --features gamepalate-gui/studio -- -D warnings
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # --all-targets leaves out the doctests: there are none, and rustdoc would start once per crate.
       - run: cargo test --config "$RUNNER_TEMP/ci.toml" --workspace --all-targets --locked
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+      - run: cargo test --config "$RUNNER_TEMP/ci.toml" --workspace --all-targets --locked --features gamepalate-gui/studio
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}

@@ -1,3 +1,5 @@
+#[cfg(feature = "studio")]
+use std::{cell::RefCell, ffi::OsString};
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
@@ -16,9 +18,9 @@ use crate::{font, style};
 
 pub mod discover;
 pub(crate) mod game;
-mod game_list;
+pub(crate) mod game_list;
 pub mod library;
-mod list_edit;
+pub(crate) mod list_edit;
 pub(crate) mod note_menu;
 pub mod profile;
 pub mod refine;
@@ -67,12 +69,62 @@ pub(crate) fn open_families(data_dir: &Path) {
     }
 }
 
+/// A path as the pages show it. The temporary folder of the design tools has the name of the
+/// Windows user, which must not end up in a picture: an invented one takes its place.
+pub(crate) fn path_text(path: &Path) -> String {
+    #[cfg(feature = "studio")]
+    if let Ok(inside) = path.strip_prefix(gamepalate_app::studio::root()) {
+        return Path::new(r"C:\gamepalate")
+            .join(inside)
+            .display()
+            .to_string();
+    }
+
+    path.display().to_string()
+}
+
 /// Opens a link, a folder or a file with what the system uses for it.
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn open(target: impl AsRef<OsStr>) {
     let target = target.as_ref();
+    #[cfg(feature = "studio")]
+    {
+        OPENED.set(Some(target.to_os_string()));
+        return;
+    }
+
     if let Err(error) = open::that_detached(target) {
         tracing::warn!("could not open {}: {error}", target.display());
     }
+}
+
+#[cfg(feature = "studio")]
+thread_local! {
+    static OPENED: RefCell<Option<OsString>> = const { RefCell::new(None) };
+}
+
+#[cfg(feature = "studio")]
+pub(crate) fn take_opened() -> Option<OsString> {
+    OPENED.take()
+}
+
+/// The answers of the tasks, which the test of the states hands over: without a window none runs.
+#[cfg(all(test, feature = "studio"))]
+type Answer = Box<dyn FnOnce() -> crate::app::Message>;
+
+#[cfg(all(test, feature = "studio"))]
+thread_local! {
+    static LATER: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, feature = "studio"))]
+pub(crate) fn later(answer: impl FnOnce() -> crate::app::Message + 'static) {
+    LATER.with_borrow_mut(|later| later.push(Box::new(answer)));
+}
+
+#[cfg(all(test, feature = "studio"))]
+pub(crate) fn take_later() -> Vec<Answer> {
+    LATER.take()
 }
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -98,6 +150,11 @@ impl Toasts {
         hide: fn(u64) -> M,
     ) -> Task<M> {
         self.show_toast(None, text, undo, hide)
+    }
+
+    #[cfg(feature = "studio")]
+    pub(crate) fn offers_undo(&self) -> bool {
+        self.current.as_ref().is_some_and(|toast| toast.undo)
     }
 
     pub(crate) fn show_with_icon<M: Send + 'static>(
@@ -128,7 +185,7 @@ impl Toasts {
         Task::perform(tokio::time::sleep(TOAST_DURATION), move |_| hide(id))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "studio"))]
     pub(crate) fn shown(&self) -> Option<(Option<char>, &str)> {
         self.current
             .as_ref()
@@ -199,6 +256,33 @@ fn create_missing(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "studio")]
+    #[test]
+    fn a_link_is_kept_and_not_opened() {
+        open("https://store.steampowered.com/app/753640");
+
+        assert_eq!(
+            take_opened(),
+            Some("https://store.steampowered.com/app/753640".into())
+        );
+        assert_eq!(take_opened(), None);
+    }
+
+    #[cfg(feature = "studio")]
+    #[test]
+    fn a_path_of_the_temporary_folder_is_shown_as_an_invented_one() {
+        let shown = path_text(&gamepalate_app::studio::root().join("dati-1"));
+
+        assert_eq!(
+            shown,
+            Path::new(r"C:\gamepalate")
+                .join("dati-1")
+                .display()
+                .to_string()
+        );
+        assert_eq!(path_text(Path::new("elsewhere")), "elsewhere");
+    }
 
     #[tokio::test]
     async fn a_toast_can_have_an_icon_before_its_text() {

@@ -3,13 +3,13 @@ mod deck;
 mod descriptions;
 pub(crate) mod images;
 mod loops;
-mod media;
-mod pages;
+pub(crate) mod media;
+pub(crate) mod pages;
 mod review_sheet;
 mod reviews;
 mod sight;
 mod tags;
-mod trailers;
+pub(crate) mod trailers;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -76,7 +76,7 @@ const HOURS_PAUSE: Duration = Duration::from_millis(500);
 pub struct Showcase {
     gamepalate: Arc<Gamepalate>,
     images: Images,
-    pages: Pages,
+    pub(crate) pages: Pages,
     descriptions: Descriptions,
     reviews: ReviewLists,
     spoilers: HashSet<(String, usize)>,
@@ -85,18 +85,18 @@ pub struct Showcase {
     has_reviews: bool,
     extras: Images,
     /// The index of the item of the gallery shown, in the order `place` gives.
-    item: usize,
+    pub(crate) item: usize,
     place: TrailerPlace,
     last_screenshot: Option<String>,
-    shown: Option<AppId>,
+    pub(crate) shown: Option<AppId>,
     browsing: bool,
     zoomed: bool,
-    popups: Popups,
+    pub(crate) popups: Popups,
     tags: Option<GameTagsView>,
     hovered: bool,
     originals: HashMap<String, Picture>,
     thumbnails: HashMap<String, Picture>,
-    trailers: Trailers,
+    pub(crate) trailers: Trailers,
     loops: Loops,
     /// The rows of thumbnails under the gallery and under the zoom, with how far each is scrolled.
     row_ids: [Id; 2],
@@ -107,6 +107,14 @@ pub struct Showcase {
     rewind_rows: bool,
 }
 
+/// For the design tools, whose states check that the pictures are missing.
+#[cfg(feature = "studio")]
+impl Showcase {
+    pub(crate) fn picture_failed(&self, url: &str) -> bool {
+        matches!(self.images.get(url), Some(images::Picture::Failed))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
     Original,
@@ -114,7 +122,7 @@ pub enum Version {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Popup {
+pub(crate) enum Popup {
     About,
     Tags,
     Reviews,
@@ -133,8 +141,8 @@ impl Popup {
 }
 
 #[derive(Debug, Default)]
-struct Popups {
-    open: Option<Popup>,
+pub(crate) struct Popups {
+    pub(crate) open: Option<Popup>,
     /// Waiting for the blurred picture of the page, taken before the sheet covers it.
     opening: Option<Popup>,
     backdrop: Option<image::Handle>,
@@ -861,7 +869,7 @@ fn feature_chips(id: AppId, details: &GameDetails) -> Element<'_, Message> {
 }
 
 /// One chip of Features.
-fn chip<'a>(
+pub(crate) fn chip<'a>(
     label: &'a str,
     style: impl Fn(&iced::Theme) -> container::Style + 'a,
 ) -> Element<'a, Message> {

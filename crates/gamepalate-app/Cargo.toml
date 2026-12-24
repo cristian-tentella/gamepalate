@@ -4,6 +4,9 @@ version = "0.46.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[features]
+studio = ["gamepalate-steam/studio"]
+
 [dependencies]
 jiff = "0.2.38"
 gamepalate-core = { version = "0.46.0", path = "../gamepalate-core" }

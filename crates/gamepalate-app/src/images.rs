@@ -102,7 +102,11 @@ pub struct ImageCache<F = Client> {
     downloads: Semaphore,
 }
 
+#[cfg_attr(feature = "studio", allow(unreachable_code))]
 pub(crate) fn cache_dir() -> Option<PathBuf> {
+    #[cfg(feature = "studio")]
+    return Some(crate::data_dir::studio::root().join("immagini"));
+
     dirs::cache_dir().map(|dir| dir.join("gamepalate").join("cache").join("images"))
 }
 
@@ -147,6 +151,12 @@ impl<F: Fetch> ImageCache<F> {
             .ok_or(LoadImageError::NoCacheDir)?
             .join(kind.folder());
         let path = dir.join(file_name(url));
+
+        // A slow or absent network would not show with the pictures already on disk
+        #[cfg(feature = "studio")]
+        if gamepalate_steam::transport::studio::network() != Default::default() {
+            let _ = fs::remove_file(&path);
+        }
 
         match fs::read(&path) {
             Ok(bytes) => {

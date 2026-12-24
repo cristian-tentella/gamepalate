@@ -44,21 +44,21 @@ const NOT_OWNED_TIP: &str =
 pub struct Library {
     gamepalate: Arc<Gamepalate>,
     data_dir: PathBuf,
-    view: LibraryView,
+    pub(crate) view: LibraryView,
     heaviest: f64,
-    question: Option<SteamClientQuestion>,
-    open: Option<AppId>,
+    pub(crate) question: Option<SteamClientQuestion>,
+    pub(crate) open: Option<AppId>,
     tags: Option<(AppId, Option<GameTagsView>)>,
-    tags_popup: TagsPopup,
+    pub(crate) tags_popup: TagsPopup,
     selected: Option<AppId>,
     reveal_pending: bool,
     undo: Option<Undo>,
-    new_family: Option<String>,
+    pub(crate) new_family: Option<String>,
     toasts: Toasts,
     filter: Filter,
     sort: Sort,
-    search: String,
-    shown: Vec<usize>,
+    pub(crate) search: String,
+    pub(crate) shown: Vec<usize>,
     offset: f32,
     upward: bool,
     area: Size,
@@ -66,8 +66,8 @@ pub struct Library {
 }
 
 #[derive(Debug, Default)]
-struct TagsPopup {
-    open: bool,
+pub(crate) struct TagsPopup {
+    pub(crate) open: bool,
     all: bool,
 }
 

@@ -267,6 +267,23 @@ async fn refresh_in_two(
     Ok(latest)
 }
 
+#[cfg(feature = "studio")]
+impl App {
+    /// The line of the update in progress, and how much of the ring is full out of a hundred.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_step(&self) -> Option<(&'static str, u32)> {
+        match &self.refresh {
+            Refresh::Running {
+                refreshing, steps, ..
+            } => {
+                let percent = (steps.done(refreshing) * 100.0).round() as u32;
+                Some((refreshing_text(refreshing), percent))
+            }
+            Refresh::Idle | Refresh::Failed(_) => None,
+        }
+    }
+}
+
 struct AbortOnDrop(AbortHandle);
 
 impl Drop for AbortOnDrop {
@@ -287,7 +304,7 @@ fn never_updated(state: &ArchiveState) -> bool {
     state.updated_at.is_none() && !state.provisional
 }
 
-fn complete_text(games: usize) -> String {
+pub(crate) fn complete_text(games: usize) -> String {
     format!("Catalog complete, {} games", format::count(games as u32))
 }
 
@@ -834,6 +851,13 @@ impl App {
             abort,
         };
 
+        // In the design tools the app only waits: its steps come from them
+        #[cfg(feature = "studio")]
+        let task = {
+            drop(task);
+            Task::none()
+        };
+
         task
     }
 
@@ -842,6 +866,17 @@ impl App {
             return Task::none();
         };
         let dir = gamepalate.data_dir().to_path_buf();
+
+        // The tests run no tasks: they take the answer from here
+        #[cfg(all(test, feature = "studio"))]
+        {
+            let dir = dir.clone();
+            crate::screen::later(move || {
+                let state = archive_state(&dir, wall_clock())
+                    .map_err(|error| progress::update_error_text(&error));
+                Message::ArchiveRead(start, state)
+            });
+        }
 
         Task::perform(
             async move {

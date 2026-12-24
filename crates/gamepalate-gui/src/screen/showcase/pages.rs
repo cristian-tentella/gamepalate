@@ -26,7 +26,7 @@ impl Pages {
         self.pages.get(&id)
     }
 
-    pub fn details(&self, id: AppId) -> Option<&GameDetails> {
+    pub(crate) fn details(&self, id: AppId) -> Option<&GameDetails> {
         match self.pages.get(&id) {
             Some(Page::Ready(details)) => Some(details),
             Some(Page::Loading(_) | Page::Missing | Page::Failed(_)) | None => None,
