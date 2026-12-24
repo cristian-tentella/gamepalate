@@ -1398,6 +1398,48 @@ fn with_tooltip<'a>(icon: Element<'a, Message>, tip: String) -> Element<'a, Mess
     .into()
 }
 
+/// What the design tools read of the app, and the one thing they set.
+#[cfg(feature = "studio")]
+impl App {
+    pub(crate) fn refreshing(&self) -> bool {
+        matches!(self.refresh, Refresh::Running { .. })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_paused(&self) -> bool {
+        self.pending.is_some() && matches!(self.refresh, Refresh::Idle)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_failed(&self) -> bool {
+        matches!(self.refresh, Refresh::Failed(_))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn was_never_updated(&self) -> bool {
+        self.never_updated
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_provisional(&self) -> bool {
+        self.provisional
+    }
+
+    pub(crate) fn new_versions(&self) -> &NewVersions {
+        &self.new_versions
+    }
+
+    pub(crate) fn set_new_versions(&mut self, new_versions: NewVersions) {
+        self.new_versions = new_versions;
+    }
+
+    /// Whether a downloaded version waits to be installed, or was.
+    #[cfg(test)]
+    pub(crate) fn has_downloaded_version(&self) -> bool {
+        self.downloaded.is_some() || self.installed.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

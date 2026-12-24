@@ -50,6 +50,15 @@ enum Kept {
 }
 
 impl Chain {
+    /// The game whose page is on the screen.
+    #[cfg(all(test, feature = "studio"))]
+    pub(crate) fn game(&self) -> Option<AppId> {
+        match &self.top {
+            Top::Game(page) => Some(page.id()),
+            Top::List(_) => None,
+        }
+    }
+
     /// `None` for a game out of the catalog, which has no page.
     pub fn from_game(
         gamepalate: &Arc<Gamepalate>,

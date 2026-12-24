@@ -68,6 +68,39 @@ pub(crate) struct Profile {
     pub unplayed: usize,
     /// Whether nobody has said yet if the hours of the Steam client can be read.
     pub asks_steam_client: bool,
+    /// What the archive says of the updates.
+    pub archive: FakeArchive,
+    /// An invented game, hard to show, which only its own state has.
+    pub hard: Option<HardGame>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FakeArchive {
+    Updated,
+    /// An update that stopped halfway, after one that ended.
+    Paused,
+    /// The first download has its popular games, and the rest to come.
+    FirstPart,
+    /// The catalog came from someone else.
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum HardGame {
+    LongName,
+    NoReviews,
+    Free,
+    Discounted,
+    /// Both are not out yet, and are all there is on that side of Discover.
+    NoPrice,
+    Upcoming,
+}
+
+impl HardGame {
+    /// Steam gives no game a number this high.
+    pub const fn id(self) -> AppId {
+        AppId(4_000_000_001 + self as u32)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -104,6 +137,8 @@ pub(crate) const FULL: Profile = Profile {
     upcoming: usize::MAX,
     unplayed: 24,
     asks_steam_client: false,
+    archive: FakeArchive::Updated,
+    hard: None,
 };
 
 pub(crate) const SCARCE: Profile = Profile {
@@ -118,6 +153,8 @@ pub(crate) const SCARCE: Profile = Profile {
     upcoming: 4,
     unplayed: 3,
     asks_steam_client: false,
+    archive: FakeArchive::Updated,
+    hard: None,
 };
 
 pub(crate) const EMPTY: Profile = Profile {
@@ -132,6 +169,8 @@ pub(crate) const EMPTY: Profile = Profile {
     upcoming: 0,
     unplayed: 0,
     asks_steam_client: false,
+    archive: FakeArchive::Updated,
+    hard: None,
 };
 
 /// Every game that Discover would show is voted.
@@ -162,6 +201,36 @@ pub(crate) const UNASKED: Profile = Profile {
     asks_steam_client: true,
     ..FULL
 };
+
+pub(crate) const PAUSED: Profile = Profile {
+    archive: FakeArchive::Paused,
+    ..FULL
+};
+
+pub(crate) const FIRST_PART: Profile = Profile {
+    archive: FakeArchive::FirstPart,
+    ..FULL
+};
+
+pub(crate) const NEVER_UPDATED: Profile = Profile {
+    archive: FakeArchive::Never,
+    ..FULL
+};
+
+pub(crate) const LONG_NAME: Profile = hard(HardGame::LongName, FULL.upcoming);
+pub(crate) const NO_REVIEWS: Profile = hard(HardGame::NoReviews, FULL.upcoming);
+pub(crate) const FREE: Profile = hard(HardGame::Free, FULL.upcoming);
+pub(crate) const DISCOUNTED: Profile = hard(HardGame::Discounted, FULL.upcoming);
+pub(crate) const NO_PRICE: Profile = hard(HardGame::NoPrice, 0);
+pub(crate) const COMING: Profile = hard(HardGame::Upcoming, 0);
+
+const fn hard(game: HardGame, upcoming: usize) -> Profile {
+    Profile {
+        hard: Some(game),
+        upcoming,
+        ..FULL
+    }
+}
 
 /// What the app finds when it opens.
 #[derive(Debug, Clone, Copy)]
@@ -292,7 +361,7 @@ pub(crate) fn write_data_folder(
     now: Timestamp,
 ) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
-    let store = Store::read(now)?;
+    let mut store = Store::read(now)?;
     let picks = Picks::new(&store, profile);
 
     let votes = votes(&picks, profile, now)?;
@@ -332,8 +401,16 @@ pub(crate) fn write_data_folder(
     }
     save_steam_client_accounts(&config, true)?;
 
+    let mut upcoming = profile.upcoming;
+    if let Some(hard) = profile.hard {
+        // The upcoming ones are cut before the invented one goes in
+        store.upcoming.truncate(upcoming);
+        store.add(hard, now)?;
+        upcoming = usize::MAX;
+    }
     fs::write(dir.join(PLAYTIME_FILE), playtime_file(&store.games))?;
-    write_store(dir, store, profile.upcoming, Region::ITALY, now)
+    write_store(dir, store, upcoming, Region::ITALY, now)?;
+    write_archive(dir, profile.archive, &picks, now)
 }
 
 fn write_unfinished_folder(
@@ -351,7 +428,7 @@ fn write_unfinished_folder(
     match unfinished.catalog {
         FakeCatalog::Missing => {}
         FakeCatalog::Interrupted => {
-            write_interrupted_update(dir, now)?;
+            write_stopped_update(dir, 1, &[], now)?;
         }
         FakeCatalog::Broken => fs::write(dir.join("catalog.sqlite"), "not a catalog")?,
         FakeCatalog::Whole => add_catalog(dir)?,
@@ -385,7 +462,8 @@ pub(crate) fn add_catalog(dir: &Path) -> anyhow::Result<()> {
         fs::remove_dir_all(&update)?;
     }
 
-    write_store(dir, store, FULL.upcoming, region_of(dir), now)
+    write_store(dir, store, FULL.upcoming, region_of(dir), now)?;
+    write_completed_update(dir, region_of(dir), now)
 }
 
 /// What the setup says of the file made by `add_catalog`.
@@ -410,7 +488,6 @@ fn write_store(
     region: Region,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    write_completed_update(dir, region, now)?;
     let upcoming = store.upcoming.into_iter().take(upcoming).collect();
     let catalog = Catalog::new(
         store.games,
@@ -445,17 +522,47 @@ fn write_completed_update(dir: &Path, region: Region, now: Timestamp) -> anyhow:
     Ok(())
 }
 
-fn write_interrupted_update(dir: &Path, now: Timestamp) -> anyhow::Result<()> {
-    let update = dir.join("archive").join("000001");
+// `first` has the games of the first part of a first download, and nothing otherwise.
+fn write_stopped_update(
+    dir: &Path,
+    number: u32,
+    first: &[AppId],
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let update = dir.join("archive").join(format!("{number:06}"));
     fs::create_dir_all(&update)?;
     let region = region_of(dir);
     let at = iso(Timestamp(now.0 - HOUR_MS))?;
+    let first = if first.is_empty() {
+        String::new()
+    } else {
+        let ids: Vec<String> = first.iter().map(|id| id.0.to_string()).collect();
+        format!(r#","first":[{}]"#, ids.join(","))
+    };
     fs::write(
         update.join("update.json"),
-        format!(r#"{{"startedAt":"{at}","full":true,"region":"{region}"}}"#),
+        format!(r#"{{"startedAt":"{at}","full":true,"region":"{region}"{first}}}"#),
     )?;
 
     Ok(())
+}
+
+fn write_archive(
+    dir: &Path,
+    archive: FakeArchive,
+    picks: &Picks,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let region = region_of(dir);
+    match archive {
+        FakeArchive::Updated => write_completed_update(dir, region, now),
+        FakeArchive::Paused => {
+            write_completed_update(dir, region, Timestamp(now.0 - 2 * DAY_MS))?;
+            write_stopped_update(dir, 2, &[], now)
+        }
+        FakeArchive::FirstPart => write_stopped_update(dir, 1, &picks.played, now),
+        FakeArchive::Never => Ok(()),
+    }
 }
 
 fn iso(at: Timestamp) -> anyhow::Result<String> {
@@ -525,6 +632,65 @@ impl Store {
         }
 
         Ok(store)
+    }
+
+    // With the tags of the first game, so that it has a family like any other.
+    fn add(&mut self, hard: HardGame, now: Timestamp) -> anyhow::Result<()> {
+        const LONG: &str = "The Extraordinarily Long and Winding Chronicle of the Last \
+            Lighthouse Keeper Beyond the Seven Silent Seas: Definitive Anniversary \
+            Collector's Edition";
+        let like = self.games.first().context("no game in the file")?;
+        let tags = like.tags.clone();
+        let release_date = Some(Timestamp(now.0 - 200 * DAY_MS));
+        let id = hard.id();
+        let name = match hard {
+            HardGame::LongName => LONG,
+            HardGame::NoReviews => "Quiet Harbor",
+            HardGame::Free => "Paper Kingdoms",
+            HardGame::Discounted => "Orbit Salvage",
+            HardGame::NoPrice => "Ember Trail",
+            HardGame::Upcoming => "Glass Orchard",
+        }
+        .to_string();
+        let developers = vec!["Invented Studio".to_string()];
+
+        if matches!(hard, HardGame::NoPrice | HardGame::Upcoming) {
+            self.upcoming.push(UpcomingGame {
+                id,
+                name,
+                price: (hard == HardGame::Upcoming).then(|| price(id, 2499, 0, now)),
+                is_early_access: false,
+                tags,
+                developers,
+                franchises: Vec::new(),
+                release_date: Some(Timestamp(now.0 + 60 * DAY_MS)),
+                release_precision: ReleasePrecision::Day,
+            });
+            return Ok(());
+        }
+
+        let (cents, percent) = match hard {
+            HardGame::Free => (0, 0),
+            HardGame::Discounted => (5999, 90),
+            _ => (1999, 0),
+        };
+        let total = if hard == HardGame::NoReviews { 0 } else { 5200 };
+        self.games.push(Game {
+            id,
+            name,
+            price: price(id, cents, percent, now),
+            reviews: Reviews {
+                total,
+                positive: total / 10 * 9,
+            },
+            is_early_access: false,
+            tags,
+            developers,
+            franchises: Vec::new(),
+            release_date,
+        });
+
+        Ok(())
     }
 
     fn read_line(

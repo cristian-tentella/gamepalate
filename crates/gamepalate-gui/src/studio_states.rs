@@ -3,6 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -12,7 +13,10 @@ use gamepalate_app::{
     account::ConnectError,
     catalog_file::CatalogFileError,
     discover::{Answer, Empty, ListAnswer, ListState, Side},
+    install::Target,
+    new_version::{Installation, NewVersion, Version},
     ready::ReadyCheck,
+    refresh::Step as UpdateStep,
     settings::KeySource,
     setup::Part,
     update::{Progress, UpdateError},
@@ -21,8 +25,9 @@ use gamepalate_core::{lists::ListId, search::SearchError};
 use iced::{Task, widget::operation};
 
 use crate::{
-    app::{self, App, account, more_like, refresh::complete_text, search},
+    app::{self, App, Start, account, more_like, refresh::complete_text, search},
     font,
+    new_version::{self, NewVersions, Problem},
     progress::update_error_text,
     screen::{
         Screen, Setup,
@@ -40,9 +45,10 @@ use crate::{
         votes::{self, Votes},
     },
     studio_data::{
-        ALL_VOTED, API_KEY, Data, EMPTY, FULL, FakeCatalog, NO_FAMILIES, NO_UPCOMING,
-        NOTHING_SAVED, Profile, SCARCE, STEAM_ID, UNASKED, Unfinished, add_account, add_catalog,
-        imported_catalog,
+        ALL_VOTED, API_KEY, COMING, DISCOUNTED, Data, EMPTY, FIRST_PART, FREE, FULL, FakeCatalog,
+        HardGame, LONG_NAME, NEVER_UPDATED, NO_FAMILIES, NO_PRICE, NO_REVIEWS, NO_UPCOMING,
+        NOTHING_SAVED, PAUSED, Profile, SCARCE, STEAM_ID, UNASKED, Unfinished, add_account,
+        add_catalog, imported_catalog,
     },
 };
 
@@ -96,6 +102,11 @@ pub(crate) enum Work {
     Prepare,
     Export,
     Remake,
+    Update,
+    /// The check for a new version.
+    Check,
+    /// The download of a new version.
+    NewVersion,
 }
 
 /// What the app gets back when it starts one of the works.
@@ -105,7 +116,7 @@ pub(crate) enum Answers {
     Never,
     /// These messages at once, and the app stays there.
     Still(Work, fn() -> Vec<app::Message>),
-    /// Each work ends well after a while, up to Discover.
+    /// Each work of the setup ends well after a while, up to Discover.
     Path,
     /// Each answer of a task goes through this, which may change it or keep it from the app.
     Instead(fn(app::Message) -> Option<app::Message>),
@@ -115,7 +126,7 @@ pub(crate) enum Answers {
 pub(crate) struct Reply {
     /// The files that the real work writes before it answers.
     pub writes: Option<Writes>,
-    pub message: Message,
+    pub message: app::Message,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1159,6 +1170,225 @@ pub(crate) static STATES: &[State] = &[
         |_| Vec::new(),
         |app| app.families_notice.is_some() && discover(app).is_some(),
     ),
+    updating(
+        "Lista in lettura",
+        Answers::Still(Work::Update, || {
+            update_steps([UpdateStep::Catalog(Progress::ReadingApps {
+                read: 90_000,
+                first_part: false,
+            })])
+        }),
+        |app| app.refreshing(),
+    ),
+    // A tenth and six tenths of the ring, with the weights of the whole update
+    updating(
+        "Al 10%",
+        Answers::Still(Work::Update, || {
+            update_steps([UpdateStep::Catalog(store_data(QUARTER))])
+        }),
+        |app| app.refreshing(),
+    ),
+    updating(
+        "Al 60%",
+        Answers::Still(Work::Update, || {
+            update_steps([UpdateStep::Renewal(store_data(QUARTER))])
+        }),
+        |app| app.refreshing(),
+    ),
+    updating(
+        "Scrittura finale",
+        Answers::Still(Work::Update, || {
+            update_steps([UpdateStep::Renewal(Progress::Writing)])
+        }),
+        |app| app.refreshing(),
+    ),
+    State {
+        how: How::Answer,
+        note: Some("La ⟳ gira nella barra"),
+        answers: Answers::Still(Work::Update, || {
+            update_steps([UpdateStep::Catalog(store_data(STORE_APPS / 2))])
+        }),
+        ..on_data(
+            UPDATE,
+            "Resto del primo download",
+            &FIRST_PART,
+            |_| Vec::new(),
+            |app| app.refreshing() && app.is_provisional(),
+        )
+    },
+    State {
+        answers: Answers::Instead(not_resumed),
+        ..on_data(
+            UPDATE,
+            "In pausa, da riprendere",
+            &PAUSED,
+            |_| Vec::new(),
+            |app| app.update_paused(),
+        )
+    },
+    updating(
+        "Fallito",
+        Answers::Still(Work::Update, || {
+            let error = update_error_text(&stopped());
+            vec![app::Message::Refreshed(Start::Button, Err(error))]
+        }),
+        |app| app.update_failed(),
+    ),
+    on_data(
+        UPDATE,
+        "Mai aggiornato",
+        &NEVER_UPDATED,
+        |_| Vec::new(),
+        |app| app.was_never_updated() && !app.refreshing(),
+    ),
+    versions(
+        "Controllo in corso",
+        Answers::Still(Work::Check, Vec::new),
+        |app| *app.new_versions().state() == new_version::State::Checking,
+    ),
+    versions(
+        "Ultima versione",
+        Answers::Still(Work::Check, || {
+            vec![app::Message::NewVersionChecked(Ok(None))]
+        }),
+        |app| *app.new_versions().state() == new_version::State::Latest,
+    ),
+    versions(
+        "Controllo fallito",
+        Answers::Still(Work::Check, || {
+            let error = "no connection".to_string();
+            vec![app::Message::NewVersionChecked(Err(error))]
+        }),
+        |app| *app.new_versions().state() == new_version::State::CheckFailed,
+    ),
+    versions(
+        "Disponibile",
+        Answers::Still(Work::Check, || vec![found()]),
+        |app| matches!(app.new_versions().state(), new_version::State::Available(_)),
+    ),
+    versions(
+        "Download al 40%",
+        Answers::Still(Work::Check, downloading_new),
+        |app| {
+            matches!(
+                app.new_versions().state(),
+                new_version::State::Downloading(_, Some(40))
+            )
+        },
+    ),
+    versions(
+        "Installazione",
+        Answers::Still(Work::Check, || {
+            let mut messages = downloading_new();
+            messages.push(downloaded());
+            messages
+        }),
+        |app| {
+            matches!(
+                app.new_versions().state(),
+                new_version::State::Installing(_)
+            )
+        },
+    ),
+    versions(
+        "Fallita, file rovinato",
+        Answers::Still(Work::Check, || {
+            let mut messages = downloading_new();
+            messages.push(app::Message::NewVersionDownloaded(Err(Problem::Damaged)));
+            messages
+        }),
+        |app| {
+            matches!(
+                app.new_versions().state(),
+                new_version::State::Failed(_, Problem::Damaged)
+            )
+        },
+    ),
+    versions(
+        "Fallita, cartella protetta",
+        Answers::Still(Work::Check, || {
+            let mut messages = downloading_new();
+            let folder = "C:\\Program Files\\gamepalate".to_string();
+            let problem = Problem::NotWritable(folder);
+            messages.push(app::Message::NewVersionDownloaded(Err(problem)));
+            messages
+        }),
+        |app| {
+            matches!(
+                app.new_versions().state(),
+                new_version::State::Failed(_, Problem::NotWritable(_))
+            )
+        },
+    ),
+    on_data(
+        HARD,
+        "Nome lunghissimo",
+        &LONG_NAME,
+        |_| hard_page::<{ HardGame::LongName as u8 }>(),
+        |app| page_of(app, HardGame::LongName),
+    ),
+    State {
+        how: How::Answer,
+        answers: Answers::Instead(no_pictures),
+        ..on_data(
+            HARD,
+            "Senza immagini",
+            &FULL,
+            |_| Vec::new(),
+            |app| {
+                details(app)
+                    .and_then(|it| it.store.screenshot_urls.first())
+                    .zip(gallery(app))
+                    .is_some_and(|(url, gallery)| gallery.picture_failed(url))
+            },
+        )
+    },
+    on_data(
+        HARD,
+        "Senza recensioni",
+        &NO_REVIEWS,
+        |_| hard_page::<{ HardGame::NoReviews as u8 }>(),
+        |app| page_of(app, HardGame::NoReviews),
+    ),
+    on_data(
+        HARD,
+        "Senza prezzo",
+        &NO_PRICE,
+        |_| upcoming(),
+        |app| game(app) == Some(HardGame::NoPrice.id()),
+    ),
+    State {
+        how: How::Answer,
+        answers: Answers::Instead(no_trailers),
+        ..on_data(
+            HARD,
+            "Senza trailer",
+            &FULL,
+            |_| Vec::new(),
+            |app| details(app).is_some_and(|it| it.store.trailers.is_empty()),
+        )
+    },
+    on_data(
+        HARD,
+        "Gratis",
+        &FREE,
+        |_| hard_page::<{ HardGame::Free as u8 }>(),
+        |app| page_of(app, HardGame::Free),
+    ),
+    on_data(
+        HARD,
+        "Molto scontato",
+        &DISCOUNTED,
+        |_| hard_page::<{ HardGame::Discounted as u8 }>(),
+        |app| page_of(app, HardGame::Discounted),
+    ),
+    on_data(
+        HARD,
+        "In uscita",
+        &COMING,
+        |_| upcoming(),
+        |app| game(app) == Some(HardGame::Upcoming.id()),
+    ),
 ];
 
 const fn still(
@@ -1255,20 +1485,56 @@ fn now() -> Timestamp {
     Timestamp(jiff::Timestamp::now().as_millisecond())
 }
 
-/// The replies of the whole setup to one work, each with how long after the start it comes.
+/// The replies to one work that goes well, each with how long after the start it comes.
 pub(crate) fn path_replies(work: Work, dir: &Path) -> Vec<(Duration, Reply)> {
     let at = Duration::from_millis;
     let says = |message| Reply {
         writes: None,
-        message,
+        message: app::Message::Setup(message),
+    };
+    let writing = |writes, message| Reply {
+        writes: Some(writes),
+        message: app::Message::Setup(message),
+    };
+    let in_turn = |every: u64, messages: Vec<app::Message>| -> Vec<(Duration, Reply)> {
+        (1..)
+            .map(|place| at(every * place))
+            .zip(messages.into_iter().map(|message| Reply {
+                writes: None,
+                message,
+            }))
+            .collect()
     };
     match work {
+        Work::Update => {
+            let reading = (1..=4).map(|page| {
+                UpdateStep::Catalog(Progress::ReadingApps {
+                    read: page * 45_000,
+                    first_part: false,
+                })
+            });
+            let parts = || (0..=4).map(|part| store_data(part * STORE_APPS / 4));
+            let steps = reading
+                .chain(parts().map(UpdateStep::Catalog))
+                .chain([UpdateStep::Signals])
+                .chain(parts().map(UpdateStep::Renewal))
+                .chain([UpdateStep::Renewal(Progress::Writing), UpdateStep::Opening]);
+            let mut messages = update_steps(steps);
+            messages.push(app::Message::Refreshed(Start::Button, Ok(None)));
+            in_turn(400, messages)
+        }
+        Work::NewVersion => {
+            let mut messages: Vec<app::Message> = (0..=10)
+                .map(|tenth| app::Message::NewVersionDownloading(Some(tenth * 10)))
+                .collect();
+            messages.push(downloaded());
+            in_turn(300, messages)
+        }
+        // Who checks out of a state for it is told that the tools don't
+        Work::Check => Vec::new(),
         Work::Connect => vec![(
             at(1200),
-            Reply {
-                writes: Some(Writes::Account),
-                message: Message::Connected(Ok(())),
-            },
+            writing(Writes::Account, Message::Connected(Ok(()))),
         )],
         Work::Download => {
             let reading = (1..=4).map(|page| Progress::ReadingApps {
@@ -1281,24 +1547,13 @@ pub(crate) fn path_replies(work: Work, dir: &Path) -> Vec<(Duration, Reply)> {
             (1..)
                 .map(|step| at(300 * step))
                 .zip(steps.into_iter().map(Message::Progress).map(says))
-                .chain([(
-                    end,
-                    Reply {
-                        writes: Some(Writes::Catalog),
-                        message: Message::Downloaded(Ok(())),
-                    },
-                )])
+                .chain([(end, writing(Writes::Catalog, Message::Downloaded(Ok(()))))])
                 .collect()
         }
         Work::Import => imported_catalog(dir)
             .map(|catalog| {
-                (
-                    at(900),
-                    Reply {
-                        writes: Some(Writes::Catalog),
-                        message: Message::Imported(Ok(catalog)),
-                    },
-                )
+                let imported = Message::Imported(Ok(catalog));
+                (at(900), writing(Writes::Catalog, imported))
             })
             .into_iter()
             .collect(),
@@ -1324,6 +1579,25 @@ pub(crate) fn app_setup(app: &App) -> Option<&Setup> {
 
 /// The work that the app is waiting for.
 pub(crate) fn work(app: &App) -> Option<Work> {
+    works(app).first().copied()
+}
+
+/// All of them: an update can run while the app waits for something else.
+pub(crate) fn works(app: &App) -> Vec<Work> {
+    let update = app.refreshing().then_some(Work::Update);
+    let version = match app.new_versions().state() {
+        new_version::State::Checking => Some(Work::Check),
+        new_version::State::Downloading(..) => Some(Work::NewVersion),
+        _ => None,
+    };
+    work_of_the_page(app)
+        .into_iter()
+        .chain(update)
+        .chain(version)
+        .collect()
+}
+
+fn work_of_the_page(app: &App) -> Option<Work> {
     match &app.screen {
         Screen::Settings(settings) if matches!(settings.export, Export::Running(_)) => {
             return Some(Work::Export);
@@ -1384,6 +1658,160 @@ const fn on_data(
         answers: Answers::Never,
         arrived,
     }
+}
+
+const UPDATE: &str = "Aggiornamento";
+const VERSIONS: &str = "Nuova versione";
+const HARD: &str = "Contenuti difficili";
+
+/// A state of an update started with ⟳ on Discover.
+const fn updating(name: &'static str, answers: Answers, arrived: fn(&App) -> bool) -> State {
+    State {
+        how: How::Answer,
+        answers,
+        ..on_data(
+            UPDATE,
+            name,
+            &FULL,
+            |_| vec![Step::Send(app::Message::Refresh)],
+            arrived,
+        )
+    }
+}
+
+/// A state of the About group of Settings, after «Check now».
+const fn versions(name: &'static str, answers: Answers, arrived: fn(&App) -> bool) -> State {
+    State {
+        how: How::Answer,
+        answers,
+        ..on_data(VERSIONS, name, &FULL, |_| check_now(), arrived)
+    }
+}
+
+fn check_now() -> Vec<Step> {
+    vec![
+        Step::Do(|app| {
+            // The program that a new version would replace is one of the made-up folder
+            let root = gamepalate_app::studio::root();
+            let exe = root.join("programma").join("gamepalate.exe");
+            let target = Target::new(Installation::WindowsPortable, exe, root);
+            app.set_new_versions(NewVersions::new(Some(target), true));
+            Task::none()
+        }),
+        go(app::Page::Settings),
+        on_settings(settings::Message::CheckNow),
+    ]
+}
+
+/// The version after the next big one, so that it is always newer.
+fn found() -> app::Message {
+    let version = Version {
+        major: Version::current().major + 1,
+        minor: 0,
+        patch: 0,
+    };
+    app::Message::NewVersionChecked(Ok(Some(NewVersion {
+        version,
+        release_page: "https://example.invalid/releases".to_string(),
+    })))
+}
+
+/// What the app gets from the check to the middle of the download.
+fn downloading_new() -> Vec<app::Message> {
+    vec![
+        found(),
+        app::Message::Settings(settings::Message::Install),
+        app::Message::NewVersionDownloading(Some(40)),
+    ]
+}
+
+/// A download that ended, with nothing to install.
+fn downloaded() -> app::Message {
+    app::Message::NewVersionDownloaded(Ok(Arc::new(Mutex::new(None))))
+}
+
+const STORE_APPS: usize = 98_000;
+/// The part of a step that fills the ring to a tenth, or to six tenths in the renewal.
+const QUARTER: usize = 23_000;
+
+fn store_data(done: usize) -> Progress {
+    Progress::StoreData {
+        done,
+        total: STORE_APPS,
+    }
+}
+
+fn update_steps(steps: impl IntoIterator<Item = UpdateStep>) -> Vec<app::Message> {
+    steps.into_iter().map(app::Message::Refreshing).collect()
+}
+
+fn stopped() -> UpdateError {
+    UpdateError::Stopped {
+        resume_before: Timestamp(now().0 + 24 * 3_600_000),
+        source: SteamError::SteamDown {
+            endpoint: "IStoreBrowseService/GetItems/v1".to_string(),
+            reason: "HTTP 503".to_string(),
+            source: None,
+        },
+    }
+}
+
+/// The app would pick the update up again as it opens: here it reads it as after ⟳.
+fn not_resumed(message: app::Message) -> Option<app::Message> {
+    match message {
+        app::Message::ArchiveRead(Start::Startup, state) => {
+            Some(app::Message::ArchiveRead(Start::Button, state))
+        }
+        message => Some(message),
+    }
+}
+
+/// The page of an invented game, over Discover.
+fn hard_page<const GAME: u8>() -> Vec<Step> {
+    vec![Step::When(|app| {
+        let first = HardGame::LongName.id().0;
+        let id = AppId(first + u32::from(GAME));
+        on_game(app, discover::Message::OpenSimilar(id))
+    })]
+}
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn page_of(app: &App, hard: HardGame) -> bool {
+    #[cfg(test)]
+    return app.chain.as_ref().and_then(|it| it.game()) == Some(hard.id());
+    #[cfg(not(test))]
+    false
+}
+
+/// Every picture of Discover fails to arrive.
+fn no_pictures(message: app::Message) -> Option<app::Message> {
+    let app::Message::Discover(discover::Message::Showcase(shown)) = message else {
+        return Some(message);
+    };
+    let shown = match shown {
+        showcase::Message::ImageLoaded(url, _) => showcase::Message::ImageLoaded(url, None),
+        showcase::Message::VersionLoaded(version, url, _) => {
+            showcase::Message::VersionLoaded(version, url, None)
+        }
+        showcase::Message::ExtraLoaded(url, _) => showcase::Message::ExtraLoaded(url, None),
+        shown => shown,
+    };
+
+    Some(on_discover(discover::Message::Showcase(shown)))
+}
+
+fn no_trailers(message: app::Message) -> Option<app::Message> {
+    let app::Message::Discover(discover::Message::Showcase(showcase::Message::DetailsLoaded(
+        id,
+        Ok(Some(mut details)),
+    ))) = message
+    else {
+        return Some(message);
+    };
+    Arc::make_mut(&mut details).store.trailers.clear();
+    let loaded = showcase::Message::DetailsLoaded(id, Ok(Some(details)));
+
+    Some(on_discover(discover::Message::Showcase(loaded)))
 }
 
 fn go(page: app::Page) -> Step {

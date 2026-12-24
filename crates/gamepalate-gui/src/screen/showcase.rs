@@ -107,6 +107,14 @@ pub struct Showcase {
     rewind_rows: bool,
 }
 
+/// For the design tools, whose states check that the pictures are missing.
+#[cfg(feature = "studio")]
+impl Showcase {
+    pub(crate) fn picture_failed(&self, url: &str) -> bool {
+        matches!(self.images.get(url), Some(images::Picture::Failed))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
     Original,

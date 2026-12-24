@@ -49,6 +49,11 @@ impl NewVersions {
         }
     }
 
+    #[cfg(feature = "studio")]
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
     pub fn target(&self) -> Option<&Target> {
         self.target.as_ref()
     }

@@ -67,6 +67,7 @@ impl App {
         }
     }
 
+    #[cfg_attr(feature = "studio", allow(unreachable_code))]
     pub(super) fn check_new_version(&mut self, start: Start) -> Task<Message> {
         #[cfg(feature = "studio")]
         if start == Start::Startup {
@@ -76,6 +77,9 @@ impl App {
         if !self.new_versions.start_check(start) {
             return Task::none();
         }
+        // In the design tools the app waits: the answer comes from them
+        #[cfg(feature = "studio")]
+        return Task::none();
 
         Task::perform(
             async { check_releases().await.map_err(|error| error_chain(&error)) },
@@ -83,6 +87,7 @@ impl App {
         )
     }
 
+    #[cfg_attr(feature = "studio", allow(unreachable_code, unused_variables))]
     pub(super) fn download_new_version(&mut self) -> Task<Message> {
         let Some(dir) = self
             .gamepalate
@@ -94,6 +99,8 @@ impl App {
         let Some((new, target)) = self.new_versions.start_download() else {
             return Task::none();
         };
+        #[cfg(feature = "studio")]
+        return Task::none();
 
         Task::run(
             stream::channel(64, async move |mut output: mpsc::Sender<Message>| {

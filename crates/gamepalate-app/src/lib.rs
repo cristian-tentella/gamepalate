@@ -94,6 +94,7 @@ pub mod studio {
         data_dir::studio::{PREFIX, root, use_data_dir, use_root},
     };
     pub use gamepalate_steam::client::studio::use_steam_client;
+    pub use gamepalate_steam::transport::studio::{Network, network, set_network};
 }
 pub mod trailer {
     pub use gamepalate_steam::trailer::{

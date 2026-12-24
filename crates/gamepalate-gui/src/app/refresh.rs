@@ -834,6 +834,13 @@ impl App {
             abort,
         };
 
+        // In the design tools the app only waits: its steps come from them
+        #[cfg(feature = "studio")]
+        let task = {
+            drop(task);
+            Task::none()
+        };
+
         task
     }
 
@@ -842,6 +849,17 @@ impl App {
             return Task::none();
         };
         let dir = gamepalate.data_dir().to_path_buf();
+
+        // The tests run no tasks: they take the answer from here
+        #[cfg(all(test, feature = "studio"))]
+        {
+            let dir = dir.clone();
+            crate::screen::later(move || {
+                let state = archive_state(&dir, wall_clock())
+                    .map_err(|error| progress::update_error_text(&error));
+                Message::ArchiveRead(start, state)
+            });
+        }
 
         Task::perform(
             async move {

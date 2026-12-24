@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
-use gamepalate_app::{SteamError, ThemeChoice, studio::pictures_folder};
+use gamepalate_app::{
+    SteamError, ThemeChoice,
+    studio::{Network, network, pictures_folder, set_network},
+};
 use iced::{
     Border, Center, Element, Event, Fill, Font, Pixels, Rectangle, Settings, Size, Subscription,
     Task, Theme,
@@ -33,11 +36,11 @@ use iced::{
 };
 
 use crate::{
-    app::{self, App, theme::choice, window_settings},
+    app::{self, App, Start, theme::choice, window_settings},
     font,
     screen::{Screen, library, settings, setup, take_opened},
     studio_data::{Data, FULL, Session},
-    studio_states::{Answers, Reply, STATES, State, Step, WHOLE_SETUP, Work, path_replies, work},
+    studio_states::{Answers, Reply, STATES, State, Step, WHOLE_SETUP, Work, path_replies, works},
     style,
 };
 
@@ -70,12 +73,16 @@ pub(crate) struct Studio {
     size: Size,
     notice: Option<(u64, String)>,
     notices: u64,
+    /// The updates simulated step by step: the steps of one before the last are dropped.
+    updates: u64,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     App(u64, app::Message),
-    Reply(u64, Reply),
+    /// With the number of the update it is a step of.
+    Reply(u64, Option<u64>, Reply),
+    Network(Network),
     Search(String),
     LookAtSearch,
     Typing(bool),
@@ -156,6 +163,7 @@ impl Studio {
             size: window().size,
             notice: None,
             notices: 0,
+            updates: 0,
         };
         PANEL_SHOWN.store(true, Ordering::Relaxed);
         let task = studio.numbered(task);
@@ -169,11 +177,21 @@ impl Studio {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::App(number, _) | Message::Reply(number, _) if number != self.number => {
+            Message::App(number, _) | Message::Reply(number, ..) if number != self.number => {
                 Task::none()
             }
             Message::App(_, message) => self.heard(message),
-            Message::Reply(_, reply) => self.reply(reply),
+            // An update paused or started again takes no more steps of before
+            Message::Reply(_, Some(update), _)
+                if update != self.updates || !self.app.refreshing() =>
+            {
+                Task::none()
+            }
+            Message::Reply(_, _, reply) => self.reply(reply),
+            Message::Network(chosen) => {
+                set_network(chosen);
+                self.open(self.state)
+            }
             Message::Search(search) => {
                 self.search = search;
                 self.typing.store(true, Ordering::Relaxed);
@@ -297,7 +315,7 @@ impl Studio {
             tasks.push(self.send(app::Message::WindowFound(self.window)));
         }
         tasks.push(self.send(app::Message::Resized(self.app_size())));
-        if let Some(work) = work(&self.app) {
+        for work in works(&self.app) {
             tasks.push(self.answer(work));
         }
         self.opening = opening;
@@ -306,7 +324,8 @@ impl Studio {
     }
 
     fn heard(&mut self, message: app::Message) -> Task<Message> {
-        if work_refused(&message) {
+        // Nothing was downloaded, and the tools never install
+        if work_refused(&message) || matches!(message, app::Message::InstallNewVersion) {
             return Task::none();
         }
         let message = match self.state().map(|state| state.answers) {
@@ -325,7 +344,13 @@ impl Studio {
         if let app::Message::WindowFound(Some(window)) = message {
             self.window = Some(window);
         }
-        let task = Task::batch([self.send(message), self.go_on()]);
+        // What the app starts while it opens belongs to the state, not to a click
+        let starting = matches!(message, app::Message::ArchiveRead(Start::Startup, _));
+        let opening = self.opening;
+        self.opening |= starting;
+        let sent = self.send(message);
+        self.opening = opening;
+        let task = Task::batch([sent, self.go_on()]);
 
         if off {
             Task::batch([task, self.notify_off()])
@@ -335,11 +360,14 @@ impl Studio {
     }
 
     fn send(&mut self, message: app::Message) -> Task<Message> {
-        let before = work(&self.app);
+        let before = works(&self.app);
         let task = self.app.update(message);
         let mut task = self.numbered(task);
 
-        if let Some(started) = work(&self.app).filter(|&work| before != Some(work)) {
+        for started in works(&self.app) {
+            if before.contains(&started) {
+                continue;
+            }
             let simulated = matches!(
                 self.state().map(|state| state.answers),
                 Some(Answers::Still(work, _)) if work == started
@@ -347,7 +375,12 @@ impl Studio {
             match started {
                 // The real import does not refuse: it would read the file
                 Work::Import => task = self.answer(started),
-                Work::Connect | Work::Download | Work::Prepare => {
+                Work::Connect
+                | Work::Download
+                | Work::Prepare
+                | Work::Update
+                | Work::Check
+                | Work::NewVersion => {
                     task = Task::batch([task, self.answer(started)]);
                 }
                 // Out of their state they run as in the app, on the made-up data
@@ -366,25 +399,47 @@ impl Studio {
 
     fn answer(&mut self, started: Work) -> Task<Message> {
         match self.state().map_or(Answers::Never, |state| state.answers) {
-            Answers::Still(work, messages) if work == started => Task::batch(
-                messages()
-                    .into_iter()
-                    .map(|message| self.send(message))
-                    .collect::<Vec<_>>(),
-            ),
-            Answers::Path => {
-                let number = self.number;
-                Task::batch(path_replies(started, &self.folder).into_iter().map(
-                    |(after, reply)| {
-                        Task::perform(async move { tokio::time::sleep(after).await }, move |()| {
-                            Message::Reply(number, reply.clone())
-                        })
-                    },
-                ))
+            // Once in its state, ⟳ goes to the end
+            Answers::Still(work, messages)
+                if work == started && (self.opening || work != Work::Update) =>
+            {
+                Task::batch(
+                    messages()
+                        .into_iter()
+                        .map(|message| self.send(message))
+                        .collect::<Vec<_>>(),
+                )
             }
+            Answers::Path if started != Work::Check => self.in_time(started),
             _ if self.opening => Task::none(),
-            _ => self.notify_off(),
+            _ => match started {
+                Work::Update | Work::NewVersion => self.in_time(started),
+                Work::Check => {
+                    let failed = Err(SteamError::Studio.to_string());
+                    let sent = self.send(app::Message::NewVersionChecked(failed));
+                    Task::batch([sent, self.notify_off()])
+                }
+                _ => self.notify_off(),
+            },
         }
+    }
+
+    /// The replies to `started` that go well, one after the other.
+    fn in_time(&mut self, started: Work) -> Task<Message> {
+        let number = self.number;
+        let update = (started == Work::Update).then(|| {
+            self.updates += 1;
+            self.updates
+        });
+        Task::batch(
+            path_replies(started, &self.folder)
+                .into_iter()
+                .map(|(after, reply)| {
+                    Task::perform(async move { tokio::time::sleep(after).await }, move |()| {
+                        Message::Reply(number, update, reply.clone())
+                    })
+                }),
+        )
     }
 
     fn reply(&mut self, reply: Reply) -> Task<Message> {
@@ -393,7 +448,7 @@ impl Studio {
         {
             return self.notify(format!("I dati finti non si scrivono: {error:#}"));
         }
-        self.send(app::Message::Setup(reply.message))
+        self.send(reply.message)
     }
 
     /// The sizes of the window that the app asks for or is told are of its part only.
@@ -504,6 +559,18 @@ impl Studio {
                 container(row![
                     theme_segment("Chiaro", ThemeChoice::Light, current),
                     theme_segment("Scuro", ThemeChoice::Dark, current),
+                ])
+                .padding(1)
+                .style(style::vote_group),
+            ]
+            .spacing(8)
+            .align_y(Center),
+            row![
+                label("Rete").width(LABEL_WIDTH),
+                container(row![
+                    network_segment("Normale", Network::Normal, style::Segment::First),
+                    network_segment("Lenta", Network::Slow, style::Segment::Middle),
+                    network_segment("Assente", Network::Down, style::Segment::Last),
                 ])
                 .padding(1)
                 .style(style::vote_group),
@@ -643,6 +710,26 @@ fn theme_segment<'a>(
     .padding([5, 8])
     .style(style::segment(choice == current, place))
     .on_press(Message::Theme(choice))
+    .into()
+}
+
+fn network_segment<'a>(
+    name: &'a str,
+    choice: Network,
+    place: style::Segment,
+) -> Element<'a, Message> {
+    let current = choice == network();
+    button(
+        text(name)
+            .size(font::NOTE_SIZE)
+            .font(weight(current))
+            .width(Fill)
+            .align_x(Center),
+    )
+    .width(Fill)
+    .padding([5, 4])
+    .style(style::segment(current, place))
+    .on_press(Message::Network(choice))
     .into()
 }
 
@@ -856,13 +943,17 @@ impl<T: 'static> Recipe for Deaf<T> {
 #[cfg(test)]
 mod tests {
     use gamepalate_app::setup::Part;
-    use iced::futures::{executor::block_on, stream};
+    use iced::{
+        futures::{executor::block_on, stream},
+        widget::image::Handle,
+    };
 
     use super::*;
     use crate::{
-        screen::{discover, setup::Page, showcase, take_later},
+        new_version,
+        screen::{discover, settings, setup::Page, showcase, take_later},
         studio_data::alone,
-        studio_states::{app_setup, invented_details, path_replies},
+        studio_states::{app_setup, invented_details, path_replies, work},
     };
 
     fn studio() -> Studio {
@@ -915,12 +1006,62 @@ mod tests {
             ("Profile", 7),
             ("Settings", 4),
             ("Sopra le pagine", 11),
+            ("Aggiornamento", 8),
+            ("Nuova versione", 8),
+            ("Contenuti difficili", 8),
         ];
         for (group, states) in groups {
             let found = STATES.iter().filter(|it| it.group == group).count();
             assert_eq!(found, states, "{group}");
         }
-        assert_eq!(STATES.len(), 88);
+        assert_eq!(STATES.len(), 112);
+        // The names of the list in the notes
+        let names = |group| -> Vec<&str> {
+            STATES
+                .iter()
+                .filter(|it| it.group == group)
+                .map(|it| it.name)
+                .collect()
+        };
+        assert_eq!(
+            names("Aggiornamento"),
+            [
+                "Lista in lettura",
+                "Al 10%",
+                "Al 60%",
+                "Scrittura finale",
+                "Resto del primo download",
+                "In pausa, da riprendere",
+                "Fallito",
+                "Mai aggiornato",
+            ]
+        );
+        assert_eq!(
+            names("Nuova versione"),
+            [
+                "Controllo in corso",
+                "Ultima versione",
+                "Controllo fallito",
+                "Disponibile",
+                "Download al 40%",
+                "Installazione",
+                "Fallita, file rovinato",
+                "Fallita, cartella protetta",
+            ]
+        );
+        assert_eq!(
+            names("Contenuti difficili"),
+            [
+                "Nome lunghissimo",
+                "Senza immagini",
+                "Senza recensioni",
+                "Senza prezzo",
+                "Senza trailer",
+                "Gratis",
+                "Molto scontato",
+                "In uscita",
+            ]
+        );
     }
 
     /// Opens a state and hands the app what only a window and the network would.
@@ -937,6 +1078,10 @@ mod tests {
             let details = Ok(Some(Arc::new(invented_details())));
             showcase_message(studio, showcase::Message::DetailsLoaded(id, details));
             answers_come(studio);
+            // The screenshot arrives, unless the state says otherwise
+            let url = invented_details().store.screenshot_urls[0].clone();
+            let picture = Handle::from_rgba(1, 1, vec![0; 4]);
+            showcase_message(studio, showcase::Message::ImageLoaded(url, Some(picture)));
             // The picture of the page under a sheet, which there is no window to take
             showcase_message(studio, showcase::Message::WindowFound(None));
         }
@@ -957,6 +1102,120 @@ mod tests {
     fn showcase_message(studio: &mut Studio, message: showcase::Message) {
         let message = app::Message::Discover(discover::Message::Showcase(message));
         let _ = studio.update(Message::App(studio.number, message));
+    }
+
+    /// The steps of an update come from tasks too.
+    fn update_ends(studio: &mut Studio) {
+        let update = Some(studio.updates);
+        for (_, reply) in path_replies(Work::Update, &studio.folder) {
+            let _ = studio.update(Message::Reply(studio.number, update, reply));
+        }
+        answers_come(studio);
+    }
+
+    fn app_message(studio: &mut Studio, message: app::Message) {
+        let _ = studio.update(Message::App(studio.number, message));
+        answers_come(studio);
+    }
+
+    #[test]
+    fn no_state_starts_an_update_or_an_install() {
+        if !alone("studio::tests::no_state_starts_an_update_or_an_install") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        let mut studio = studio();
+
+        for (place, state) in STATES.iter().enumerate() {
+            open(&mut studio, place);
+            assert!(!studio.app.has_downloaded_version(), "{}", state.name);
+        }
+
+        // The app itself gives no task that would run the update or the download
+        open(&mut studio, place("Gioco pronto"));
+        assert_eq!(studio.app.update(app::Message::Refresh).units(), 0);
+        assert!(studio.app.refreshing());
+
+        open(&mut studio, place("Disponibile"));
+        let install = app::Message::Settings(settings::Message::Install);
+        assert_eq!(studio.app.update(install).units(), 0);
+        open(&mut studio, place("Ultima versione"));
+        let check = app::Message::Settings(settings::Message::CheckNow);
+        assert_eq!(studio.app.update(check).units(), 0);
+    }
+
+    #[test]
+    fn a_paused_update_starts_again_and_goes_to_the_end() {
+        if !alone("studio::tests::a_paused_update_starts_again_and_goes_to_the_end") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        let mut studio = studio();
+        open(&mut studio, place("Al 60%"));
+        let archive = studio.folder.join("archive");
+
+        app_message(&mut studio, app::Message::CancelRefresh);
+        assert!(!studio.app.refreshing());
+        // A step of the update that was paused changes nothing
+        let stale = Some(studio.updates);
+        let (_, reply) = path_replies(Work::Update, &studio.folder).swap_remove(0);
+        let _ = studio.update(Message::Reply(studio.number, stale, reply));
+        assert!(!studio.app.refreshing());
+
+        app_message(&mut studio, app::Message::Refresh);
+        assert!(studio.app.refreshing());
+        update_ends(&mut studio);
+
+        assert!(!studio.app.refreshing() && !studio.app.update_failed());
+        assert_eq!(studio.notice, None);
+        assert_eq!(fs::read_dir(archive).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn install_downloads_nothing_and_stops_there() {
+        if !alone("studio::tests::install_downloads_nothing_and_stops_there") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        let mut studio = studio();
+        open(&mut studio, place("Disponibile"));
+
+        app_message(
+            &mut studio,
+            app::Message::Settings(settings::Message::Install),
+        );
+        for (_, reply) in path_replies(Work::NewVersion, &studio.folder) {
+            let _ = studio.update(Message::Reply(studio.number, None, reply));
+        }
+        app_message(&mut studio, app::Message::InstallNewVersion);
+
+        assert!(matches!(
+            studio.app.new_versions().state(),
+            new_version::State::Installing(_)
+        ));
+        assert!(!studio.app.has_downloaded_version());
+    }
+
+    #[test]
+    fn another_network_opens_the_state_again() {
+        if !alone("studio::tests::another_network_opens_the_state_again") {
+            return;
+        }
+        let mut studio = studio();
+        let rejected = place("Chiave rifiutata");
+        let _ = studio.update(Message::Open(rejected));
+        let before = studio.number;
+
+        for chosen in [Network::Down, Network::Slow, Network::Normal] {
+            let _ = studio.update(Message::Network(chosen));
+            assert_eq!(network(), chosen);
+            assert!((STATES[rejected].arrived)(&studio.app));
+            let _ = studio.view();
+        }
+        assert_eq!(studio.number, before + 3);
     }
 
     #[test]
@@ -984,7 +1243,7 @@ mod tests {
     fn reply_to_work(studio: &mut Studio) {
         while let Some(started) = work(&studio.app) {
             for (_, reply) in path_replies(started, &studio.folder) {
-                let _ = studio.update(Message::Reply(studio.number, reply));
+                let _ = studio.update(Message::Reply(studio.number, None, reply));
             }
             assert_ne!(work(&studio.app), Some(started), "it never ends");
         }
@@ -1054,9 +1313,9 @@ mod tests {
         let _ = studio.update(Message::App(old, late.clone()));
         let reply = Reply {
             writes: None,
-            message: error,
+            message: app::Message::Setup(error),
         };
-        let _ = studio.update(Message::Reply(old, reply));
+        let _ = studio.update(Message::Reply(old, None, reply));
         assert_eq!(work(&studio.app), Some(Work::Connect));
 
         let _ = studio.update(Message::App(studio.number, late));

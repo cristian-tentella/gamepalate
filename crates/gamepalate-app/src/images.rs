@@ -152,6 +152,12 @@ impl<F: Fetch> ImageCache<F> {
             .join(kind.folder());
         let path = dir.join(file_name(url));
 
+        // A slow or absent network would not show with the pictures already on disk
+        #[cfg(feature = "studio")]
+        if gamepalate_steam::transport::studio::network() != Default::default() {
+            let _ = fs::remove_file(&path);
+        }
+
         match fs::read(&path) {
             Ok(bytes) => {
                 touch(&path);
