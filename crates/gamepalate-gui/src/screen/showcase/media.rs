@@ -44,8 +44,8 @@ const IMAGE_RADIUS: f32 = 8.0;
 const WAITING_OPACITY: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
 const ZOOM_STEP: f32 = 0.25;
-const LEFT: char = '\u{E5CB}';
-const RIGHT: char = '\u{E5CC}';
+pub(crate) const LEFT: char = '\u{E5CB}';
+pub(crate) const RIGHT: char = '\u{E5CC}';
 const ARROW_INSET: f32 = 12.0;
 const BLURRED_WIDTH: u32 = 320;
 const BLUR_SIGMA: f32 = 5.0;
@@ -281,7 +281,7 @@ impl<T> Operation<T> for Reveal {
     }
 }
 
-fn framed<'a>(
+pub(crate) fn framed<'a>(
     picture: Option<&Picture>,
     width: f32,
     height: f32,
@@ -361,7 +361,7 @@ fn blurred(bytes: &[u8]) -> Option<image::Handle> {
     ))
 }
 
-fn arrow<'a>(icon: char, message: Message) -> Element<'a, Message> {
+pub(crate) fn arrow<'a>(icon: char, message: Message) -> Element<'a, Message> {
     button(text(icon).font(font::ICONS).size(font::icon(14.0)))
         .padding(10)
         .style(style::arrow)

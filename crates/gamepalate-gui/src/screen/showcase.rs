@@ -869,7 +869,7 @@ fn feature_chips(id: AppId, details: &GameDetails) -> Element<'_, Message> {
 }
 
 /// One chip of Features.
-fn chip<'a>(
+pub(crate) fn chip<'a>(
     label: &'a str,
     style: impl Fn(&iced::Theme) -> container::Style + 'a,
 ) -> Element<'a, Message> {

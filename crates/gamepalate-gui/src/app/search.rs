@@ -698,7 +698,7 @@ fn focus() -> Task<Message> {
     Task::batch([operation::focus(FIELD), operation::select_all(FIELD)])
 }
 
-fn keycap<'a>(label: &'a str) -> Element<'a, Message> {
+pub(crate) fn keycap<'a>(label: &'a str) -> Element<'a, Message> {
     container(text(label).size(font::NOTE_SIZE - 1.0))
         .padding([1, 6])
         .style(style::muted_keycap)

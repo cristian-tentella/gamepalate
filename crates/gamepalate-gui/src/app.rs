@@ -1,7 +1,7 @@
 pub(crate) mod account;
 pub(crate) mod backdrop;
 pub(crate) mod chain;
-mod frame;
+pub(crate) mod frame;
 mod game_page;
 mod install;
 pub(crate) mod more_like;
@@ -1176,7 +1176,7 @@ impl App {
         task.map(Message::Votes)
     }
 
-    fn tab(&self, label: &'static str, page: Page) -> Element<'_, Message> {
+    pub(crate) fn tab(&self, label: &'static str, page: Page) -> Element<'_, Message> {
         let current = self.page() == Some(page);
         let label = text(label)
             .font(if current { font::BOLD } else { font::REGULAR })
@@ -1331,7 +1331,7 @@ fn with_dot<'a>(button: button::Button<'a, Message>, dot: bool) -> Element<'a, M
     badged(button, style::badge)
 }
 
-fn badged<'a>(
+pub(crate) fn badged<'a>(
     button: button::Button<'a, Message>,
     badge: fn(&Theme) -> container::Style,
 ) -> Element<'a, Message> {
@@ -1360,7 +1360,7 @@ fn settings_tip(open: bool, new_version: bool) -> &'static str {
     }
 }
 
-fn bar_icon<'a>(icon: char, message: Option<Message>) -> button::Button<'a, Message> {
+pub(crate) fn bar_icon<'a>(icon: char, message: Option<Message>) -> button::Button<'a, Message> {
     bar_button(icon_text(icon), message)
 }
 

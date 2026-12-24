@@ -387,7 +387,7 @@ impl Profile {
     }
 }
 
-fn label_bar<'a>(label: &'a str, count: usize, needed: usize) -> Element<'a, Message> {
+pub(crate) fn label_bar<'a>(label: &'a str, count: usize, needed: usize) -> Element<'a, Message> {
     row![
         text(label).size(font::NOTE_SIZE).width(80),
         progress_bar(0.0..=needed as f32, count.min(needed) as f32)

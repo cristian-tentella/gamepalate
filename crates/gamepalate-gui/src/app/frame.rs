@@ -27,7 +27,7 @@ pub enum WindowAction {
     Resize(Direction),
 }
 
-pub(super) fn window_button<'a>(icon: char, action: WindowAction) -> Element<'a, Message> {
+pub(crate) fn window_button<'a>(icon: char, action: WindowAction) -> Element<'a, Message> {
     // The dash and the cross of Material Symbols are thinner than the square.
     let thin = icon == MINIMIZE || icon == CLOSE;
     let size = font::icon(10.0) * BAR_ICON_SCALE * if thin { 1.4 } else { 1.0 };

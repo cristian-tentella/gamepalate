@@ -14,6 +14,8 @@ mod studio;
 #[cfg(feature = "studio")]
 mod studio_data;
 #[cfg(feature = "studio")]
+mod studio_gallery;
+#[cfg(feature = "studio")]
 mod studio_states;
 mod style;
 mod video;

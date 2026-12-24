@@ -271,7 +271,7 @@ pub fn price_row<'a, Message: 'a>(
     column![main].push(context).spacing(gap).into()
 }
 
-fn discount_badge<'a, Message: 'a>(percent: u8) -> Element<'a, Message> {
+pub(crate) fn discount_badge<'a, Message: 'a>(percent: u8) -> Element<'a, Message> {
     container(
         text(format::discount(percent))
             .size(font::NOTE_SIZE)

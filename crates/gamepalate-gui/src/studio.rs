@@ -29,8 +29,8 @@ use iced::{
     mouse, padding,
     theme::palette,
     widget::{
-        button, column, container, keyed_column, operation, row, scrollable, space, text,
-        text_input,
+        button, column, container, image as image_widget, keyed_column, operation, row, scrollable,
+        space, text, text_input,
     },
     window::{self, Screenshot},
 };
@@ -40,6 +40,7 @@ use crate::{
     font,
     screen::{Screen, library, settings, setup, take_opened},
     studio_data::{Data, FULL, Session},
+    studio_gallery::{self, Gallery, Seen, found_pieces, found_seen},
     studio_states::{Answers, Reply, STATES, State, Step, WHOLE_SETUP, Work, path_replies, works},
     style,
 };
@@ -69,6 +70,8 @@ pub(crate) struct Studio {
     search: String,
     typing: Arc<AtomicBool>,
     shown: bool,
+    /// The gallery, while it is in the place of the app.
+    gallery: Option<Box<Gallery>>,
     window: Option<window::Id>,
     size: Size,
     notice: Option<(u64, String)>,
@@ -94,6 +97,13 @@ pub(crate) enum Message {
     Pictured(Screenshot),
     PictureSaved(Result<(), String>),
     HideNotice(u64),
+    /// Puts the gallery in the place of the app, or the app back.
+    Components(bool),
+    Reveal(&'static str),
+    Show(&'static Seen),
+    Allocated(Option<image_widget::Allocation>),
+    /// A press on a piece of the gallery, which does nothing.
+    Inert,
 }
 
 /// Opens the tools instead of the app, until the window closes. The session outlives the app,
@@ -159,6 +169,7 @@ impl Studio {
             search: String::new(),
             typing: Arc::default(),
             shown: true,
+            gallery: None,
             window: None,
             size: window().size,
             notice: None,
@@ -202,19 +213,42 @@ impl Studio {
             }
             Message::LookAtSearch => Task::none(),
             Message::Typing(typing) => {
-                self.typing.store(typing && self.shown, Ordering::Relaxed);
+                self.deafen(typing);
                 Task::none()
             }
             Message::Theme(choice) => self.set_theme(choice),
-            Message::Open(state) => self.open(Some(state)),
+            Message::Open(state) => {
+                self.gallery = None;
+                self.deafen(false);
+                self.open(Some(state))
+            }
             Message::UseNormally => self.open(None),
+            Message::Components(shown) => self.show_components(shown),
+            Message::Reveal(name) => studio_gallery::reveal(name),
+            Message::Show(seen) => {
+                self.search.clear();
+                match studio_gallery::state_of(seen) {
+                    Some(state) => self.update(Message::Open(state)),
+                    None => Task::none(),
+                }
+            }
+            Message::Allocated(allocation) => {
+                if let Some(gallery) = &mut self.gallery {
+                    gallery.allocated(allocation);
+                }
+                Task::none()
+            }
+            Message::Inert => Task::none(),
             Message::TogglePanel => self.toggle_panel(),
             Message::SavePicture => match self.window {
                 Some(window) => window::screenshot(window).map(Message::Pictured),
                 None => Task::none(),
             },
             Message::Pictured(screenshot) => {
-                let name = picture_name(self.state(), choice(&self.app.theme()));
+                let name = match self.gallery {
+                    Some(_) => "componenti".to_string(),
+                    None => picture_name(self.state(), choice(&self.app.theme())),
+                };
                 Task::perform(
                     async move {
                         let saved = tokio::task::spawn_blocking(move || {
@@ -242,6 +276,30 @@ impl Studio {
                 Task::none()
             }
         }
+    }
+
+    /// The app hears no keys while the search has the focus, nor behind the gallery.
+    fn deafen(&self, typing: bool) {
+        let deaf = self.gallery.is_some() || typing && self.shown;
+        self.typing.store(deaf, Ordering::Relaxed);
+    }
+
+    fn show_components(&mut self, shown: bool) -> Task<Message> {
+        if shown == self.gallery.is_some() {
+            return Task::none();
+        }
+        self.search.clear();
+        let task = if shown {
+            let (gallery, task) = Gallery::new();
+            self.gallery = Some(Box::new(gallery));
+            task
+        } else {
+            self.gallery = None;
+            Task::none()
+        };
+        self.deafen(false);
+
+        task
     }
 
     fn state(&self) -> Option<&'static State> {
@@ -473,7 +531,7 @@ impl Studio {
         self.shown = !self.shown;
         PANEL_SHOWN.store(self.shown, Ordering::Relaxed);
         if !self.shown {
-            self.typing.store(false, Ordering::Relaxed);
+            self.deafen(false);
         }
         let size = self.app_size();
         let mut tasks = vec![self.send(app::Message::Resized(size))];
@@ -538,22 +596,37 @@ impl Studio {
 
         // The key gives every app its own scrolls and fields, and the place in the row keeps
         // them when the panel goes away
-        row![
-            panel,
-            keyed_column([(number, app)]).width(Fill).height(Fill)
-        ]
-        .into()
+        let main: Element<'_, Message> = match &self.gallery {
+            Some(gallery) => gallery.view(&self.app),
+            None => keyed_column([(number, app)])
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        };
+        row![panel, main].into()
     }
 
     fn panel(&self) -> Element<'_, Message> {
         let current = choice(&self.app.theme());
-        let head = column![
-            text_input("Cerca uno stato", &self.search)
-                .id(SEARCH)
-                .on_input(Message::Search)
-                .style(style::field)
-                .padding(8)
-                .size(font::NOTE_SIZE),
+        let components = self.gallery.is_some();
+        let placeholder = if components {
+            "Cerca un componente"
+        } else {
+            "Cerca uno stato"
+        };
+        let tabs = container(row![
+            tab_segment("Stati", false, components),
+            tab_segment("Componenti", true, components),
+        ])
+        .padding(1)
+        .style(style::vote_group);
+        let search = text_input(placeholder, &self.search)
+            .id(SEARCH)
+            .on_input(Message::Search)
+            .style(style::field)
+            .padding(8)
+            .size(font::NOTE_SIZE);
+        let settings = column![
             row![
                 label("Tema").width(LABEL_WIDTH),
                 container(row![
@@ -578,23 +651,37 @@ impl Studio {
             .spacing(8)
             .align_y(Center),
         ]
-        .spacing(10)
-        .padding(12);
+        .spacing(10);
+        // The gallery shows both themes and asks nothing of the network
+        let head = column![tabs, search]
+            .push((!components).then_some(settings))
+            .spacing(10)
+            .padding(12);
 
-        let actions = column![
-            action("Usa l'app normalmente", Message::UseNormally),
-            action("Ricomincia dal setup", Message::Open(WHOLE_SETUP)),
-            action("Salva PNG", Message::SavePicture),
-            action("Nascondi il pannello (F9)", Message::TogglePanel),
-        ]
-        .spacing(6)
-        .padding([10, 12]);
+        let app_actions = (!components).then(|| {
+            column![
+                action("Usa l'app normalmente", Message::UseNormally),
+                action("Ricomincia dal setup", Message::Open(WHOLE_SETUP)),
+            ]
+            .spacing(6)
+        });
+        let actions = column![]
+            .push(app_actions)
+            .push(action("Salva PNG", Message::SavePicture))
+            .push(action("Nascondi il pannello (F9)", Message::TogglePanel))
+            .spacing(6)
+            .padding([10, 12]);
+        let list = if components {
+            self.components()
+        } else {
+            self.states()
+        };
 
         row![
             container(
                 column![
                     head,
-                    scrollable(self.states()).width(Fill).height(Fill),
+                    scrollable(list).width(Fill).height(Fill),
                     style::separator(),
                     actions,
                     style::separator(),
@@ -645,9 +732,43 @@ impl Studio {
         list.into()
     }
 
+    /// The families of the gallery with their pieces: each scrolls the gallery to itself.
+    fn components(&self) -> Element<'_, Message> {
+        let mut list = column![].width(Fill).padding(padding::bottom(12));
+        let mut family = "";
+        let pieces = found_pieces(&self.search)
+            .map(|piece| (piece.family, piece.name, Message::Reveal(piece.name)));
+        let seen = found_seen(&self.search)
+            .map(|seen| (studio_gallery::SEEN, seen.name, Message::Show(seen)));
+        for (of, name, message) in pieces.chain(seen) {
+            if of != family {
+                family = of;
+                list = list.push(
+                    container(text(family).font(font::BOLD).size(font::NOTE_SIZE))
+                        .padding(padding::all(12).bottom(4)),
+                );
+            }
+            list = list.push(
+                button(text(name).size(font::NOTE_SIZE))
+                    .width(Fill)
+                    .padding(padding::vertical(5).left(20).right(12))
+                    .style(state_row(false))
+                    .on_press(message),
+            );
+        }
+        if family.is_empty() {
+            list = list.push(container(label("Nessun risultato")).padding(12));
+        }
+
+        list.into()
+    }
+
     /// The state in the app and what of it is made up, or for a while what the last action did.
     fn about(&self) -> Element<'_, Message> {
         let (name, how, more) = match self.state() {
+            _ if self.gallery.is_some() => {
+                ("Componenti".to_string(), "Chiaro e scuro affiancati", None)
+            }
             Some(state) => (
                 format!("{} · {}", state.group, state.name),
                 state.how.label(),
@@ -710,6 +831,26 @@ fn theme_segment<'a>(
     .padding([5, 8])
     .style(style::segment(choice == current, place))
     .on_press(Message::Theme(choice))
+    .into()
+}
+
+fn tab_segment<'a>(name: &'a str, components: bool, current: bool) -> Element<'a, Message> {
+    let place = if components {
+        style::Segment::Last
+    } else {
+        style::Segment::First
+    };
+    button(
+        text(name)
+            .size(font::NOTE_SIZE)
+            .font(weight(components == current))
+            .width(Fill)
+            .align_x(Center),
+    )
+    .width(Fill)
+    .padding([5, 8])
+    .style(style::segment(components == current, place))
+    .on_press(Message::Components(components))
     .into()
 }
 

@@ -181,7 +181,7 @@ impl Page {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StepState {
+pub(crate) enum StepState {
     Done,
     Current,
     Next,
@@ -1683,7 +1683,7 @@ fn page_title<'a>(line: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(line).size(font::PRICE_SIZE).font(font::SEMIBOLD)
 }
 
-fn dot<'a>(state: StepState) -> Element<'a, Message> {
+pub(crate) fn dot<'a>(state: StepState) -> Element<'a, Message> {
     let filled = || container(column![]).style(style::step(true, false));
     match state {
         StepState::Done => filled().width(DOT).height(DOT).into(),
