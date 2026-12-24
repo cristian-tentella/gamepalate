@@ -72,6 +72,9 @@ pub(crate) enum Step {
     Send(app::Message),
     /// A message that waits until the app has had the answers it needs.
     When(fn(&App) -> Option<app::Message>),
+    /// Leaves the page on the screen for a moment once it is ready: what opens over it blurs a
+    /// picture of the window, which would still be of the state before.
+    Seen(fn(&App) -> bool),
     /// What no message does: the toast set by hand, or a page scrolled down.
     Do(fn(&mut App) -> Task<app::Message>),
 }
@@ -618,11 +621,7 @@ pub(crate) static STATES: &[State] = &[
             "Discover",
             "Foglio Description",
             &FULL,
-            |_| {
-                vec![Step::When(|app| {
-                    on_gallery(app, showcase::Message::ToggleAbout)
-                })]
-            },
+            |_| over_discover(|app| on_gallery(app, showcase::Message::ToggleAbout)),
             |app| sheet(app) == Some(Popup::About),
         )
     },
@@ -632,11 +631,7 @@ pub(crate) static STATES: &[State] = &[
             "Discover",
             "Foglio Reviews",
             &FULL,
-            |_| {
-                vec![Step::When(|app| {
-                    on_gallery(app, showcase::Message::ToggleReviews)
-                })]
-            },
+            |_| over_discover(|app| on_gallery(app, showcase::Message::ToggleReviews)),
             |app| sheet(app) == Some(Popup::Reviews),
         )
     },
@@ -644,11 +639,7 @@ pub(crate) static STATES: &[State] = &[
         "Discover",
         "Foglio Tags",
         &FULL,
-        |_| {
-            vec![Step::When(|app| {
-                on_gallery(app, showcase::Message::ToggleTags)
-            })]
-        },
+        |_| over_discover(|app| on_gallery(app, showcase::Message::ToggleTags)),
         |app| sheet(app) == Some(Popup::Tags),
     ),
     State {
@@ -658,10 +649,10 @@ pub(crate) static STATES: &[State] = &[
             "Foglio Features",
             &FULL,
             |_| {
-                vec![Step::When(|app| {
+                over_discover(|app| {
                     details(app)?;
                     on_gallery(app, showcase::Message::ToggleFeatureSheet)
-                })]
+                })
             },
             |app| sheet(app) == Some(Popup::Features) && details(app).is_some(),
         )
@@ -1033,7 +1024,7 @@ pub(crate) static STATES: &[State] = &[
         OVER,
         "Ricerca, vuota",
         &FULL,
-        |_| vec![toggle_search()],
+        |_| search_over(Vec::new()),
         |app| app.search.is_open() && !app.search.browsing() && app.search.text.is_empty(),
     ),
     on_data(
@@ -1041,13 +1032,10 @@ pub(crate) static STATES: &[State] = &[
         "Ricerca con risultati",
         &FULL,
         |_| {
-            vec![
-                toggle_search(),
-                Step::When(|app| {
-                    let typed = search::Message::Input("the".to_string());
-                    on_open_search(app, typed)
-                }),
-            ]
+            search_over(vec![Step::When(|app| {
+                let typed = search::Message::Input("the".to_string());
+                on_open_search(app, typed)
+            })])
         },
         |app| app.search.is_open() && !app.search.found.is_empty(),
     ),
@@ -1056,13 +1044,10 @@ pub(crate) static STATES: &[State] = &[
         "Ricerca senza risultati",
         &FULL,
         |_| {
-            vec![
-                toggle_search(),
-                Step::When(|app| {
-                    let typed = search::Message::Input(NOTHING.to_string());
-                    on_open_search(app, typed)
-                }),
-            ]
+            search_over(vec![Step::When(|app| {
+                let typed = search::Message::Input(NOTHING.to_string());
+                on_open_search(app, typed)
+            })])
         },
         |app| app.search.is_open() && app.search.text == NOTHING && app.search.found.is_empty(),
     ),
@@ -1071,10 +1056,9 @@ pub(crate) static STATES: &[State] = &[
         "Sfoglia",
         &FULL,
         |_| {
-            vec![
-                toggle_search(),
-                Step::When(|app| on_open_search(app, search::Message::SwitchMode)),
-            ]
+            search_over(vec![Step::When(|app| {
+                on_open_search(app, search::Message::SwitchMode)
+            })])
         },
         |app| app.search.is_open() && app.search.browsing(),
     ),
@@ -1083,10 +1067,10 @@ pub(crate) static STATES: &[State] = &[
         "Pagina di un gioco",
         &FULL,
         |_| {
-            vec![Step::When(|app| {
+            over_discover(|app| {
                 let id = game(app)?;
                 Some(on_discover(discover::Message::OpenSimilar(id)))
-            })]
+            })
         },
         |app| app.chain.as_ref().is_some_and(|it| it.list().is_none()),
     ),
@@ -1781,11 +1765,11 @@ fn not_resumed(message: app::Message) -> Option<app::Message> {
 
 /// The page of an invented game, over Discover.
 fn hard_page<const GAME: u8>() -> Vec<Step> {
-    vec![Step::When(|app| {
+    over_discover(|app| {
         let first = HardGame::LongName.id().0;
         let id = AppId(first + u32::from(GAME));
         on_game(app, discover::Message::OpenSimilar(id))
-    })]
+    })
 }
 
 #[cfg_attr(not(test), allow(unused_variables))]
@@ -1893,8 +1877,16 @@ fn on_settings(message: settings::Message) -> Step {
     Step::Send(app::Message::Settings(message))
 }
 
-fn toggle_search() -> Step {
-    Step::Send(app::Message::Search(search::Message::Toggle))
+/// `open`, over a Discover that is already on the screen.
+fn over_discover(open: fn(&App) -> Option<app::Message>) -> Vec<Step> {
+    vec![Step::Seen(|app| game(app).is_some()), Step::When(open)]
+}
+
+/// The search over Discover, and then `steps`.
+fn search_over(steps: Vec<Step>) -> Vec<Step> {
+    let mut all = over_discover(|_| Some(app::Message::Search(search::Message::Toggle)));
+    all.extend(steps);
+    all
 }
 
 /// `message`, once the search is over the page: a window takes a picture of it first.
@@ -2000,7 +1992,7 @@ fn export() -> Vec<Step> {
 }
 
 fn more_like_this() -> Vec<Step> {
-    vec![Step::When(|app| on_game(app, discover::Message::MoreLike))]
+    over_discover(|app| on_game(app, discover::Message::MoreLike))
 }
 
 fn more_like_panel(app: &App) -> Option<(app::chain::StepId, &more_like::MoreLikePanel)> {

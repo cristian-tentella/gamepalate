@@ -48,6 +48,8 @@ use crate::{
 const PANEL_WIDTH: f32 = 280.0;
 const SEARCH: &str = "studio-search";
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
+/// Enough for a page to be drawn, and for the pictures already on the disk.
+const LOOK: Duration = Duration::from_millis(600);
 const LABEL_WIDTH: f32 = 44.0;
 const ABOUT_HEIGHT: f32 = 112.0;
 const NORMAL_USE: &str = "Uso normale";
@@ -65,6 +67,8 @@ pub(crate) struct Studio {
     state: Option<usize>,
     /// The steps of the state that are still to take.
     pending: VecDeque<Step>,
+    /// The page stays on the screen for a moment before the next step.
+    looking: bool,
     /// The state is taking its steps, which are not clicks of who uses the tools.
     opening: bool,
     search: String,
@@ -85,6 +89,8 @@ pub(crate) enum Message {
     App(u64, app::Message),
     /// With the number of the update it is a step of.
     Reply(u64, Option<u64>, Reply),
+    /// The page of the app with that number has been on the screen long enough.
+    Looked(u64),
     Network(Network),
     Search(String),
     LookAtSearch,
@@ -165,6 +171,7 @@ impl Studio {
             number: 0,
             state: None,
             pending: VecDeque::new(),
+            looking: false,
             opening: false,
             search: String::new(),
             typing: Arc::default(),
@@ -188,7 +195,9 @@ impl Studio {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::App(number, _) | Message::Reply(number, ..) if number != self.number => {
+            Message::App(number, _) | Message::Reply(number, ..) | Message::Looked(number)
+                if number != self.number =>
+            {
                 Task::none()
             }
             Message::App(_, message) => self.heard(message),
@@ -199,6 +208,10 @@ impl Studio {
                 Task::none()
             }
             Message::Reply(_, _, reply) => self.reply(reply),
+            Message::Looked(_) => {
+                self.looking = false;
+                self.go_on()
+            }
             Message::Network(chosen) => {
                 set_network(chosen);
                 self.open(self.state)
@@ -331,6 +344,7 @@ impl Studio {
         let (app, task) = App::new(None, false);
         self.app = app;
         self.opening = true;
+        self.looking = false;
         self.pending =
             chosen.map_or_else(VecDeque::new, |state| (state.steps)(&self.folder).into());
         let tasks = [self.numbered(task), self.app_started(), self.go_on()];
@@ -341,6 +355,9 @@ impl Studio {
 
     /// Takes the steps of the state, up to the one that has to wait for an answer.
     fn go_on(&mut self) -> Task<Message> {
+        if self.looking {
+            return Task::none();
+        }
         let opening = std::mem::replace(&mut self.opening, true);
         let mut tasks = Vec::new();
         while let Some(step) = self.pending.pop_front() {
@@ -353,6 +370,19 @@ impl Studio {
                         break;
                     }
                 },
+                Step::Seen(ready) if ready(&self.app) => {
+                    self.looking = true;
+                    let number = self.number;
+                    tasks.push(Task::perform(
+                        async { tokio::time::sleep(LOOK).await },
+                        move |()| Message::Looked(number),
+                    ));
+                    break;
+                }
+                Step::Seen(_) => {
+                    self.pending.push_front(step);
+                    break;
+                }
                 Step::Do(set) => {
                     let task = set(&mut self.app);
                     tasks.push(self.numbered(task));
@@ -1233,13 +1263,42 @@ mod tests {
     fn answers_come(studio: &mut Studio) {
         loop {
             let answers = take_later();
-            if answers.is_empty() {
+            if answers.is_empty() && !studio.looking {
                 return;
             }
             for answer in answers {
                 let _ = studio.update(Message::App(studio.number, answer()));
             }
+            if studio.looking {
+                let _ = studio.update(Message::Looked(studio.number));
+            }
         }
+    }
+
+    #[test]
+    fn what_opens_over_discover_waits_for_its_page_to_be_seen() {
+        if !alone("studio::tests::what_opens_over_discover_waits_for_its_page_to_be_seen") {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _runtime = runtime.enter();
+        let mut studio = studio();
+        take_later();
+        let _ = studio.update(Message::Open(place("Ricerca, vuota")));
+        assert!(!studio.looking, "Discover has no game yet");
+
+        while !studio.looking {
+            for answer in take_later() {
+                let _ = studio.update(Message::App(studio.number, answer()));
+            }
+        }
+        assert!(!studio.app.search.is_open());
+        // The moment of an app before this one does not count
+        let _ = studio.update(Message::Looked(studio.number - 1));
+        assert!(!studio.app.search.is_open());
+
+        let _ = studio.update(Message::Looked(studio.number));
+        assert!(studio.app.search.is_open());
     }
 
     fn showcase_message(studio: &mut Studio, message: showcase::Message) {
