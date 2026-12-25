@@ -61,8 +61,7 @@ pub(crate) struct State {
     /// What the app gets once it is open on `data`, in this order.
     pub steps: fn(&Path) -> Vec<Step>,
     pub answers: Answers,
-    /// For the test, which opens every state.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// For the pictures of the command line, and the test that opens every state.
     pub arrived: fn(&App) -> bool,
 }
 
@@ -1772,12 +1771,8 @@ fn hard_page<const GAME: u8>() -> Vec<Step> {
     })
 }
 
-#[cfg_attr(not(test), allow(unused_variables))]
 fn page_of(app: &App, hard: HardGame) -> bool {
-    #[cfg(test)]
-    return app.chain.as_ref().and_then(|it| it.game()) == Some(hard.id());
-    #[cfg(not(test))]
-    false
+    app.chain.as_ref().and_then(|it| it.game()) == Some(hard.id())
 }
 
 /// Every picture of Discover fails to arrive.
