@@ -726,6 +726,7 @@ pub(super) mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
         fs,
+        path::Path,
     };
 
     use gamepalate_app::{Discount, GameStanding, Price, Region, Reviews, Timestamp};
@@ -779,6 +780,23 @@ pub(super) mod tests {
     /// Game 2 is in the Library and game 4 in the wishlist; game 3 is on sale.
     pub(in crate::app) fn open(games: Vec<Game>) -> (tempfile::TempDir, Arc<Gamepalate>) {
         let dir = tempfile::tempdir().unwrap();
+        write_games(dir.path(), games);
+        fs::write(
+            dir.path().join("config.toml"),
+            "steam_id = \"76561198000000000\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("signals.json"),
+            r#"{"readAt":0,"library":[{"appid":2,"totalHours":3.0}],"recent":[],"wishlist":[4],"followed":[]}"#,
+        )
+        .unwrap();
+        let gamepalate = Arc::new(Gamepalate::open(Some(dir.path().to_path_buf())).unwrap());
+
+        (dir, gamepalate)
+    }
+
+    pub(in crate::app) fn write_games(dir: &Path, games: Vec<Game>) {
         let tag = |name: &str| TagName {
             english: name.to_string(),
             italian: name.to_string(),
@@ -794,25 +812,7 @@ pub(super) mod tests {
             },
             Currency::italian(),
         );
-        write_catalog(
-            &dir.path().join("catalog.sqlite"),
-            &catalog,
-            &HashMap::new(),
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("config.toml"),
-            "steam_id = \"76561198000000000\"\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("signals.json"),
-            r#"{"readAt":0,"library":[{"appid":2,"totalHours":3.0}],"recent":[],"wishlist":[4],"followed":[]}"#,
-        )
-        .unwrap();
-        let gamepalate = Arc::new(Gamepalate::open(Some(dir.path().to_path_buf())).unwrap());
-
-        (dir, gamepalate)
+        write_catalog(&dir.join("catalog.sqlite"), &catalog, &HashMap::new()).unwrap();
     }
 
     pub(in crate::app) fn games() -> Vec<Game> {

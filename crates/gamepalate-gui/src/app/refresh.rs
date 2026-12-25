@@ -928,6 +928,7 @@ mod tests {
     use std::{fs, path::Path, time::Duration};
 
     use gamepalate_app::{AppId, PlaytimeBand, RefineShow, VoteKind};
+    use gamepalate_core::game::Game;
 
     use super::{
         super::{
@@ -1595,10 +1596,15 @@ mod tests {
         fs::write(dir.join("playtime.bin"), file).unwrap();
     }
 
+    fn games(price: u32) -> Vec<Game> {
+        GAMES
+            .map(|id| fixture::game(id, &[1, 2], price + id, 0, 900))
+            .collect()
+    }
+
     /// Every list has more than one game, and every filter of the hours is on.
     fn data_folder(table: Table) -> (tempfile::TempDir, Arc<Gamepalate>) {
-        let games = GAMES.map(|id| fixture::game(id, &[1, 2], 1000 + id, 0, 900));
-        let (dir, _) = fixture::open(games.collect());
+        let (dir, _) = fixture::open(games(1000));
         fs::write(
             dir.path().join("signals.json"),
             r#"{"readAt":0,"library":[{"appid":2,"totalHours":30.0},{"appid":5,"totalHours":9.0}],"recent":[],"wishlist":[4,6],"followed":[]}"#,
@@ -1795,6 +1801,7 @@ mod tests {
             long.push(AppId(1));
             write_playtimes(dir.path(), &long);
         }
+        fixture::write_games(dir.path(), games(500));
         let now = Arc::new(first.reopen().unwrap());
         assert_eq!(first.same_playtimes(&now), !new_table);
         let message = match change {
@@ -1845,6 +1852,8 @@ mod tests {
             .as_ref()
             .map(|chain| match (chain.page(), chain.list()) {
                 (Some((_, page)), _) => {
+                    let game = page.game();
+                    assert_eq!(game.price.original_cents, 500 + game.id.0, "{case}");
                     let page = page.seen();
                     assert!(
                         Arc::ptr_eq(&page.showcase.unwrap(), &now),
