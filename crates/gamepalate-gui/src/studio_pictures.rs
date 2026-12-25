@@ -267,11 +267,13 @@ impl Album {
             return;
         };
         let name = name(current.shot);
-        let file = if current.taken == Some(true) {
-            format!("{name}.png")
+        let arrived = format!("{name}.png");
+        let not_arrived = format!("{name}-{NOT_ARRIVED}.png");
+        let (file, other) = if current.taken == Some(true) {
+            (arrived, not_arrived)
         } else {
             self.problem(format!("{name}: lo stato non è arrivato"));
-            format!("{name}-{NOT_ARRIVED}.png")
+            (not_arrived, arrived)
         };
         let taken = Size::new(
             screenshot.size.width as f32 / screenshot.scale_factor,
@@ -288,7 +290,11 @@ impl Album {
 
         let path = self.folder.join(file);
         match save(&path, screenshot) {
-            Ok(()) => self.outcome.borrow_mut().written.push(path),
+            Ok(()) => {
+                // The one of before, with the other outcome, would pass for a picture of now
+                let _ = fs::remove_file(self.folder.join(other));
+                self.outcome.borrow_mut().written.push(path);
+            }
             Err(error) => self.problem(format!("{}: {error}", path.display())),
         }
     }
@@ -369,6 +375,14 @@ mod tests {
     }
 
     #[test]
+    fn every_line_of_the_list_finds_its_state() {
+        for (place, state) in STATES.iter().enumerate() {
+            let line = format!("{}, {}", state.group, state.name);
+            assert!(states_found(&[line]).unwrap().contains(&place));
+        }
+    }
+
+    #[test]
     fn what_is_missing_or_wrong_is_an_error() {
         for args in [
             &["--foto"][..],
@@ -417,8 +431,11 @@ mod tests {
             .join("foto")
             .join("primo-avvio-benvenuto-chiaro.png");
         fs::write(&path, "the one of before").unwrap();
+        let not_arrived = path.with_file_name("primo-avvio-benvenuto-chiaro-non-arrivato.png");
+        fs::write(&not_arrived, "the one of before").unwrap();
         album.pictured(&picture());
         assert!(fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+        assert!(!not_arrived.exists(), "it arrived now");
         assert_eq!(album.tick(true, arrived), Next::End);
         assert_eq!(outcome.borrow().written, [path]);
         assert!(outcome.borrow().report(1).is_ok());
@@ -433,6 +450,8 @@ mod tests {
         let (mut album, outcome) = Album::new(request).unwrap();
         let start = Instant::now();
 
+        let arrived = dir.path().join("primo-avvio-benvenuto-chiaro.png");
+        fs::write(&arrived, "the one of before").unwrap();
         album.tick(false, start);
         assert_eq!(album.tick(false, start + TOO_LONG), Next::Take);
         album.pictured(&picture());
@@ -441,6 +460,7 @@ mod tests {
                 .join("primo-avvio-benvenuto-chiaro-non-arrivato.png")
                 .exists()
         );
+        assert!(!arrived.exists(), "it did not arrive now");
         assert!(
             matches!(album.tick(false, start), Next::Open(_)),
             "the others go on"

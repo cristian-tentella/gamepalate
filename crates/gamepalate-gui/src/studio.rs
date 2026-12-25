@@ -339,7 +339,9 @@ impl Studio {
                     let why = self.notice.as_ref().map_or("", |(_, line)| line);
                     album.skip(why);
                 }
-                Task::batch([themed, opened])
+                // The view stops the mouse, but not over the menus, which are drawn above it
+                let untouched = window::enable_mouse_passthrough(window);
+                Task::batch([untouched, themed, opened])
             }
             Next::Take => window::screenshot(window).map(Message::Pictured),
             Next::End => iced::exit(),
@@ -1003,12 +1005,12 @@ fn state_row(current: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
+/// The commas don't count: a line of `--stati` finds its state.
 pub(crate) fn found(search: &str) -> impl Iterator<Item = (usize, &'static State)> {
-    let search = search.trim().to_lowercase();
+    let plain = |text: &str| text.replace(',', "").to_lowercase();
+    let search = plain(search.trim());
     STATES.iter().enumerate().filter(move |(_, state)| {
-        format!("{} {}", state.group, state.name)
-            .to_lowercase()
-            .contains(&search)
+        plain(&format!("{} {}", state.group, state.name)).contains(&search)
     })
 }
 
