@@ -51,7 +51,7 @@ enum Kept {
 
 impl Chain {
     /// The game whose page is on the screen.
-    #[cfg(all(test, feature = "studio"))]
+    #[cfg(feature = "studio")]
     pub(crate) fn game(&self) -> Option<AppId> {
         match &self.top {
             Top::Game(page) => Some(page.id()),

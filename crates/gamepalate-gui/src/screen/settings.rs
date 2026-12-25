@@ -798,6 +798,19 @@ fn link(label: &str, message: Message) -> Element<'_, Message> {
 }
 
 #[cfg(test)]
+impl Settings {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: None,
+            playtime_rows: Vec::new(),
+            games: Vec::new(),
+            selected: None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod fixtures {
     use gamepalate_app::SteamId;
 

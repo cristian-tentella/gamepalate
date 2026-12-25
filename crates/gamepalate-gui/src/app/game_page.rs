@@ -875,6 +875,16 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 impl GamePage {
+    pub fn seen(&self) -> crate::screen::Seen {
+        crate::screen::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: Some(self.showcase.facade()),
+            playtime_rows: Vec::new(),
+            games: Vec::new(),
+            selected: Some(self.game.id),
+        }
+    }
+
     pub fn game(&self) -> &GameView {
         &self.game
     }

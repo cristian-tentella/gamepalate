@@ -1,4 +1,4 @@
-mod browse;
+pub(super) mod browse;
 
 use std::{sync::Arc, time::Instant};
 
@@ -770,6 +770,10 @@ pub(super) fn standing_text(standing: GameStanding) -> String {
 
 #[cfg(test)]
 impl Search {
+    pub fn seen_in_browse(&self) -> browse::Seen {
+        self.browse.seen()
+    }
+
     pub fn standing_in_browse(&self, id: AppId) -> Option<GameStanding> {
         self.browse.standing(id)
     }

@@ -12,7 +12,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gamepalate_app::{
@@ -28,9 +28,10 @@ use iced::{
     keyboard::{self, Key, key::Named},
     mouse, padding,
     theme::palette,
+    time,
     widget::{
-        button, column, container, image as image_widget, keyed_column, operation, row, scrollable,
-        space, text, text_input,
+        button, column, container, image as image_widget, keyed_column, opaque, operation, row,
+        scrollable, space, stack, text, text_input,
     },
     window::{self, Screenshot},
 };
@@ -41,6 +42,7 @@ use crate::{
     screen::{Screen, library, settings, setup, take_opened},
     studio_data::{Data, FULL, Session},
     studio_gallery::{self, Gallery, Seen, found_pieces, found_seen},
+    studio_pictures::{Album, Next, Request},
     studio_states::{Answers, Reply, STATES, State, Step, WHOLE_SETUP, Work, path_replies, works},
     style,
 };
@@ -50,6 +52,8 @@ const SEARCH: &str = "studio-search";
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 /// Enough for a page to be drawn, and for the pictures already on the disk.
 const LOOK: Duration = Duration::from_millis(600);
+/// How often the album looks at the state it is waiting for.
+const ALBUM_TICK: Duration = Duration::from_millis(100);
 const LABEL_WIDTH: f32 = 44.0;
 const ABOUT_HEIGHT: f32 = 112.0;
 const NORMAL_USE: &str = "Uso normale";
@@ -82,6 +86,8 @@ pub(crate) struct Studio {
     notices: u64,
     /// The updates simulated step by step: the steps of one before the last are dropped.
     updates: u64,
+    /// The pictures asked for on the command line: there is no panel then.
+    album: Option<Album>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +109,7 @@ pub(crate) enum Message {
     Pictured(Screenshot),
     PictureSaved(Result<(), String>),
     HideNotice(u64),
+    AlbumTick,
     /// Puts the gallery in the place of the app, or the app back.
     Components(bool),
     Reveal(&'static str),
@@ -113,8 +120,8 @@ pub(crate) enum Message {
 }
 
 /// Opens the tools instead of the app, until the window closes. The session outlives the app,
-/// whose files are in it.
-pub(crate) fn run(session: Session) -> anyhow::Result<()> {
+/// whose files are in it. With `pictures` it takes those and closes by itself.
+pub(crate) fn run(session: Session, pictures: Option<Request>) -> anyhow::Result<()> {
     if style::picks_tiny_skia(std::env::var("ICED_BACKEND").ok().as_deref()) {
         style::drop_shadows();
     }
@@ -122,16 +129,20 @@ pub(crate) fn run(session: Session) -> anyhow::Result<()> {
     // The first folder is written here, where an error can still stop the program
     let folder = session.borrow_mut().open(&REAL_DATA, ThemeChoice::Light)?;
     let opened = Rc::clone(&session);
+    let asked = pictures.as_ref().map_or(0, |request| request.shots.len());
+    let (album, outcome) = pictures.map(Album::new).transpose()?.unzip();
+    let window = window(album.as_ref().map(Album::size));
+    let album = RefCell::new(album);
 
     iced::application(
-        move || Studio::new(Rc::clone(&opened), folder.clone()),
+        move || Studio::new(Rc::clone(&opened), folder.clone(), album.take()),
         Studio::update,
         Studio::view,
     )
     .title("gamepalate · Strumenti")
     .theme(Studio::theme)
     .subscription(Studio::subscription)
-    .window(window())
+    .window(window)
     .settings(Settings {
         fonts: vec![
             font::REGULAR_BYTES.into(),
@@ -146,12 +157,18 @@ pub(crate) fn run(session: Session) -> anyhow::Result<()> {
     .run()
     .inspect_err(|error| tracing::error!("the window stopped: {error}"))?;
 
-    Ok(())
+    match outcome {
+        Some(outcome) => outcome.borrow().report(asked),
+        None => Ok(()),
+    }
 }
 
-/// The window of the app, wider by the panel.
-fn window() -> window::Settings {
+/// The window of the app: of the size of the pictures, or wider by the panel.
+fn window(pictures: Option<Size>) -> window::Settings {
     let app = window_settings(None);
+    if let Some(size) = pictures {
+        return window::Settings { size, ..app };
+    }
     let wider = |size: Size| Size::new(size.width + PANEL_WIDTH, size.height);
 
     window::Settings {
@@ -162,7 +179,11 @@ fn window() -> window::Settings {
 }
 
 impl Studio {
-    fn new(session: Rc<RefCell<Session>>, folder: PathBuf) -> (Studio, Task<Message>) {
+    fn new(
+        session: Rc<RefCell<Session>>,
+        folder: PathBuf,
+        album: Option<Album>,
+    ) -> (Studio, Task<Message>) {
         let (app, task) = App::new(None, false);
         let mut studio = Studio {
             session,
@@ -174,16 +195,17 @@ impl Studio {
             looking: false,
             opening: false,
             search: String::new(),
-            typing: Arc::default(),
-            shown: true,
+            typing: Arc::new(AtomicBool::new(album.is_some())),
+            shown: album.is_none(),
             gallery: None,
             window: None,
-            size: window().size,
+            size: window(album.as_ref().map(Album::size)).size,
             notice: None,
             notices: 0,
             updates: 0,
+            album,
         };
-        PANEL_SHOWN.store(true, Ordering::Relaxed);
+        PANEL_SHOWN.store(studio.shown, Ordering::Relaxed);
         let task = studio.numbered(task);
         let started = studio.app_started();
         let measured = window::latest()
@@ -257,6 +279,13 @@ impl Studio {
                 Some(window) => window::screenshot(window).map(Message::Pictured),
                 None => Task::none(),
             },
+            Message::AlbumTick => self.album_tick(),
+            Message::Pictured(screenshot) if self.album.is_some() => {
+                if let Some(album) = &mut self.album {
+                    album.pictured(&screenshot);
+                }
+                Task::none()
+            }
             Message::Pictured(screenshot) => {
                 let name = match self.gallery {
                     Some(_) => "componenti".to_string(),
@@ -291,9 +320,37 @@ impl Studio {
         }
     }
 
-    /// The app hears no keys while the search has the focus, nor behind the gallery.
+    fn album_tick(&mut self) -> Task<Message> {
+        let arrived = self.pending.is_empty()
+            && !self.looking
+            && self.state().is_some_and(|state| (state.arrived)(&self.app));
+        let (Some(album), Some(window)) = (&mut self.album, self.window) else {
+            return Task::none();
+        };
+        match album.tick(arrived, Instant::now()) {
+            Next::Wait => Task::none(),
+            Next::Open(shot) => {
+                let themed = self.set_theme(shot.theme);
+                let before = self.number;
+                let opened = self.open(Some(shot.state));
+                if self.number == before
+                    && let Some(album) = &mut self.album
+                {
+                    let why = self.notice.as_ref().map_or("", |(_, line)| line);
+                    album.skip(why);
+                }
+                // The view stops the mouse, but not over the menus, which are drawn above it
+                let untouched = window::enable_mouse_passthrough(window);
+                Task::batch([untouched, themed, opened])
+            }
+            Next::Take => window::screenshot(window).map(Message::Pictured),
+            Next::End => iced::exit(),
+        }
+    }
+
+    /// The app hears no keys while the search has the focus, behind the gallery, nor in the album.
     fn deafen(&self, typing: bool) {
-        let deaf = self.gallery.is_some() || typing && self.shown;
+        let deaf = self.gallery.is_some() || self.album.is_some() || typing && self.shown;
         self.typing.store(deaf, Ordering::Relaxed);
     }
 
@@ -609,6 +666,10 @@ impl Studio {
             .with(self.number)
             .map(|(number, message)| Message::App(number, message));
 
+        if self.album.is_some() {
+            let tick = time::every(ALBUM_TICK).map(|_| Message::AlbumTick);
+            return Subscription::batch([app, tick]);
+        }
         Subscription::batch([app, event::listen_with(panel_event)])
     }
 
@@ -635,6 +696,10 @@ impl Studio {
                     .into()
             }
         };
+        if self.album.is_some() {
+            // A click of who is at the computer would change the state in the picture
+            return stack![main, opaque(space().width(Fill).height(Fill))].into();
+        }
         row![panel, main].into()
     }
 
@@ -940,12 +1005,12 @@ fn state_row(current: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
-fn found(search: &str) -> impl Iterator<Item = (usize, &'static State)> {
-    let search = search.trim().to_lowercase();
+/// The commas don't count: a line of `--stati` finds its state.
+pub(crate) fn found(search: &str) -> impl Iterator<Item = (usize, &'static State)> {
+    let plain = |text: &str| text.replace(',', "").to_lowercase();
+    let search = plain(search.trim());
     STATES.iter().enumerate().filter(move |(_, state)| {
-        format!("{} {}", state.group, state.name)
-            .to_lowercase()
-            .contains(&search)
+        plain(&format!("{} {}", state.group, state.name)).contains(&search)
     })
 }
 
@@ -977,7 +1042,7 @@ fn crop_left(screenshot: &Screenshot, left: f32) -> Option<Screenshot> {
         .ok()
 }
 
-fn picture_name(state: Option<&State>, theme: ThemeChoice) -> String {
+pub(crate) fn picture_name(state: Option<&State>, theme: ThemeChoice) -> String {
     let state = state.map_or(NORMAL_USE.to_string(), |state| {
         format!("{} {}", state.group, state.name)
     });
@@ -998,19 +1063,22 @@ fn picture_name(state: Option<&State>, theme: ThemeChoice) -> String {
 fn save_picture(folder: &Path, name: &str, picture: &Screenshot) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let (mut file, path) = new_file(folder, name)?;
-    let written = image::write_buffer_with_format(
-        &mut file,
+
+    write_picture(&mut file, picture).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
+pub(crate) fn write_picture(file: &mut File, picture: &Screenshot) -> io::Result<()> {
+    image::write_buffer_with_format(
+        file,
         &picture.rgba,
         picture.size.width,
         picture.size.height,
         image::ExtendedColorType::Rgba8,
         image::ImageFormat::Png,
-    );
-
-    written.map_err(|error| {
-        let _ = fs::remove_file(path);
-        io::Error::other(error)
-    })
+    )
+    .map_err(io::Error::other)
 }
 
 fn new_file(folder: &Path, name: &str) -> io::Result<(File, PathBuf)> {
@@ -1132,7 +1200,7 @@ mod tests {
     fn studio() -> Studio {
         let mut session = Session::start().unwrap();
         let folder = session.open(&REAL_DATA, ThemeChoice::Light).unwrap();
-        Studio::new(Rc::new(RefCell::new(session)), folder).0
+        Studio::new(Rc::new(RefCell::new(session)), folder, None).0
     }
 
     fn place(name: &str) -> usize {
@@ -1597,7 +1665,7 @@ mod tests {
 
     #[test]
     fn the_window_leaves_the_app_the_size_it_has_today() {
-        let (app, tools) = (window_settings(None), window());
+        let (app, tools) = (window_settings(None), window(None));
 
         assert_eq!(app_size(tools.size, true), app.size);
         assert_eq!(

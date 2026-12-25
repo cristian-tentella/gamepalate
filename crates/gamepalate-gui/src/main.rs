@@ -16,6 +16,8 @@ mod studio_data;
 #[cfg(feature = "studio")]
 mod studio_gallery;
 #[cfg(feature = "studio")]
+mod studio_pictures;
+#[cfg(feature = "studio")]
 mod studio_states;
 mod style;
 mod video;
@@ -28,6 +30,15 @@ use crate::app::{App, window_settings};
 
 #[cfg_attr(feature = "studio", allow(unreachable_code))]
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "studio")]
+    let pictures = match studio_pictures::Command::read(std::env::args().skip(1))? {
+        studio_pictures::Command::Tools => None,
+        studio_pictures::Command::States => {
+            studio_pictures::print_states();
+            return Ok(());
+        }
+        studio_pictures::Command::Pictures(request) => Some(request),
+    };
     // First of all: from here on every folder is in the temporary one of the session
     #[cfg(feature = "studio")]
     let session = studio_data::Session::start()?;
@@ -37,7 +48,7 @@ fn main() -> anyhow::Result<()> {
     }
     tracing::info!("gamepalate {} started", env!("CARGO_PKG_VERSION"));
     #[cfg(feature = "studio")]
-    return studio::run(session);
+    return studio::run(session, pictures);
 
     let gui = saved_gui_settings();
     let saved = gui.window;

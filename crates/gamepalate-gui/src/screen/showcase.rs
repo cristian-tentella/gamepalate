@@ -1097,6 +1097,10 @@ pub(crate) mod testing {
     }
 
     impl Showcase {
+        pub fn facade(&self) -> Arc<Gamepalate> {
+            Arc::clone(&self.gamepalate)
+        }
+
         pub fn is_covered(&self) -> bool {
             self.loops.is_covered()
         }

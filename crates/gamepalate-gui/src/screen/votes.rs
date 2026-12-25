@@ -1419,6 +1419,16 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 impl Votes {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: Some(self.showcase.facade()),
+            playtime_rows: vec![self.panel.offers_playtime()],
+            games: self.shown.games.iter().map(|game| game.id).collect(),
+            selected: self.selected(),
+        }
+    }
+
     pub fn selected(&self) -> Option<AppId> {
         self.current().map(|game| game.id)
     }

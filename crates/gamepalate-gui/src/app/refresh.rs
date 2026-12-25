@@ -925,9 +925,23 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{fs, path::Path, time::Duration};
 
-    use super::*;
+    use gamepalate_app::{AppId, PlaytimeBand, RefineShow, VoteKind};
+    use gamepalate_core::game::Game;
+
+    use super::{
+        super::{
+            Page, game_page,
+            more_like::{self, tests as fixture},
+            search::{self, browse},
+        },
+        *,
+    };
+    use crate::{
+        new_version::NewVersions,
+        screen::{Seen, discover, library, refine, take_later, votes},
+    };
 
     fn store_data(done: usize, total: usize) -> Step {
         Step::Catalog(gamepalate_app::update::Progress::StoreData { done, total })
@@ -1479,5 +1493,478 @@ mod tests {
             prices_text("28 Oct".to_string(), Some(Region::ITALY)),
             "Prices 28 Oct · IT"
         );
+    }
+
+    /// How the facade changes under an open page.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        /// The startup update, or the end of the first download.
+        Entered,
+        /// ⟳.
+        Refreshed,
+        /// A setting that opens the folder again.
+        Reopened,
+    }
+
+    /// The table of playtimes the new facade finds.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Table {
+        Same,
+        First,
+        Another,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Above {
+        Nothing,
+        Browse,
+        /// The page of a game picked in the list of another one: three steps.
+        Game,
+        /// The games like one, over its page: two steps.
+        MoreLike,
+    }
+
+    struct Expected {
+        /// The page is on the new facade at once, and not only when it opens again.
+        follows: bool,
+        /// The same game stays selected.
+        keeps_game: bool,
+    }
+
+    /// A new page says here what it does.
+    fn expected(page: Page, change: Change, new_table: bool) -> Expected {
+        let entered = change == Change::Entered;
+        match page {
+            // A queue filtered by the hours is made again on a new table
+            Page::Discover => Expected {
+                follows: true,
+                keeps_game: entered && !new_table,
+            },
+            Page::Refine => Expected {
+                follows: !entered || new_table,
+                keeps_game: entered,
+            },
+            Page::Votes => Expected {
+                follows: !entered || new_table,
+                keeps_game: true,
+            },
+            // No hours and no filters of theirs: the facade of before shares the votes
+            Page::Library => Expected {
+                follows: !entered,
+                keeps_game: entered,
+            },
+            Page::Profile | Page::Settings => Expected {
+                follows: !entered,
+                keeps_game: true,
+            },
+        }
+    }
+
+    /// A new page has its place here too, or the test would not open it.
+    fn page_after(page: Page) -> Option<Page> {
+        match page {
+            Page::Discover => Some(Page::Refine),
+            Page::Refine => Some(Page::Votes),
+            Page::Votes => Some(Page::Library),
+            Page::Library => Some(Page::Profile),
+            Page::Profile => Some(Page::Settings),
+            Page::Settings => None,
+        }
+    }
+
+    const GAMES: std::ops::RangeInclusive<u32> = 1..=16;
+    const BAND: PlaytimeBand = PlaytimeBand::From20To50;
+    // Voted by the test: in no list before
+    const FROM_THE_PAGE: AppId = AppId(13);
+    const FROM_THE_NEW: AppId = AppId(14);
+    const FROM_ABOVE: AppId = AppId(15);
+    const FROM_THE_PARKED: AppId = AppId(16);
+
+    /// A `playtime.bin` with every game: those in `long` are in `BAND`, the others are short.
+    fn write_playtimes(dir: &Path, long: &[AppId]) {
+        let count = GAMES.count() as u32;
+        let mut file = b"GPPLAYTM".to_vec();
+        let mut words = vec![1, 20261218, count];
+        words.extend(GAMES);
+        for id in GAMES {
+            let median = if long.contains(&AppId(id)) { 1785 } else { 60 };
+            words.extend([1, median, median]);
+        }
+        for word in words {
+            file.extend(word.to_le_bytes());
+        }
+        fs::write(dir.join("playtime.bin"), file).unwrap();
+    }
+
+    fn games(price: u32) -> Vec<Game> {
+        GAMES
+            .map(|id| fixture::game(id, &[1, 2], price + id, 0, 900))
+            .collect()
+    }
+
+    /// Every list has more than one game, and every filter of the hours is on.
+    fn data_folder(table: Table) -> (tempfile::TempDir, Arc<Gamepalate>) {
+        let (dir, _) = fixture::open(games(1000));
+        fs::write(
+            dir.path().join("signals.json"),
+            r#"{"readAt":0,"library":[{"appid":2,"totalHours":30.0},{"appid":5,"totalHours":9.0}],"recent":[],"wishlist":[4,6],"followed":[]}"#,
+        )
+        .unwrap();
+        if table != Table::First {
+            write_playtimes(dir.path(), &GAMES.map(AppId).collect::<Vec<_>>());
+        }
+        let gamepalate = Arc::new(Gamepalate::open(Some(dir.path().to_path_buf())).unwrap());
+        for id in [1, 3, 7] {
+            gamepalate
+                .vote(AppId(id), VoteKind::WouldTry, false, false, None)
+                .unwrap();
+        }
+        gamepalate
+            .change_gui_settings(|settings| {
+                settings.search.filters.playtime = vec![BAND];
+                settings.votes.filters.playtime = vec![BAND];
+                settings.refine.mode = RefineShow::Buy;
+                settings.refine.play.filters.playtime = vec![BAND];
+                settings.refine.buy.filters.playtime = vec![BAND];
+                settings.browse.filters.playtime = vec![BAND];
+                settings.browse.filters.only_discounted = false;
+            })
+            .unwrap();
+
+        (dir, gamepalate)
+    }
+
+    fn send(app: &mut App, message: Message) {
+        let _task = app.update(message);
+        answer_discover(app);
+    }
+
+    fn leave(app: &mut App, page: Page) {
+        let _task = app.leave(page);
+        answer_discover(app);
+    }
+
+    /// Without a window no task runs: the searches of Discover are answered here. The other
+    /// answers would start an update.
+    fn answer_discover(app: &mut App) {
+        loop {
+            let answers = take_later();
+            if answers.is_empty() {
+                return;
+            }
+            for answer in answers {
+                let answer = answer();
+                if matches!(answer, Message::Discover(_)) {
+                    let _task = app.update(answer);
+                }
+            }
+        }
+    }
+
+    fn seen(app: &App) -> Seen {
+        match &app.screen {
+            Screen::Discover(page) => page.seen(),
+            Screen::Refine(page) => page.seen(),
+            Screen::Votes(page) => page.seen(),
+            Screen::Library(page) => page.seen(),
+            Screen::Profile(page) => page.seen(),
+            Screen::Settings(page) => page.seen(),
+            Screen::Setup(_) | Screen::Starting => panic!("no page is open"),
+        }
+    }
+
+    /// The second game of the lists, or none where nothing is selected.
+    fn select_second(app: &mut App) {
+        match app.page().unwrap() {
+            Page::Discover => send(app, Message::Discover(discover::Message::Later)),
+            Page::Refine => send(app, Message::Refine(refine::Message::Next)),
+            Page::Votes => send(app, Message::Votes(votes::Message::Next)),
+            Page::Library => {
+                for _ in 0..2 {
+                    let right = library::Message::Move(library::Move::Right);
+                    send(app, Message::Library(right));
+                }
+            }
+            Page::Profile | Page::Settings => {}
+        }
+    }
+
+    fn open_browse(app: &mut App) {
+        send(app, Message::Search(search::Message::Toggle));
+        if !app.search.browsing() {
+            send(app, Message::Search(search::Message::SwitchMode));
+        }
+        assert!(app.search.browsing());
+    }
+
+    fn open_above(app: &mut App, above: Above) {
+        match above {
+            Above::Nothing => {}
+            Above::Browse => {
+                open_browse(app);
+                for _ in 0..2 {
+                    send(app, Message::Search(search::Message::Down));
+                }
+            }
+            Above::Game | Above::MoreLike => {
+                send(app, Message::Search(search::Message::Toggle));
+                send(app, Message::Search(search::Message::Pick(AppId(8))));
+                let (step, _) = app.chain.as_ref().unwrap().page().unwrap();
+                send(app, Message::GamePage(step, game_page::Message::MoreLike));
+                let (step, _) = app.chain.as_ref().unwrap().list().unwrap();
+                for _ in 0..2 {
+                    send(app, Message::MoreLike(step, more_like::Message::Down));
+                }
+                if above == Above::Game {
+                    send(app, Message::MoreLike(step, more_like::Message::Submit));
+                }
+            }
+        }
+    }
+
+    /// The filters and the hours are those of the facade the page is on.
+    fn check_table(seen: &Seen, now: &Gamepalate, case: &str) {
+        assert!(
+            seen.facade.same_playtimes(now) || seen.playtime_rows.is_empty(),
+            "{case}"
+        );
+        if let Some(showcase) = &seen.showcase {
+            assert!(Arc::ptr_eq(showcase, &seen.facade), "{case}: two facades");
+        }
+        if seen.playtime_rows.is_empty() {
+            return;
+        }
+        for &row in &seen.playtime_rows {
+            assert_eq!(row, now.has_playtimes(), "{case}: the row of the hours");
+        }
+        check_band(&seen.games, now, case);
+    }
+
+    fn check_band(games: &[AppId], now: &Gamepalate, case: &str) {
+        assert!(!games.is_empty(), "{case}: the list is empty");
+        for &id in games {
+            let band = now.playtime_band(id);
+            assert!(
+                band.is_none_or(|band| band == BAND),
+                "{case}: {id:?} is out"
+            );
+        }
+    }
+
+    fn vote(gamepalate: &Gamepalate, id: AppId) {
+        gamepalate
+            .vote(id, VoteKind::NotForMe, false, false, None)
+            .unwrap();
+    }
+
+    fn check_change(page: Page, above: Above, change: Change, table: Table) {
+        let case = format!("{page:?}, {above:?} above, {change:?}, {table:?} table");
+        let (dir, first) = data_folder(table);
+        let mut app = App::empty(None, NewVersions::new(None, false));
+        app.gamepalate = Some(Arc::clone(&first));
+        leave(&mut app, Page::Discover);
+        select_second(&mut app);
+        let on_discover = seen(&app).selected;
+        assert!(on_discover.is_some(), "{case}: Discover is empty");
+        if page != Page::Discover {
+            leave(&mut app, page);
+            select_second(&mut app);
+        }
+        open_above(&mut app, above);
+
+        let before = seen(&app);
+        let in_browse = app.search.seen_in_browse();
+        let chain = |app: &App| {
+            app.chain.as_ref().map(|chain| {
+                let game = chain.page().map(|(_, page)| page.id());
+                (
+                    chain.depth(),
+                    game,
+                    chain.list().map(|(_, list)| list.state()),
+                )
+            })
+        };
+        let steps = chain(&app);
+        if !before.playtime_rows.is_empty() {
+            assert!(before.games.len() > 1, "{case}: nothing to cut");
+        }
+        match page {
+            Page::Profile | Page::Settings => {}
+            _ => assert!(before.selected.is_some(), "{case}: nothing selected"),
+        }
+
+        let new_table = table != Table::Same;
+        if new_table {
+            let selected = [before.selected, on_discover, in_browse.selected];
+            let mut long: Vec<_> = selected.into_iter().flatten().collect();
+            // Every list keeps one game, even with a selection of its own
+            long.push(AppId(1));
+            write_playtimes(dir.path(), &long);
+        }
+        fixture::write_games(dir.path(), games(500));
+        let now = Arc::new(first.reopen().unwrap());
+        assert_eq!(first.same_playtimes(&now), !new_table);
+        let message = match change {
+            Change::Entered => Message::Entered(Arc::clone(&now)),
+            Change::Refreshed => Message::Refreshed(Start::Button, Ok(Some(Arc::clone(&now)))),
+            Change::Reopened => Message::Reopened(Ok(Arc::clone(&now))),
+        };
+        send(&mut app, message);
+
+        let after = seen(&app);
+        let expected = expected(page, change, new_table);
+        assert_eq!(app.page(), Some(page), "{case}");
+        assert_eq!(
+            Arc::ptr_eq(&after.facade, &now),
+            expected.follows,
+            "{case}: the facade"
+        );
+        assert!(
+            expected.follows || Arc::ptr_eq(&after.facade, &first),
+            "{case}"
+        );
+        check_table(&after, &now, &case);
+        if new_table && !after.playtime_rows.is_empty() {
+            assert!(
+                after.games.len() < before.games.len(),
+                "{case}: nothing was cut"
+            );
+        }
+        if expected.keeps_game {
+            assert_eq!(after.selected, before.selected, "{case}: the selected game");
+        }
+
+        let parked = app.parked.as_ref().map(|parked| parked.seen());
+        let kept = page != Page::Discover && change == Change::Entered;
+        assert_eq!(parked.is_some(), kept, "{case}: Discover set aside");
+        if let Some(parked) = &parked {
+            assert!(
+                Arc::ptr_eq(&parked.facade, &now),
+                "{case}: Discover set aside"
+            );
+            assert_eq!(parked.selected, on_discover, "{case}: Discover set aside");
+            assert_eq!(parked.playtime_rows, [now.has_playtimes()], "{case}");
+        }
+
+        assert_eq!(chain(&app), steps, "{case}: the chain");
+        let on_top = app
+            .chain
+            .as_ref()
+            .map(|chain| match (chain.page(), chain.list()) {
+                (Some((_, page)), _) => {
+                    let game = page.game();
+                    assert_eq!(game.price.original_cents, 500 + game.id.0, "{case}");
+                    let page = page.seen();
+                    assert!(
+                        Arc::ptr_eq(&page.showcase.unwrap(), &now),
+                        "{case}: the hours above"
+                    );
+                    page.facade
+                }
+                (None, Some((_, list))) => Arc::clone(list.facade()),
+                (None, None) => unreachable!(),
+            });
+        if above == Above::Browse {
+            check_browse(&mut app, &in_browse, new_table, &case);
+        }
+
+        vote(&after.facade, FROM_THE_PAGE);
+        vote(&now, FROM_THE_NEW);
+        let mut voted = vec![AppId(1), FROM_THE_PAGE, FROM_THE_NEW];
+        if let Some(on_top) = on_top {
+            assert!(Arc::ptr_eq(&on_top, &now), "{case}: the facade above");
+            vote(&on_top, FROM_ABOVE);
+            voted.push(FROM_ABOVE);
+        }
+        if let Some(parked) = parked {
+            vote(&parked.facade, FROM_THE_PARKED);
+            voted.push(FROM_THE_PARKED);
+        }
+        let on_disk = Gamepalate::open(Some(dir.path().to_path_buf())).unwrap();
+        for id in voted {
+            let vote = on_disk.game_view(id).unwrap().vote;
+            assert!(vote.is_some(), "{case}: the vote of {id:?} is lost");
+        }
+
+        go_down(&mut app, &now, &case);
+        for page in [Page::Discover, Page::Votes, page] {
+            leave(&mut app, page);
+            let back = seen(&app);
+            assert!(Arc::ptr_eq(&back.facade, &now), "{case}: back on {page:?}");
+            check_table(&back, &now, &case);
+        }
+    }
+
+    /// A list filtered by the hours follows a new table at once, any other the next time.
+    fn check_browse(app: &mut App, before: &browse::Seen, new_table: bool, case: &str) {
+        assert!(before.games.len() > 1, "{case}: nothing to cut in Browse");
+        assert!(before.selected.is_some());
+        let now = app.gamepalate.clone().unwrap();
+        let after = app.search.seen_in_browse();
+        assert!(app.search.browsing(), "{case}");
+        assert_eq!(after.stale, !new_table, "{case}: the list of Browse");
+        assert_eq!(after.games.len() < before.games.len(), new_table, "{case}");
+
+        send(app, Message::Search(search::Message::Close));
+        open_browse(app);
+        let back = app.search.seen_in_browse();
+        assert!(!back.stale, "{case}: Browse open again");
+        for seen in [&after, &back] {
+            assert_eq!(seen.selected, before.selected, "{case}: the row of Browse");
+            assert_eq!(seen.playtime_row, now.has_playtimes(), "{case}");
+            check_band(&seen.games, &now, case);
+        }
+    }
+
+    /// Every step below is on the new facade, down to the page.
+    fn go_down(app: &mut App, now: &Arc<Gamepalate>, case: &str) {
+        while let Some(chain) = &app.chain {
+            let depth = chain.depth();
+            let back = match (chain.page(), chain.list()) {
+                (Some((step, page)), _) => {
+                    assert!(
+                        Arc::ptr_eq(&page.seen().facade, now),
+                        "{case}: step {depth}"
+                    );
+                    Message::GamePage(step, game_page::Message::Back)
+                }
+                (None, Some((step, list))) => {
+                    assert!(Arc::ptr_eq(list.facade(), now), "{case}: step {depth}");
+                    assert_eq!(list.state().2, Some(1), "{case}: step {depth}");
+                    Message::MoreLike(step, more_like::Message::Back)
+                }
+                (None, None) => unreachable!(),
+            };
+            send(app, back);
+            let left = app.chain.as_ref().map_or(0, |chain| chain.depth());
+            assert_eq!(left, depth - 1, "{case}: one step at a time");
+        }
+    }
+
+    #[test]
+    fn the_data_can_change_under_every_page() {
+        std::thread::scope(|scope| {
+            for page in std::iter::successors(Some(Page::Discover), |&page| page_after(page)) {
+                // Settings reads the keychain, which only the design tools close
+                if page == Page::Settings && !cfg!(feature = "studio") {
+                    continue;
+                }
+                scope.spawn(move || {
+                    let runtime = tokio::runtime::Runtime::new().unwrap();
+                    let _runtime = runtime.enter();
+                    check_page(page);
+                });
+            }
+        });
+    }
+
+    fn check_page(page: Page) {
+        for above in [Above::Nothing, Above::Browse, Above::Game, Above::MoreLike] {
+            for change in [Change::Entered, Change::Refreshed, Change::Reopened] {
+                for table in [Table::Same, Table::First, Table::Another] {
+                    check_change(page, above, change, table);
+                }
+            }
+        }
     }
 }
