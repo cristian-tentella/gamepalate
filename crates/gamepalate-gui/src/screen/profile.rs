@@ -436,6 +436,19 @@ fn section_title(title: &str) -> Element<'_, Message> {
 }
 
 #[cfg(test)]
+impl Profile {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: Some(self.showcase.facade()),
+            playtime_rows: Vec::new(),
+            games: Vec::new(),
+            selected: None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod fixtures {
     use super::*;
 

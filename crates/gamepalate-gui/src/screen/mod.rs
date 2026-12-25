@@ -1,5 +1,9 @@
+#[cfg(any(test, feature = "studio"))]
+use std::cell::RefCell;
 #[cfg(feature = "studio")]
-use std::{cell::RefCell, ffi::OsString};
+use std::ffi::OsString;
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
@@ -9,6 +13,8 @@ use std::{
 };
 
 use gamepalate_app::NEW_FAMILIES_FILE;
+#[cfg(test)]
+use gamepalate_app::{AppId, Gamepalate};
 use iced::{
     Center, Element, Fill, Task,
     widget::{button, container, row, text},
@@ -108,23 +114,35 @@ pub(crate) fn take_opened() -> Option<OsString> {
     OPENED.take()
 }
 
-/// The answers of the tasks, which the test of the states hands over: without a window none runs.
-#[cfg(all(test, feature = "studio"))]
+/// The answers of the tasks, which the tests hand over: without a window none runs.
+#[cfg(test)]
 type Answer = Box<dyn FnOnce() -> crate::app::Message>;
 
-#[cfg(all(test, feature = "studio"))]
+#[cfg(test)]
 thread_local! {
     static LATER: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
 }
 
-#[cfg(all(test, feature = "studio"))]
+#[cfg(test)]
 pub(crate) fn later(answer: impl FnOnce() -> crate::app::Message + 'static) {
     LATER.with_borrow_mut(|later| later.push(Box::new(answer)));
 }
 
-#[cfg(all(test, feature = "studio"))]
+#[cfg(test)]
 pub(crate) fn take_later() -> Vec<Answer> {
     LATER.take()
+}
+
+/// What a page is showing, for the test of the data that changes under it.
+#[cfg(test)]
+pub(crate) struct Seen {
+    pub facade: Arc<Gamepalate>,
+    /// The one the pictures and the hours of the selected game come from.
+    pub showcase: Option<Arc<Gamepalate>>,
+    /// For each panel of filters, whether it has the row of the hours.
+    pub playtime_rows: Vec<bool>,
+    pub games: Vec<AppId>,
+    pub selected: Option<AppId>,
 }
 
 const TOAST_DURATION: Duration = Duration::from_secs(5);

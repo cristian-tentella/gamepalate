@@ -1232,6 +1232,19 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 impl Refine {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: Some(self.showcase.facade()),
+            playtime_rows: vec![
+                self.play.panel.offers_playtime(),
+                self.buy.panel.offers_playtime(),
+            ],
+            games: self.shown_rows(),
+            selected: self.selected(),
+        }
+    }
+
     pub fn selected(&self) -> Option<AppId> {
         self.current().map(|game| game.id)
     }

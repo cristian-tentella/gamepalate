@@ -86,6 +86,15 @@ pub(super) struct Browse {
     capsules: Images<image::Allocation, AppId>,
 }
 
+/// What the table is showing, for the test of the data that changes under it.
+#[cfg(test)]
+pub struct Seen {
+    pub games: Vec<AppId>,
+    pub selected: Option<AppId>,
+    pub playtime_row: bool,
+    pub stale: bool,
+}
+
 /// The kinds of game the three-state filters are about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -510,6 +519,16 @@ impl Browse {
     pub(super) fn standing(&self, id: AppId) -> Option<GameStanding> {
         let row = self.rows.iter().find(|row| row.id == id);
         row.and_then(|row| row.standing)
+    }
+
+    #[cfg(test)]
+    pub(super) fn seen(&self) -> Seen {
+        Seen {
+            games: self.rows.iter().map(|row| row.id).collect(),
+            selected: self.selected.map(|index| self.rows[index].id),
+            playtime_row: self.panel.as_ref().is_some_and(Panel::offers_playtime),
+            stale: self.stale,
+        }
     }
 
     /// Where the list stands: the address of its rows, how many, the selected row and the offset.

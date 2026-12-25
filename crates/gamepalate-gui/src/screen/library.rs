@@ -766,6 +766,23 @@ fn hours_text(hours: f64) -> String {
 }
 
 #[cfg(test)]
+impl Library {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: None,
+            playtime_rows: Vec::new(),
+            games: self
+                .shown
+                .iter()
+                .map(|&at| self.view.games[at].id)
+                .collect(),
+            selected: self.selected,
+        }
+    }
+}
+
+#[cfg(test)]
 mod fixtures {
     use super::*;
     use gamepalate_app::HoursSource;

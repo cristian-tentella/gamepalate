@@ -349,7 +349,7 @@ impl Discover {
             .into_iter()
             .map(|request| {
                 let gamepalate = Arc::clone(&self.gamepalate);
-                #[cfg(all(test, feature = "studio"))]
+                #[cfg(test)]
                 super::later({
                     let (gamepalate, request) = (Arc::clone(&gamepalate), request.clone());
                     move || {
@@ -1430,6 +1430,23 @@ fn empty_line(empty: Empty) -> String {
 
 #[cfg(test)]
 impl Discover {
+    pub fn seen(&self) -> super::Seen {
+        super::Seen {
+            facade: Arc::clone(&self.gamepalate),
+            showcase: Some(self.showcase.facade()),
+            playtime_rows: vec![self.panel.offers_playtime()],
+            games: self
+                .model
+                .released()
+                .queue()
+                .into_iter()
+                .flat_map(|queue| queue.around(100, 100))
+                .map(|game| game.id)
+                .collect(),
+            selected: self.shown(),
+        }
+    }
+
     /// Searches again and waits for the answers.
     pub fn fill(&mut self) {
         let options = self.model.released().options().clone();

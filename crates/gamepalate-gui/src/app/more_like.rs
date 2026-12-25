@@ -693,6 +693,10 @@ fn key_message(event: keyboard::Event) -> Option<Message> {
 
 #[cfg(test)]
 impl MoreLikePanel {
+    pub fn facade(&self) -> &Arc<Gamepalate> {
+        &self.gamepalate
+    }
+
     pub fn covers_kept(&self) -> usize {
         self.covers.count()
     }
@@ -736,7 +740,13 @@ pub(super) mod tests {
 
     const SEED: AppId = AppId(1);
 
-    fn game(id: u32, tags: &[u32], price: u32, percent: u8, positive: u32) -> Game {
+    pub(in crate::app) fn game(
+        id: u32,
+        tags: &[u32],
+        price: u32,
+        percent: u8,
+        positive: u32,
+    ) -> Game {
         Game {
             id: AppId(id),
             name: format!("Game {id}"),
